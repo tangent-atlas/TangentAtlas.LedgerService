@@ -25,9 +25,9 @@ namespace AtlasLedger.Server.Portfolios
     public sealed record Governance(Guid AccountId, Guid? PortfolioId, Guid? GoverningPortfolioId, Guid? ModelId, IReadOnlyList<Guid> Book);
 
     /// <summary>
-    /// The household's tree: the household at the root, portfolios beneath it to any depth, accounts in portfolios.  Built
-    /// from the tenant's nodes, edges and portfolios; plain functions, so the rules call them and the tests call them
-    /// directly.
+    /// The household's tree: the household at the root, portfolios beneath it to any depth, accounts in portfolios or at the
+    /// top level (in the household itself, tracked and governed by no model).  Built from the tenant's nodes, edges and
+    /// portfolios; plain functions, so the rules call them and the tests call them directly.
     /// </summary>
     /// <remarks>
     /// The published rules: a portfolio's model governs every account beneath it, except those beneath a lower portfolio
@@ -178,6 +178,57 @@ namespace AtlasLedger.Server.Portfolios
                 .ToArray();
 
         /// <summary>
+        /// The accounts a portfolio's model governs (<c>model-rules.md</c> rule 2): every active account in an active portfolio
+        /// whose nearest portfolio with a model is this one, read-only included; and which of them it may trade.
+        /// </summary>
+        /// <param name="portfolioId">The portfolio.</param>
+        /// <returns>The pool; null when the portfolio has no model or isn't active.</returns>
+        public Orders.ModelPool? PoolOf(Guid portfolioId)
+        {
+            if (!this.IsActivePortfolio(portfolioId) || !this.models.TryGetValue(portfolioId, out var model) || model is not { } modelId)
+            {
+                return null;
+            }
+
+            var members = this.nodes.Values
+                .Where(node => node.NodeType == NodeType.Account && node.NodeStatus == NodeStatus.Active)
+                .Select(node => node.NodeId)
+                .Where(accountId => this.ParentOf(accountId) is { } parent && this.IsActivePortfolio(parent) && this.GoverningPortfolioOf(accountId) == portfolioId)
+                .Order()
+                .ToArray();
+            return new Orders.ModelPool(portfolioId, modelId, members, this.BookOf(portfolioId));
+        }
+
+        /// <summary>
+        /// The portfolios whose restrictions a model's pool honours (founder, November 27): the portfolio, every portfolio
+        /// above it, and every portfolio between it and the accounts it governs.  A restriction set on a portfolio beneath it
+        /// that has no model of its own covers the whole pool, since the pool trades one target per security: a "no" is never
+        /// held anywhere it reaches.
+        /// </summary>
+        /// <param name="pool">The pool.</param>
+        /// <returns>The portfolios, without repeats.</returns>
+        public IReadOnlySet<Guid> RestrictingPortfoliosOf(Orders.ModelPool pool)
+        {
+            ArgumentNullException.ThrowIfNull(pool);
+            var found = new HashSet<Guid> { pool.PortfolioId };
+            found.UnionWith(this.AncestorsOf(pool.PortfolioId));
+            foreach (var accountId in pool.Members)
+            {
+                foreach (var ancestor in this.AncestorsOf(accountId))
+                {
+                    if (ancestor == pool.PortfolioId)
+                    {
+                        break;
+                    }
+
+                    found.Add(ancestor);
+                }
+            }
+
+            return found;
+        }
+
+        /// <summary>
         /// Which model governs an account, and its book.
         /// </summary>
         /// <param name="accountId">The account.</param>
@@ -237,7 +288,7 @@ namespace AtlasLedger.Server.Portfolios
                         null => "The account isn't in a portfolio.",
                         { NodeType: NodeType.Portfolio, NodeStatus: NodeStatus.Closed } => "The account is in a closed portfolio.",
                         { NodeType: NodeType.Portfolio } => null,
-                        { NodeType: NodeType.Household } => "The household holds only portfolios: put the account in a portfolio of its own.",
+                        { NodeType: NodeType.Household } => null,   // at the top level: tracked, governed by no model (founder, November 27)
                         _ => "An account can be only in a portfolio.",
                     };
 

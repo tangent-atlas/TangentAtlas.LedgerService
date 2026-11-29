@@ -96,6 +96,7 @@ $environment = [ordered]@{
     Tools__ClientIds__0 = $settings.operatorClientId
     Tools__ClientIds__1 = $settings.scriptLoaderClientId
     Services__StartOn = 'rules,broker,trading'
+    Broker__SimulateSchwab = 'true'   # Development only: the demo household's Schwab account trades against the simulated broker
 }
 if ($MarketHistory) {
     $tokenPath = Join-Path $folder 'eodhd-token.xml'
@@ -167,5 +168,11 @@ try {
     Write-Host "The ledger at $server ($store), trusting $($settings.authority) for $($settings.apiUri); services: $($environment.Services__StartOn).  Ctrl+C stops it." -ForegroundColor Green
     dotnet run --project (Join-Path $repository 'src/AtlasLedger.Server') --no-build --no-launch-profile
 } finally {
-    foreach ($name in $environment.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    # Put each variable back as it was.  One that wasn't set is removed, not left empty: PowerShell hands $null to .NET as
+    # '', which .NET keeps as an empty variable, and every program started from this window afterwards would read it (an
+    # empty Broker__SimulatedFills stops every test server from starting).
+    foreach ($name in $environment.Keys) {
+        if ($null -eq $saved[$name]) { Remove-Item "Env:\$name" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+    }
 }

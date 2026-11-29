@@ -18,22 +18,34 @@ namespace AtlasLedger.Tests
     using Xunit;
 
     /// <summary>
-    /// The arithmetic of a rebalance: when it is due, which weights are in force, and the trades it plans.
+    /// The model rules (<c>model-rules.md</c>): a weight is a fraction of its security's currency across the portfolio,
+    /// read-only accounts count as held, the order is the target less what is held, the tradable accounts carry it out, and
+    /// what can't be reached is flagged.  Each test is one rule or one worked example.
     /// </summary>
     public sealed class RebalancingTests
     {
         // 3:50 pm in New York on Monday, November 9, 2026 (standard time).
         private static readonly DateTimeOffset Monday = new DateTimeOffset(2026, 11, 9, 20, 50, 0, TimeSpan.Zero);
 
-        private static readonly AccountFact Account = new AccountFact(new AccountDto { AccountId = Guid.NewGuid(), AccountType = AccountType.Brokerage, Currency = CurrencyCode.UnitedStatesDollar });
+        // The accounts, in order of ID (the tie-break): Schwab, then a second tradable account, then a read-only IRA.
+        private static readonly Guid Schwab = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        private static readonly Guid Second = Guid.Parse("00000000-0000-0000-0000-000000000002");
+        private static readonly Guid Ira = Guid.Parse("00000000-0000-0000-0000-000000000003");
 
-        private static readonly AssetFact Dollar = Asset(AssetType.Cash);
+        private static readonly AssetFact Dollar = Asset(AssetType.Cash, "USD");
+        private static readonly AssetFact PlayMoney = Asset(AssetType.Cash, "PMD");
+        private static readonly AssetFact Spy = Asset(AssetType.Fund, "USD");
+        private static readonly AssetFact Agg = Asset(AssetType.Fund, "USD");
+        private static readonly AssetFact Msft = Asset(AssetType.Equity, "USD");
+        private static readonly AssetFact PlaySpy = Asset(AssetType.Fund, "PMD");
 
-        private static readonly AssetFact Alpha = Asset(AssetType.Equity);
-
-        private static readonly AssetFact Beta = Asset(AssetType.Equity);
-
-        private static readonly IReadOnlyDictionary<(string From, string To), decimal> Rates = new Dictionary<(string From, string To), decimal> { [("USD", "USD")] = 1m };
+        private static readonly Dictionary<Guid, decimal> Prices = new()
+        {
+            [Spy.AssetId] = 500m,
+            [Agg.AssetId] = 100m,
+            [Msft.AssetId] = 400m,
+            [PlaySpy.AssetId] = 500m,
+        };
 
         [Fact]
         public void TheTradingDayIsInNewYork()
@@ -42,105 +54,285 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public void AnAccountsWeightsAreItsModels()
+        public void AModelIsItsWeights()
         {
             var (joe10, other) = (Guid.NewGuid(), Guid.NewGuid());
-            var weights = new[] { Weight(joe10, Alpha, 0.3m), Weight(joe10, Beta, 0.2m), Weight(other, Alpha, 0.9m) };
-            Assert.Equal([(Alpha.AssetId, 0.3m), (Beta.AssetId, 0.2m)], Rebalancing.WeightsOf(weights, joe10).OrderBy(item => item.Value).Reverse().Select(item => (item.Key, item.Value)));
-            Assert.Empty(Rebalancing.WeightsOf(weights, Guid.NewGuid()));   // a model with no weights
+            var weights = new[] { Weight(joe10, Spy, 0.3m), Weight(joe10, Agg, 0.2m), Weight(other, Spy, 0.9m) };
+            Assert.Equal([(Spy.AssetId, 0.3m), (Agg.AssetId, 0.2m)], Rebalancing.WeightsOf(weights, joe10).OrderBy(item => item.Value).Reverse().Select(item => (item.Key, item.Value)));
+            Assert.Empty(Rebalancing.WeightsOf(weights, Guid.NewGuid()));
         }
 
         [Fact]
-        public void FromCashItBuysEachTargetInWholeShares()
+        public void ALineWithNoWeightIsInTheModelButLeftAsItIs()
         {
-            var plan = Plan(
-                new Dictionary<Guid, decimal> { [Alpha.AssetId] = 0.3m, [Beta.AssetId] = 0.2m },
-                [Position(Dollar, 1_000_000m)],
-                new Dictionary<Guid, decimal> { [Alpha.AssetId] = 100m, [Beta.AssetId] = 33.33m });
+            // model-lines-design.md: the model is SPY 50% and MSFT with no weight.  Schwab holds 100 MSFT and $460k: MSFT is
+            // neither bought nor sold, and SPY's target is half of the $500k pool (500 shares).
+            var (joe10, _) = (Guid.NewGuid(), 0);
+            var lines = new[] { Weight(joe10, Spy, 0.5m), Weight(joe10, Msft, null) };
+            Assert.Equal([Spy.AssetId], Rebalancing.WeightsOf(lines, joe10).Keys);
+            Assert.Equal([Msft.AssetId], Rebalancing.UnweightedOf(lines, joe10));
 
-            Assert.NotNull(plan);
+            var plan = Plan(Rebalancing.WeightsOf(lines, joe10), [Position(Schwab, Msft, 100m), Position(Schwab, Dollar, 460_000m)], unweighted: Rebalancing.UnweightedOf(lines, joe10));
+            Assert.Equal([(Spy.AssetId, OrderSide.Buy, 500m)], Trades(plan, Schwab));
+            Assert.Empty(plan.Flags);
+        }
+
+        [Fact]
+        public void AModelOfOnlyLinesWithNoWeightTradesNothing()
+        {
+            // Just added, not yet weighted: the currency is the model's, but nothing it holds is sold.
+            var plan = Plan(Weights(), [Position(Schwab, Msft, 100m), Position(Schwab, Agg, 100m), Position(Schwab, Dollar, 10_000m)], unweighted: new HashSet<Guid> { Msft.AssetId });
+            Assert.Equal([(Agg.AssetId, OrderSide.Sell, 100m)], Trades(plan, Schwab));   // AGG isn't in the model: sold, as before
+        }
+
+        [Fact]
+        public void ACurrencyLineIsTheRemainderAndItsWeightTheMinimum()
+        {
+            // The model is SPY 60%, AGG 40%, and the dollar's line at 10%: the securities together may take only 90%, so each
+            // is scaled down in proportion (54%, 36%) of the $1,000,000 pool; at least $100k stays in cash.
+            var weights = Weights((Spy, 0.6m), (Agg, 0.4m), (Dollar, 0.1m));
+            Assert.Equal(0.1m, Rebalancing.MinimumsOf(weights, new[] { Dollar, Spy, Agg }.ToDictionary(asset => asset.AssetId))["USD"]);
+
+            var plan = Plan(weights, [Position(Schwab, Dollar, 1_000_000m)]);
+            Assert.Equal(new[] { (Spy.AssetId, OrderSide.Buy, 1_080m), (Agg.AssetId, OrderSide.Buy, 3_600m) }.OrderBy(trade => trade.AssetId), Trades(plan, Schwab).OrderBy(trade => trade.AssetId));
+
+            // Below the minimum's room the weights stand: SPY 50% and a 10% minimum leave 50% in cash.
+            Assert.Equal([(Spy.AssetId, OrderSide.Buy, 1_000m)], Trades(Plan(Weights((Spy, 0.5m), (Dollar, 0.1m)), [Position(Schwab, Dollar, 1_000_000m)]), Schwab));
+        }
+
+        [Fact]
+        public void ACurrencyLineAloneNamesTheCurrencyAndSellsWhatTheModelDoesntName()
+        {
+            // The model is only the dollar's line: the dollar is the model's currency, so the AGG held there is sold.
+            var plan = Plan(Weights((Dollar, 0m)), [Position(Schwab, Agg, 100m), Position(Schwab, Dollar, 10_000m)]);
+            Assert.Equal([(Agg.AssetId, OrderSide.Sell, 100m)], Trades(plan, Schwab));
+        }
+
+        [Fact]
+        public void ARestrictedSecurityIsNeverBoughtWhatIsHeldIsSoldAndItsWeightIsLeftToCash()
+        {
+            // The model is SPY 50%, MSFT 30%; MSFT is restricted.  Schwab holds 100 MSFT ($40k) and $460k: the pool is $500k.
+            // MSFT's 30% is left to cash, not spread: SPY's target stays $250k (500 shares), and the 100 MSFT are sold.
+            var symbols = new[] { (Msft.AssetId, ("Ticker", "MSFT")), (Spy.AssetId, ("Ticker", "SPY")) }.ToLookup(item => item.Item1, item => item.Item2);
+            var weights = Rebalancing.WithoutRestricted(Weights((Spy, 0.5m), (Msft, 0.3m)), new HashSet<string> { Rebalancing.RestrictionKey("Ticker", "msft") }, symbols);
+            var plan = Plan(weights, [Position(Schwab, Msft, 100m), Position(Schwab, Dollar, 460_000m)]);
+
+            Assert.Equal(0m, weights[Msft.AssetId]);
+            Assert.Equal(new[] { (Spy.AssetId, OrderSide.Buy, 500m), (Msft.AssetId, OrderSide.Sell, 100m) }.OrderBy(trade => trade.AssetId), Trades(plan, Schwab));
+            Assert.Same(weights, Rebalancing.WithoutRestricted(weights, null, symbols));   // nothing restricted: the weights as they are
+        }
+
+        [Fact]
+        public void TheReadOnlyAccountCountsAsHeldAndTheTradableAccountBuysTheRest()
+        {
+            // model-rules.md §2: the 401(k) holds $300k of SPY, Schwab $200k of cash; the model is SPY 60%, AGG 40%.  The pool
+            // is $500k: SPY's target is $300k, already held; AGG's is $200k, bought at Schwab.
+            var plan = Plan(
+                Weights((Spy, 0.6m), (Agg, 0.4m)),
+                [Position(Ira, Spy, 600m), Position(Schwab, Dollar, 200_000m)]);
+
+            Assert.Empty(plan.Flags);
+            Assert.Equal([(Agg.AssetId, OrderSide.Buy, 2_000m)], Trades(plan, Schwab));
+        }
+
+        [Fact]
+        public void TheFoundersCaseBuysTheShortfallInTheTradableAccount()
+        {
+            // USD|MSFT is 10%; the IRA already holds 5% of the $1,000,000 pool in MSFT ($50k, 125 shares): Schwab buys the other 5%.
+            var plan = Plan(
+                Weights((Msft, 0.10m)),
+                [Position(Ira, Msft, 125m), Position(Ira, Dollar, 450_000m), Position(Schwab, Dollar, 500_000m)]);
+
+            Assert.Equal([(Msft.AssetId, OrderSide.Buy, 125m)], Trades(plan, Schwab));
+            Assert.Empty(plan.Flags);
+        }
+
+        [Fact]
+        public void ASecurityTheModelDoesntNameIsSoldAndOneTheTradableAccountsCantSellIsFlagged()
+        {
+            // AGG isn't in the model: Schwab sells its 1,000 shares; the IRA's 500 can't be sold, so they're flagged.
+            var plan = Plan(
+                Weights((Spy, 0.5m)),
+                [Position(Schwab, Agg, 1_000m), Position(Schwab, Dollar, 400_000m), Position(Ira, Agg, 500m)]);
+
             Assert.Equal(
-                new[] { (Alpha.AssetId, OrderSide.Buy, 3_000m), (Beta.AssetId, OrderSide.Buy, 6_000m) }.OrderBy(trade => trade.AssetId),
-                plan.Select(trade => (trade.AssetId, trade.Side, trade.Quantity)));   // 200,000 ÷ 33.33 = 6,000.6
+                new[] { (Spy.AssetId, OrderSide.Buy, 550m), (Agg.AssetId, OrderSide.Sell, 1_000m) }.OrderBy(trade => trade.AssetId),
+                Trades(plan, Schwab));   // the pool is $550k (the IRA's AGG counts): SPY's target is 550 shares, bought with what AGG raises
+            Assert.Equal([$"USD|AGG: accounts that aren't traded hold more than its target, and the trading account can't sell enough to reach it."], plan.Flags);
         }
 
         [Fact]
-        public void ItSellsWhatTheTargetsLeaveOutAndSkipsTradesInsideTheBand()
+        public void CashInAReadOnlyAccountCantBuyAnythingSoTheShortfallIsFlaggedAndTheRestIsBought()
         {
-            // $1,000,000 in all: Alpha 3,010 shares ($301,000, target $300,000: a $1,000 trade, inside a 0.5% band), Beta held but left out.
+            // The pool is $1,000,000; SPY's target is $800k, but Schwab has only $300k: it buys $300k, and the rest is flagged.
             var plan = Plan(
-                new Dictionary<Guid, decimal> { [Alpha.AssetId] = 0.3m },
-                [Position(Dollar, 689_000m), Position(Alpha, 3_010m), Position(Beta, 300m)],
-                new Dictionary<Guid, decimal> { [Alpha.AssetId] = 100m, [Beta.AssetId] = 33.33m },
-                band: 0.005m);
+                Weights((Spy, 0.8m)),
+                [Position(Schwab, Dollar, 300_000m), Position(Ira, Dollar, 700_000m)]);
 
-            Assert.Equal([(Beta.AssetId, OrderSide.Sell, 300m)], plan!.Select(trade => (trade.AssetId, trade.Side, trade.Quantity)));
+            Assert.Equal([(Spy.AssetId, OrderSide.Buy, 600m)], Trades(plan, Schwab));
+            Assert.Equal(["USD: the trading account hasn't the cash to reach every target."], plan.Flags);
         }
 
         [Fact]
-        public void AModelWithNoWeightsIsAllCash()
+        public void EachCurrencyIsItsOwnPoolAndNoRateIsConsulted()
         {
+            // Dollars at Schwab and Play Money at the Play Money broker, one model naming both: each pool holds its own
+            // weights.  No rate is given, and none is needed.
             var plan = Plan(
-                new Dictionary<Guid, decimal>(),
-                [Position(Dollar, 700_000m), Position(Alpha, 3_000m)],
-                new Dictionary<Guid, decimal> { [Alpha.AssetId] = 100m });
+                Weights((Spy, 0.5m), (PlaySpy, 0.25m)),
+                [Position(Schwab, Dollar, 100_000m), Position(Second, PlayMoney, 1_000_000m)]);
 
-            Assert.Equal([(Alpha.AssetId, OrderSide.Sell, 3_000m)], plan!.Select(trade => (trade.AssetId, trade.Side, trade.Quantity)));
+            Assert.Equal([(Spy.AssetId, OrderSide.Buy, 100m)], Trades(plan, Schwab));
+            Assert.Equal([(PlaySpy.AssetId, OrderSide.Buy, 500m)], Trades(plan, Second));
         }
 
         [Fact]
-        public void OpenOrdersCountAsAlreadyBought()
+        public void ACurrencyTheModelNamesNothingInIsLeftAlone()
         {
+            // A dollar-only model over an account of Play Money and PMD|SPY: nothing in Play Money is sold.
             var plan = Plan(
-                new Dictionary<Guid, decimal> { [Alpha.AssetId] = 0.3m },
-                [Position(Dollar, 1_000_000m)],
-                new Dictionary<Guid, decimal> { [Alpha.AssetId] = 100m },
-                open: new Dictionary<Guid, decimal> { [Alpha.AssetId] = 2_000m });
+                Weights((Spy, 0.5m)),
+                [Position(Schwab, Dollar, 100_000m), Position(Second, PlaySpy, 100m), Position(Second, PlayMoney, 50_000m)]);
 
-            Assert.Equal([(Alpha.AssetId, OrderSide.Buy, 1_000m)], plan!.Select(trade => (trade.AssetId, trade.Side, trade.Quantity)));
+            Assert.Empty(Trades(plan, Second));
+            Assert.Equal([(Spy.AssetId, OrderSide.Buy, 100m)], Trades(plan, Schwab));
         }
 
         [Fact]
-        public void ItWaitsForACurrentPriceOfEverythingItTrades()
+        public void ATradeSmallerThanTheBandIsSkippedAndOpenOrdersCountAsHeld()
         {
-            var weights = new Dictionary<Guid, decimal> { [Alpha.AssetId] = 0.3m };
-            Assert.Null(Plan(weights, [Position(Dollar, 1_000_000m)], new Dictionary<Guid, decimal>()));   // no price
-            Assert.Null(Plan(weights, [Position(Dollar, 1_000_000m)], new Dictionary<Guid, decimal> { [Alpha.AssetId] = 100m }, asOf: Monday.AddDays(-1)));   // yesterday's
-            Assert.Null(Plan(weights, [Position(Dollar, 1_000_000m)], new Dictionary<Guid, decimal> { [Alpha.AssetId] = 100m }, source: PriceSource.LastTrade));
+            // SPY's target is 600 shares of a $500,000 pool... held 601: a $500 trade, inside a 0.5% band ($2,500).
+            Assert.Empty(Trades(Plan(Weights((Spy, 0.6m)), [Position(Schwab, Spy, 601m), Position(Schwab, Dollar, 199_500m)], band: 0.005m), Schwab));
+
+            // 400 already on order: 200 more.
+            var open = new Dictionary<Guid, IReadOnlyDictionary<Guid, decimal>> { [Schwab] = new Dictionary<Guid, decimal> { [Spy.AssetId] = 400m } };
+            Assert.Equal([(Spy.AssetId, OrderSide.Buy, 200m)], Trades(Plan(Weights((Spy, 0.6m)), [Position(Schwab, Dollar, 500_000m)], open: open), Schwab));
         }
 
-        private static IReadOnlyList<PlannedTrade>? Plan(
+        [Fact]
+        public void ThermostatSharesScaleEachCurrencyAndACurrencyWithoutOneWaits()
+        {
+            var weights = Weights((Spy, 1m), (PlaySpy, 1m));
+            var positions = new[] { Position(Schwab, Dollar, 100_000m), Position(Second, PlayMoney, 100_000m) };
+            var plan = Plan(weights, positions, shares: new Dictionary<string, decimal?> { ["USD"] = 0.5m, ["PMD"] = null });
+
+            Assert.Equal([(Spy.AssetId, OrderSide.Buy, 100m)], Trades(plan, Schwab));
+            Assert.Empty(Trades(plan, Second));
+            Assert.True(plan.For(Second).IsWaiting);
+        }
+
+        [Fact]
+        public void ACurrencyWaitsForTodaysMarketPriceOfEverythingItMayTrade()
+        {
+            var stale = Plan(Weights((Spy, 0.5m)), [Position(Schwab, Dollar, 100_000m)], asOf: Monday.AddDays(-1));
+            Assert.True(stale.For(Schwab).IsWaiting);
+            Assert.Empty(Trades(stale, Schwab));
+
+            // A read-only holding is valued at its last known price: yesterday's 401(k) price doesn't make it wait.
+            var prices = new Dictionary<Guid, EffectivePrice> { [Agg.AssetId] = new EffectivePrice(Agg.AssetId, 100m, "USD", Monday.AddDays(-1), PriceSource.Market) };
+            var plan = Plan(Weights((Spy, 0.5m)), [Position(Schwab, Dollar, 100_000m), Position(Ira, Agg, 1_000m)], extra: prices);
+            Assert.False(plan.For(Schwab).IsWaiting);
+            Assert.Equal([(Spy.AssetId, OrderSide.Buy, 200m)], Trades(plan, Schwab));   // the pool is $200k with the IRA's AGG
+        }
+
+        [Fact]
+        public void TwoAccountsInOneCurrencyNeedAPrimaryAndTheOtherIsCounted()
+        {
+            // Schwab and the second account both hold dollars; the second also holds AGG, which the model doesn't name.
+            var positions = new[] { Position(Schwab, Dollar, 400_000m), Position(Second, Dollar, 200_000m), Position(Second, Agg, 100m) };
+
+            // No primary: neither trades, and the person is asked to choose.
+            var unchosen = Plan(Weights((Spy, 0.5m)), positions);
+            Assert.Empty(Trades(unchosen, Schwab));
+            Assert.Empty(Trades(unchosen, Second));
+            Assert.Equal(["USD: more than one brokerage account holds USD; choose a primary brokerage account to trade it."], unchosen.Flags);
+
+            // Schwab the primary: it buys SPY's target of the whole $610,000 pool (610 shares); the second account is counted,
+            // so its AGG, which Schwab can't sell, is flagged.
+            var chosen = Plan(Weights((Spy, 0.5m)), positions, primary: Schwab);
+            Assert.Equal([(Spy.AssetId, OrderSide.Buy, 610m)], Trades(chosen, Schwab));
+            Assert.Empty(Trades(chosen, Second));
+            Assert.Equal(["USD|AGG: accounts that aren't traded hold more than its target, and the trading account can't sell enough to reach it."], chosen.Flags);
+
+            // A primary that doesn't hold the currency settles nothing.
+            Assert.Equal(unchosen.Flags, Plan(Weights((Spy, 0.5m)), positions, primary: Ira).Flags);
+        }
+
+        [Fact]
+        public void WeightsNeedNotAddUpToOneAndWhatTheCashCantBuyIsFlagged()
+        {
+            // 110% of a $100,000 pool (a margin account might carry it; a cash account can't): each buy is cut back in
+            // proportion to the cash, and the rest is flagged.
+            var plan = Plan(Weights((Spy, 0.7m), (Agg, 0.4m)), [Position(Schwab, Dollar, 100_000m)]);
+            var trades = Trades(plan, Schwab);
+            Assert.Equal([OrderSide.Buy, OrderSide.Buy], trades.Select(trade => trade.Side));
+            Assert.InRange(trades.Sum(trade => trade.Quantity * Prices[trade.AssetId]), 99_000m, 100_000m);
+            Assert.Equal(["USD: the trading account hasn't the cash to reach every target."], plan.Flags);
+        }
+
+        [Fact]
+        public void TheTradingAccountIsTheOnlyOneHoldingTheCurrencyOrThePrimary()
+        {
+            var held = new[] { Position(Schwab, Dollar, 1m), Position(Second, PlayMoney, 1m), Position(Ira, Dollar, 1m) };
+            Assert.Equal(Schwab, Rebalancing.TradingAccountFor("USD", [Schwab, Second], held, null).AccountId);   // the IRA isn't tradable
+            Assert.Equal(Second, Rebalancing.TradingAccountFor("PMD", [Schwab, Second], held, null).AccountId);
+            Assert.Null(Rebalancing.TradingAccountFor("EUR", [Schwab, Second], held, null).AccountId);
+            var both = held.Append(Position(Second, Dollar, 1m)).ToArray();
+            Assert.Equal((null, 2), (Rebalancing.TradingAccountFor("USD", [Schwab, Second], both, null).AccountId, Rebalancing.TradingAccountFor("USD", [Schwab, Second], both, null).Candidates.Count));
+            Assert.Equal(Second, Rebalancing.TradingAccountFor("USD", [Schwab, Second], both, Second).AccountId);
+        }
+
+        private static PoolPlan Plan(
             IReadOnlyDictionary<Guid, decimal> weights,
             PositionState[] positions,
-            IReadOnlyDictionary<Guid, decimal> prices,
             decimal band = 0m,
-            IReadOnlyDictionary<Guid, decimal>? open = null,
-            PriceSource source = PriceSource.Market,
-            DateTimeOffset? asOf = null)
+            IReadOnlyDictionary<Guid, IReadOnlyDictionary<Guid, decimal>>? open = null,
+            IReadOnlyDictionary<string, decimal?>? shares = null,
+            DateTimeOffset? asOf = null,
+            IReadOnlyDictionary<Guid, EffectivePrice>? extra = null,
+            Guid? primary = null,
+            IReadOnlySet<Guid>? unweighted = null)
         {
-            var effective = prices
-                .Select(item => new EffectivePrice(item.Key, item.Value, "USD", asOf ?? Monday, source))
+            var effective = Prices
+                .Select(item => new EffectivePrice(item.Key, item.Value, Currency(item.Key), asOf ?? Monday, PriceSource.Market))
                 .Append(new EffectivePrice(Dollar.AssetId, 1m, "USD", Monday.AddDays(-30), PriceSource.Market))
+                .Append(new EffectivePrice(PlayMoney.AssetId, 1m, "PMD", Monday.AddDays(-30), PriceSource.Market))
                 .ToDictionary(price => price.AssetId);
+            foreach (var (assetId, price) in extra ?? new Dictionary<Guid, EffectivePrice>())
+            {
+                effective[assetId] = price;
+            }
+
+            var pool = new ModelPool(Guid.NewGuid(), Guid.NewGuid(), [Schwab, Second, Ira], [Schwab, Second], primary);
             return Rebalancing.Plan(
-                Account,
+                pool,
                 weights,
+                shares,
                 positions,
-                new[] { Dollar, Alpha, Beta }.ToDictionary(asset => asset.AssetId),
+                new[] { Dollar, PlayMoney, Spy, Agg, Msft, PlaySpy }.ToDictionary(asset => asset.AssetId),
                 effective,
-                Rates,
-                open ?? new Dictionary<Guid, decimal>(),
+                new Dictionary<Guid, string> { [Spy.AssetId] = "SPY", [Agg.AssetId] = "AGG", [Msft.AssetId] = "MSFT", [PlaySpy.AssetId] = "SPY" },
+                open ?? new Dictionary<Guid, IReadOnlyDictionary<Guid, decimal>>(),
                 band,
-                Rebalancing.StartOf(Rebalancing.TradingDay(Monday)));
+                Rebalancing.StartOf(Rebalancing.TradingDay(Monday)),
+                unweighted);
         }
 
-        private static AssetFact Asset(AssetType type) =>
-            new AssetFact(new AssetDto { AssetId = Guid.NewGuid(), AssetType = type, QuoteCurrency = "USD", QuantityFactor = 1m, PriceFactor = 1m });
+        private static (Guid AssetId, OrderSide Side, decimal Quantity)[] Trades(PoolPlan plan, Guid accountId) =>
+            plan.For(accountId).Trades.Select(trade => (trade.AssetId, trade.Side, trade.Quantity)).ToArray();
 
-        private static PositionState Position(AssetFact asset, decimal quantity) =>
-            new PositionState(Account.AccountId, asset.AssetId, asset.AssetType, "USD", "USD", 1m, 1m, quantity, null, false, Monday, 1);
+        private static Dictionary<Guid, decimal> Weights(params (AssetFact Asset, decimal Fraction)[] weights) =>
+            weights.ToDictionary(weight => weight.Asset.AssetId, weight => weight.Fraction);
 
-        private static WeightFact Weight(Guid modelId, AssetFact asset, decimal fraction) =>
+        private static string Currency(Guid assetId) => new[] { Dollar, PlayMoney, Spy, Agg, Msft, PlaySpy }.Single(asset => asset.AssetId == assetId).QuoteCurrency;
+
+        private static AssetFact Asset(AssetType type, string currency) =>
+            new AssetFact(new AssetDto { AssetId = Guid.NewGuid(), AssetType = type, QuoteCurrency = currency, QuantityFactor = 1m, PriceFactor = 1m });
+
+        private static PositionState Position(Guid accountId, AssetFact asset, decimal quantity) =>
+            new PositionState(accountId, asset.AssetId, asset.AssetType, asset.QuoteCurrency, 1m, 1m, quantity, null, false, Monday, 1);
+
+        private static WeightFact Weight(Guid modelId, AssetFact asset, decimal? fraction) =>
             new WeightFact(new WeightDto { ModelId = modelId, AssetId = asset.AssetId, Fraction = fraction });
     }
 }

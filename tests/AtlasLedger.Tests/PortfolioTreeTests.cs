@@ -116,7 +116,7 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public void EachWrongPlaceIsNamed()
+        public void EachWrongPlaceIsNamedAndAnAccountAtTheTopLevelIsNone()
         {
             var loose = Guid.NewGuid();
             var underHousehold = Guid.NewGuid();
@@ -126,7 +126,8 @@ namespace AtlasLedger.Tests
                 [Edge(Joe10, Household), Edge(underHousehold, Household), Edge(Ira, Joe10), Edge(Household, Joe10)],
                 []);
             Assert.Equal("The account isn't in a portfolio.", tree.ProblemOf(loose));
-            Assert.Equal("The household holds only portfolios: put the account in a portfolio of its own.", tree.ProblemOf(underHousehold));
+            Assert.Null(tree.ProblemOf(underHousehold));   // an account may be at the top level, in no portfolio (founder, November 27)
+            Assert.Null(tree.GoverningPortfolioOf(underHousehold));   // tracked, governed by no model
             Assert.Equal("The portfolio isn't in the household or in another portfolio.", tree.ProblemOf(looseFolder));
             Assert.StartsWith("It is in a loop", tree.ProblemOf(Joe10));
             Assert.StartsWith("It is in a loop", tree.ProblemOf(Household));
@@ -148,7 +149,7 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public void OnlyFixedWeightsFullyInvestedOrUnderAVolatilityTargetOnASingleAccountTrade()
+        public void OnlyFixedWeightsFullyInvestedOrUnderAVolatilityTargetTradeOnEveryAccountTheyGovern()
         {
             var nodes = new[] { Node(Joe10, NodeType.Portfolio) };
             var portfolios = new[] { Portfolio(Joe10, Joe10Model) };
@@ -175,15 +176,30 @@ namespace AtlasLedger.Tests
             Assert.StartsWith("Its model, Joe 10, keeps a fixed amount in cash", Why(fixedCash, One(Ira)));
             Assert.False(PortfolioRules.Trades(One(Ira), fixedCash));
 
+            // Two accounts in the portfolio: the model trades both, each on its own value.
             var two = new[] { new Governance(Ira, Joe10, Joe10, Joe10Model, [Ira, RothIra]), new Governance(RothIra, Joe10, Joe10, Joe10Model, [Ira, RothIra]) };
-            Assert.StartsWith("Its model governs 2 accounts.", Why(fixedWeights, two));
-            Assert.False(PortfolioRules.Trades(two[0], fixedWeights));
+            Assert.Null(Why(fixedWeights, two));
+            Assert.All(two, governance => Assert.True(PortfolioRules.Trades(governance, fixedWeights)));
         }
 
         private static (Guid Portfolio, Guid Model) Governing(PortfolioTree tree, Guid accountId)
         {
             var governance = tree.GovernanceOf(accountId);
             return (governance.GoverningPortfolioId!.Value, governance.ModelId!.Value);
+        }
+
+        /// <summary>
+        /// The restriction rules (founder, November 27): a pool honours its portfolio's restrictions and every parent's, and
+        /// those of a portfolio beneath it with no model of its own (Picks, in Retirement's pool), but not those of a portfolio
+        /// with a model of its own (the Joe 10's are its own pool's).
+        /// </summary>
+        [Fact]
+        public void APoolHonoursItsOwnItsParentsAndItsModellessChildrensRestrictions()
+        {
+            var tree = Household_();
+
+            Assert.Equal(new[] { Household, Retirement, Picks }.Order(), tree.RestrictingPortfoliosOf(tree.PoolOf(Retirement)!).Order());
+            Assert.Equal(new[] { Household, Retirement, Joe10 }.Order(), tree.RestrictingPortfoliosOf(tree.PoolOf(Joe10)!).Order());
         }
 
         private static PortfolioTree Household_(bool withModels = true, IReadOnlyCollection<Guid>? closed = null) =>
@@ -208,7 +224,7 @@ namespace AtlasLedger.Tests
             new PortfolioFact(new PortfolioDto { PortfolioId = id, ModelId = modelId });
 
         private static AccountFact Account(Guid id, AccountType type, bool isReadOnly = false) =>
-            new AccountFact(new AccountDto { AccountId = id, AccountType = type, IsReadOnly = isReadOnly, Currency = CurrencyCode.UnitedStatesDollar, InstitutionId = Guid.Empty, ExternalAccountId = id.ToString() });
+            new AccountFact(new AccountDto { AccountId = id, AccountType = type, IsReadOnly = isReadOnly, InstitutionId = Guid.Empty, ExternalAccountId = id.ToString() });
 
         private static ModelFact Model(ModelKind kind, CashRule cashRule, decimal? volatilityTarget = null) =>
             new ModelFact(new ModelDto { ModelId = Joe10Model, Name = "Joe 10", ModelKind = kind, CashRule = cashRule, VolatilityTarget = volatilityTarget, Band = 0.005m });

@@ -55,7 +55,7 @@ namespace AtlasLedger.Persistence.Tests
                 var node = NewNode("Account" + index);
                 node.Description = index % 2 == 0 ? null : "Described " + index;
                 keys.Accounts.Add(transaction.InsertNode(node).NodeId);
-                transaction.InsertAccount(new Account { AccountId = node.NodeId, AccountType = AccountType.Brokerage, Currency = "USD" });
+                transaction.InsertAccount(new Account { AccountId = node.NodeId, AccountType = AccountType.Brokerage, });
                 transaction.InsertSymbol(new Symbol { Scheme = "Custodian", Code = "C" + index.ToString(CultureInfo.InvariantCulture), NodeId = node.NodeId });
             }
 
@@ -98,11 +98,11 @@ namespace AtlasLedger.Persistence.Tests
             transaction.DeleteAlert(alert.AlertId, alert.RowVersion);
             transaction.InsertAlert(new Alert { AlertId = Guid.NewGuid(), NodeId = alert.NodeId, Rule = alert.Rule, Message = "Over the cap again." });
 
-            var symbol = partition.FindSymbol("Custodian", "C3")!;
-            transaction.DeleteSymbol(symbol.Scheme, symbol.Code, symbol.RowVersion);
+            var symbol = partition.FindSymbol("Custodian", "C3", string.Empty)!;
+            transaction.DeleteSymbol(symbol.Scheme, symbol.Code, symbol.Currency, symbol.RowVersion);
             transaction.InsertSymbol(new Symbol { Scheme = "Custodian", Code = "C3", NodeId = keys.Accounts[2] });
-            var gone = partition.FindSymbol("Custodian", "C2")!;
-            transaction.DeleteSymbol(gone.Scheme, gone.Code, gone.RowVersion);
+            var gone = partition.FindSymbol("Custodian", "C2", string.Empty)!;
+            transaction.DeleteSymbol(gone.Scheme, gone.Code, gone.Currency, gone.RowVersion);
             var edge = partition.FindEdge(keys.Accounts[1])!;
             transaction.DeleteEdge(edge.ChildNodeId, edge.RowVersion);
             transaction.InsertSymbol(new Symbol { Scheme = "Exchange", Code = "NEW", NodeId = keys.Accounts[3] });
@@ -136,9 +136,9 @@ namespace AtlasLedger.Persistence.Tests
 
                     break;
                 case 2:
-                    if (partition.FindSymbol("Random", code) is { } symbol)
+                    if (partition.FindSymbol("Random", code, string.Empty) is { } symbol)
                     {
-                        partition.DeleteSymbol(symbol.Scheme, symbol.Code, symbol.RowVersion);
+                        partition.DeleteSymbol(symbol.Scheme, symbol.Code, symbol.Currency, symbol.RowVersion);
                     }
                     else
                     {

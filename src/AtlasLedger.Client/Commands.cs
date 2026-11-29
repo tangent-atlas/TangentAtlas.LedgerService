@@ -452,18 +452,26 @@ namespace AtlasLedger.Client
             ArgumentNullException.ThrowIfNull(output);
             var orders = await api.GetOrdersAsync(tenantId, cancellationToken).ConfigureAwait(false);
             var nodes = (await api.ListAsync<NodeDto>(tenantId, "Node", cancellationToken).ConfigureAwait(false)).ToDictionary(node => node.NodeId);
+            var quoteCurrencies = (await api.ListAsync<AssetDto>(tenantId, "Asset", cancellationToken).ConfigureAwait(false)).ToDictionary(asset => asset.AssetId, asset => asset.QuoteCurrency);
             string Name(Guid id) => nodes.TryGetValue(id, out var node) ? node.DisplayName : id.ToString()[..8];
+
+            // An account by its name and, where several share a name (Play Money), its full name; a security with its currency,
+            // since the same ticker is listed in more than one (SPY in dollars and in Play Money).
+            string AccountName(Guid id) => nodes.TryGetValue(id, out var node) && !string.IsNullOrEmpty(node.FullName) && node.FullName != node.DisplayName
+                ? $"{node.DisplayName} ({node.FullName})"
+                : Name(id);
+            string SecurityName(Guid id) => quoteCurrencies.TryGetValue(id, out var currency) ? $"{Name(id)} in {currency}" : Name(id);
             var english = CultureInfo.GetCultureInfo("en-US");
             output.WriteLine($"Orders of {tenantId}, as the rules derived them at {orders.AsOf.ToString("u", CultureInfo.InvariantCulture)}");
             foreach (var proposal in orders.Proposals)
             {
                 output.WriteLine();
                 output.WriteLine(proposal.IsWaiting
-                    ? $"Proposed for {Name(proposal.AccountId)}: waiting for current prices"
-                    : $"Proposed for {Name(proposal.AccountId)}: {proposal.Trades.Count} trade(s)");
+                    ? $"Proposed for {AccountName(proposal.AccountId)}: waiting for current prices"
+                    : $"Proposed for {AccountName(proposal.AccountId)}: {proposal.Trades.Count} trade(s)");
                 foreach (var trade in proposal.Trades)
                 {
-                    output.WriteLine(string.Format(english, "  {0} {1:#,0.######} {2}", trade.Side, trade.Quantity, Name(trade.AssetId)));
+                    output.WriteLine(string.Format(english, "  {0} {1:#,0.######} {2}", trade.Side, trade.Quantity, SecurityName(trade.AssetId)));
                 }
             }
 

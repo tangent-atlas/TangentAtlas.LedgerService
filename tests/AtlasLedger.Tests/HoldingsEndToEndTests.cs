@@ -131,8 +131,8 @@ namespace AtlasLedger.Tests
             Assert.Equal(1m, dollars.Price);
             Assert.All(holdings.Holdings, holding => Assert.Equal("USD", holding.Currency));   // valued in the account's currency
             Assert.Equal(
-                [("CAD", "CAD", 1m), ("EUR", "EUR", 1m), ("GBP", "GBP", 1m), ("USD", "USD", 1m)],
-                holdings.Rates.Select(rate => (rate.FromCurrency, rate.ToCurrency, rate.Rate)));   // the initial prices; no cross rates assumed
+                [("CAD", "CAD", 1m), ("EUR", "EUR", 1m), ("GBP", "GBP", 1m), ("PMD", "PMD", 1m), ("PMD", "USD", 0m), ("USD", "PMD", 0m), ("USD", "USD", 1m)],
+                holdings.Rates.Select(rate => (rate.FromCurrency, rate.ToCurrency, rate.Rate)));   // the initial prices, Play Money's zeros among them; no cross rates assumed
             Assert.Equal(1_000_000m, holdings.Holdings.Sum(holding => holding.MarketValue!.Value));
             Assert.All(holdings.Holdings.Where(holding => holding.AssetType == AssetType.Equity), holding => Assert.Equal("LastTrade", holding.PriceSource));
 
@@ -161,19 +161,12 @@ namespace AtlasLedger.Tests
         }
 
         /// <summary>
-        /// What the rules derive is in the model's derived tables, which a client's Replica follows through sync: the
-        /// positions, prices and net contributions arrive, an override changes the position in the Replica, and a client
-        /// can't write them.
-        /// </summary>
-        /// <returns>A task.</returns>
-        /// <summary>
-        /// The whole test household: the Joe 10 portfolio holds its Play Money account, a checking account and a card; the
-        /// SPY Benchmark beside it holds a Play Money account of SPY.  The card's balance is owed (negative dollars); the
-        /// Joe 10 still governs only its brokerage account, so its model still trades it; the benchmark's model governs its
-        /// own account.
+        /// The whole test household: the Joe 10 portfolio holds its Play Money account, and the SPY Benchmark beside it holds a
+        /// Play Money account of SPY; each portfolio's model governs its own account.  The tree is valid (every account in a
+        /// portfolio), and a currency's 0 rate to another isn't taken for a bad price.
         /// </summary>
         [Fact]
-        public async Task TheHouseholdAddsCheckingACardAndTheSpyBenchmarkAndTheJoe10StillTrades()
+        public async Task TheHouseholdAddsTheSpyBenchmarkBesideTheJoe10()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
             var tool = new LedgerApiClient(this.server.HttpClient, DevelopmentCallers.Tool);
@@ -188,19 +181,24 @@ namespace AtlasLedger.Tests
             await tool.CommitTransactionsAsync(tenantId, Joe10Account.History(state, 1_000_000m), cancellationToken);
             await tool.CommitTransactionsAsync(tenantId, Joe10Household.History(state, spy, 1_000_000m), cancellationToken);
 
-            var holdings = await WaitForAsync(tool, tenantId, found => found.Accounts.Count == 4 && found.Holdings.Any(holding => holding.AssetId == Joe10Household.SpyId), cancellationToken);
+            var holdings = await WaitForAsync(tool, tenantId, found => found.Accounts.Count == 2 && found.Holdings.Any(holding => holding.AssetId == Joe10Household.SpyId), cancellationToken);
             decimal Held(Guid accountId, Guid assetId) => holdings.Holdings.Single(holding => holding.AccountId == accountId && holding.AssetId == assetId).Quantity;
             Assert.Equal(1_200m, Held(Joe10Household.BenchmarkAccountId, Joe10Household.SpyId));   // 60% of $1,000,000 at $500
             Assert.Equal(400_000m, Held(Joe10Household.BenchmarkAccountId, Joe10Account.DollarId));
-            Assert.Equal(25_000m, Held(Joe10Household.CheckingId, Joe10Account.DollarId));
-            Assert.Equal(-18_500m, Held(Joe10Household.CardId, Joe10Account.DollarId));
 
             AccountSummary Summary(Guid accountId) => holdings.Accounts.Single(account => account.AccountId == accountId);
             Assert.Equal("Joe 10", Summary(Joe10Account.AccountId).ModelName);
             Assert.Equal("SPY at 15%", Summary(Joe10Household.BenchmarkAccountId).ModelName);
-            Assert.Null(Summary(Joe10Household.CheckingId).ModelId);   // counted in the Joe 10 portfolio, never traded
-            Assert.Null(Summary(Joe10Household.CardId).ModelId);
-            Assert.Equal(-18_500m, Summary(Joe10Household.CardId).MarketValue);
+
+            // Watched for two seconds, since an alert comes a rules cycle or two after what raises it.
+            var watchUntil = DateTimeOffset.UtcNow.AddSeconds(2);
+            do
+            {
+                var alerts = await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken);
+                Assert.DoesNotContain(alerts, alert => alert.Rule.StartsWith("PortfolioTree", StringComparison.Ordinal) || alert.Rule.StartsWith("InvalidPrice", StringComparison.Ordinal));
+                await Task.Delay(100, cancellationToken);
+            }
+            while (DateTimeOffset.UtcNow < watchUntil);
         }
 
         [Fact]
@@ -233,6 +231,12 @@ namespace AtlasLedger.Tests
             }
         }
 
+        /// <summary>
+        /// What the rules derive is in the model's derived tables, which a client's Replica follows through sync: the
+        /// positions, prices and net contributions arrive, an override changes the position in the Replica, and a client
+        /// can't write them.
+        /// </summary>
+        /// <returns>A task.</returns>
         [Fact]
         public async Task TheDerivedTablesReachAReplicaThroughSync()
         {
@@ -367,7 +371,7 @@ namespace AtlasLedger.Tests
                 theirs,
                 new LedgerScript()
                     .Insert("User", new client::AtlasLedger.Model.UserDto { UserId = userId, IdentityIssuer = DevelopmentCallers.Issuer, IdentitySubject = DevelopmentCallers.AdvisorSubject })
-                    .Insert("Favorite", new client::AtlasLedger.Model.FavoriteDto { UserId = userId, PortfolioId = Joe10Account.PortfolioId, Position = 0 }),
+                    .Insert("Favorite", new client::AtlasLedger.Model.FavoriteDto { UserId = userId, NodeId = Joe10Account.PortfolioId, Position = 0 }),
                 cancellationToken);
             await WaitForAsync(tool, theirs, found => found.Holdings.Count == 3, cancellationToken);
 
@@ -386,23 +390,24 @@ namespace AtlasLedger.Tests
             Assert.Empty(sync.Partition.Events);   // only what the website asked for
 
             // The household's tree, and the Joe 10 portfolio's books: one account, so the same as the account's.
-            while (sync.Partition.PortfolioStatistics.Count == 0 && DateTimeOffset.UtcNow < deadline.AddSeconds(15))
+            while (sync.Partition.PortfolioStatistics.Count < 1 && DateTimeOffset.UtcNow < deadline.AddSeconds(15))
             {
                 await sync.SyncAsync(TimeSpan.FromSeconds(2), cancellationToken);
             }
 
             Assert.Equal(2, sync.Partition.Edges.Count);
             Assert.Equal(Joe10Account.ModelId, sync.Partition.Portfolios.Single().ModelId);
-            var portfolio = sync.Partition.PortfolioStatistics.Single();
+            // Its books in the one currency its account holds (dollars, its base): the same as the account's.
             var account = sync.Partition.AccountStatistics.Single();
-            Assert.Equal(Joe10Account.PortfolioId, portfolio.PortfolioId);
+            var portfolio = sync.Partition.PortfolioStatistics.Single();
+            Assert.Equal((Joe10Account.PortfolioId, CurrencyCode.UnitedStatesDollar, account.Currency), (portfolio.PortfolioId, portfolio.Currency, CurrencyCode.UnitedStatesDollar));
             Assert.Equal((account.From, account.Through, account.Value, account.Returns, account.TotalReturn, account.SharpeRatio), (portfolio.From, portfolio.Through, portfolio.Value, portfolio.Returns, portfolio.TotalReturn, portfolio.SharpeRatio));
             Assert.Equal(sync.Partition.AccountDays.Count, sync.Partition.PortfolioDays.Count);
 
             // The person's own favorites: the ledger tells them their user key (and no one else's); the tenant's users
             // aren't theirs to read.
             Assert.Equal(userId, await person.GetMyUserIdAsync(theirs, cancellationToken));
-            Assert.Equal(Joe10Account.PortfolioId, sync.Partition.Favorites.Single(favorite => favorite.UserId == userId).PortfolioId);
+            Assert.Equal(Joe10Account.PortfolioId, sync.Partition.Favorites.Single(favorite => favorite.UserId == userId).NodeId);
             Assert.Equal(HttpStatusCode.NotFound, (await Assert.ThrowsAsync<LedgerApiException>(() => tool.GetMyUserIdAsync(theirs, cancellationToken))).StatusCode);   // a tool is no one
 
             var elsewhere = person.Sync(new client::AtlasLedger.Model.Ledger(), another, website);

@@ -216,7 +216,7 @@ namespace AtlasLedger.Tests
         private static AccountHistory Build(IEnumerable<PostedLine> lines, bool isPaper)
         {
             var institution = Guid.NewGuid();
-            var account = new AccountFact(new AccountDto { AccountId = Account, AccountType = AccountType.Brokerage, Currency = "USD", InstitutionId = institution });
+            var account = new AccountFact(new AccountDto { AccountId = Account, AccountType = AccountType.Brokerage, InstitutionId = institution });
             var assets = new[]
             {
                 new AssetFact(new AssetDto { AssetId = Stock, AssetType = AssetType.Equity, QuoteCurrency = "USD", QuantityFactor = 1m, PriceFactor = 1m }),
@@ -224,8 +224,8 @@ namespace AtlasLedger.Tests
             };
             var symbols = new[]
             {
-                new SymbolFact(new SymbolDto { Scheme = SymbolScheme.Ticker, Code = "X", NodeId = Stock }),
-                new SymbolFact(new SymbolDto { Scheme = SymbolScheme.Currency, Code = "USD", NodeId = Dollar }),
+                new SymbolFact(new SymbolDto { Scheme = SymbolScheme.Ticker, Code = "X", Currency = "USD", NodeId = Stock }),
+                new SymbolFact(new SymbolDto { Scheme = SymbolScheme.Currency, Code = "USD", Currency = "USD", NodeId = Dollar }),
             };
             var prices = new[] { 50m, 55m, 52m, 56m, 54m };
             var closes = prices.Select((price, index) => new ClosingPriceFact(new ClosingPrice { Scheme = SymbolScheme.Ticker, Code = "X", Currency = "USD", Date = Monday.AddDays(index), Close = price, AsOf = MarketCalendar.CloseTime(Monday.AddDays(index)) }));

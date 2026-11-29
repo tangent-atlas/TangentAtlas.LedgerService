@@ -159,21 +159,22 @@ namespace AtlasLedger.Server.Holdings
                     session.Query<EffectivePrice>().ToArray(),
                     session.Query<CurrencyRate>().ToArray(),
                     session.Query<Orders.OrderState>().ToArray(),
-                    session.Query<AccountFlow>().ToArray(),
+                    session.Query<AccountFlowSet>().SelectMany(set => set.Flows).ToArray(),
                     session.Query<AccountFact>().ToArray(),
                     session.Query<Portfolios.Governance>().ToArray(),
                     session.Query<ModelFact>().ToArray(),
                     session.Query<WeightFact>().ToArray(),
                     session.Query<Orders.ProposedAllocations>().ToArray(),
                     session.Query<EventProblem>().ToArray(),
-                    session.Query<AccountHistory>().ToArray()));
+                    session.Query<AccountHistorySet>().SelectMany(set => set.Histories).ToArray()));
                 this.actions.Add(DerivedTables.Materialize(
                     session.Query<PositionState>().ToArray(),
                     session.Query<EffectivePrice>().ToArray(),
                     session.Query<CurrencyRate>().ToArray(),
-                    session.Query<AccountFlow>().ToArray(),
-                    session.Query<AccountHistory>().ToArray(),
-                    session.Query<Accounting.PortfolioHistory>().ToArray()));
+                    session.Query<AccountFlowSet>().SelectMany(set => set.Flows).ToArray(),
+                    session.Query<AccountHistorySet>().SelectMany(set => set.Histories).ToArray(),
+                    session.Query<Accounting.PortfolioBooksSet>().ToArray(),
+                    session.Query<Orders.CashShareSet>().ToArray()));
                 return fired;
             }
         }

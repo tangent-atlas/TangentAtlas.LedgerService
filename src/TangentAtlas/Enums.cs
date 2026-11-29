@@ -131,11 +131,15 @@ namespace AtlasLedger.Model
         /// <summary>An asset: anything that can be held, named by its symbols.</summary>
         Asset = 2,
 
-        /// <summary>The household: the root of the tree of portfolios, one per tenant.  It holds only portfolios.</summary>
+        /// <summary>The household: the root of the tree of portfolios, one per tenant.  It holds portfolios, and accounts in no portfolio.</summary>
         Household = 3,
 
-        /// <summary>A portfolio: holds portfolios and accounts, may have a model, and keeps its own statistics.</summary>
+        /// <summary>A portfolio: holds portfolios, accounts and charts, may have a model, and keeps its own statistics.</summary>
         Portfolio = 4,
+
+        /// <summary>A chart comparing portfolios over time (its ChartMember rows): in the tree like an account, but it holds
+        /// no money, nothing is placed in it, and no rule or book counts it.</summary>
+        Chart = 5,
     }
 
     /// <summary>
@@ -155,6 +159,49 @@ namespace AtlasLedger.Model
 
         /// <summary>Companies the customer names, weighted by a published method.</summary>
         CustomList = 3,
+    }
+
+    /// <summary>
+    /// How serious an alert is (founder, November 28: clear the errors and warnings before looking at the statistics).
+    /// Stored as a number: never renumber.
+    /// </summary>
+    public enum AlertSeverity
+    {
+        /// <summary>Something to look at; the household's rules are still carried out.</summary>
+        Warning = 0,
+
+        /// <summary>Something is wrong and stops a rule from being carried out (an order refused, a price missing).</summary>
+        Error = 1,
+
+        /// <summary>Something the person should know; nothing is wrong.</summary>
+        Information = 2,
+    }
+
+    /// <summary>
+    /// The window a chart shows, as investment sites offer them.  Stored as a number: never renumber.
+    /// </summary>
+    public enum ChartPeriod
+    {
+        /// <summary>One year back from the last close: the default (a full year whatever the date).</summary>
+        OneYear = 0,
+
+        /// <summary>One month back from the last close.</summary>
+        OneMonth = 1,
+
+        /// <summary>Three months back from the last close.</summary>
+        ThreeMonths = 2,
+
+        /// <summary>From the last close of the year before.</summary>
+        YearToDate = 3,
+
+        /// <summary>Three years back from the last close.</summary>
+        ThreeYears = 4,
+
+        /// <summary>Five years back from the last close.</summary>
+        FiveYears = 5,
+
+        /// <summary>Everything every member has.</summary>
+        All = 6,
     }
 
     /// <summary>
@@ -259,6 +306,12 @@ namespace AtlasLedger.Model
 
         /// <summary>At the limit price or better.</summary>
         Limit,
+
+        /// <summary>
+        /// At the market's closing price (market on close): what the 3:45 pm rebalance sends, so every account trades at the
+        /// close its model's targets were set against.
+        /// </summary>
+        MarketOnClose,
     }
 
     /// <summary>

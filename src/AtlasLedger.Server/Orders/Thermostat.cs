@@ -25,6 +25,18 @@ namespace AtlasLedger.Server.Orders
     public sealed record CashShare(Guid ModelId, decimal? Share, decimal? Volatility, DateOnly? Through, string? Reason);
 
     /// <summary>
+    /// A model's invested share in each currency it names a security in (<c>model-rules.md</c> addition D): each currency's
+    /// weights are a portfolio of their own, measured on their own.
+    /// </summary>
+    /// <param name="ModelId">The model.</param>
+    /// <param name="Shares">The share in each currency.</param>
+    public sealed record CashShareSet(Guid ModelId, IReadOnlyDictionary<string, CashShare> Shares)
+    {
+        /// <summary>Each currency's share; null where it can't be measured yet.</summary>
+        public IReadOnlyDictionary<string, decimal?> ByCurrency => this.Shares.ToDictionary(pair => pair.Key, pair => pair.Value.Share, StringComparer.Ordinal);
+    }
+
+    /// <summary>
     /// A model's share invested under its volatility target, from the tenant's facts: the shared thermostat
     /// (<see cref="AtlasLedger.Model.Thermostat"/>, the same function the website's preview runs) applied to the model's mix,
     /// measured from the closes alone, so it changes once a day, when a close arrives, never on a tick.  For now only fixed
@@ -42,6 +54,7 @@ namespace AtlasLedger.Server.Orders
         /// <param name="closes">Closing prices.</param>
         /// <param name="dividends">Cash dividends.</param>
         /// <param name="splits">Splits.</param>
+        /// <param name="currency">Measure only the weights in this currency; null for all of them.</param>
         /// <returns>The share, or why it can't be measured.</returns>
         public static CashShare Measure(
             ModelFact model,
@@ -50,7 +63,8 @@ namespace AtlasLedger.Server.Orders
             IEnumerable<SymbolFact> symbols,
             IEnumerable<ClosingPriceFact> closes,
             IEnumerable<DividendFact> dividends,
-            IEnumerable<SplitFact> splits)
+            IEnumerable<SplitFact> splits,
+            string? currency = null)
         {
             ArgumentNullException.ThrowIfNull(model);
             ArgumentNullException.ThrowIfNull(weights);
@@ -67,7 +81,7 @@ namespace AtlasLedger.Server.Orders
             var window = model.VolatilityWindow is { } returnsInWindow && returnsInWindow > 1 ? returnsInWindow : AtlasLedger.Model.Thermostat.DefaultWindow;
             var assetById = assets.ToDictionary(asset => asset.AssetId);
             var mix = weights
-                .Where(weight => weight.ModelId == model.ModelId && weight.Fraction > 0m && assetById.TryGetValue(weight.AssetId, out var asset) && asset.AssetType != AssetType.Cash)
+                .Where(weight => weight.ModelId == model.ModelId && weight.Fraction > 0m && assetById.TryGetValue(weight.AssetId, out var asset) && asset.AssetType != AssetType.Cash && (currency is null || asset.QuoteCurrency == currency))
                 .ToArray();
             if (mix.Length == 0)
             {
@@ -83,7 +97,7 @@ namespace AtlasLedger.Server.Orders
                     return new CashShare(model.ModelId, null, null, null, "A holding in its weights has no ticker to measure it by.");
                 }
 
-                series.Add((HistoryOf(ticker, assetById[weight.AssetId].QuoteCurrency, closes, dividends, splits).TotalReturns(), weight.Fraction));
+                series.Add((HistoryOf(ticker, assetById[weight.AssetId].QuoteCurrency, closes, dividends, splits).TotalReturns(), weight.Fraction!.Value));
             }
 
             var mixed = AtlasLedger.Model.Thermostat.MixReturns(series);
@@ -96,6 +110,42 @@ namespace AtlasLedger.Server.Orders
             var volatility = AtlasLedger.Model.Thermostat.VolatilityOf(last.Select(item => item.Return).ToArray());
             var share = AtlasLedger.Model.Thermostat.ShareFor(target, volatility);
             return new CashShare(model.ModelId, share, double.IsFinite(volatility) && volatility > 0d ? Math.Round((decimal)volatility, 6, MidpointRounding.ToEven) : null, last[^1].Date, null);
+        }
+
+        /// <summary>
+        /// Measures a model's share invested in each currency it names a security in.
+        /// </summary>
+        /// <param name="model">The model: fixed weights with a volatility target.</param>
+        /// <param name="weights">Its weights.</param>
+        /// <param name="assets">The tenant's assets.</param>
+        /// <param name="symbols">The tenant's symbols.</param>
+        /// <param name="closes">Closing prices.</param>
+        /// <param name="dividends">Cash dividends.</param>
+        /// <param name="splits">Splits.</param>
+        /// <returns>The shares.</returns>
+        public static CashShareSet MeasureAll(
+            ModelFact model,
+            IEnumerable<WeightFact> weights,
+            IEnumerable<AssetFact> assets,
+            IEnumerable<SymbolFact> symbols,
+            IEnumerable<ClosingPriceFact> closes,
+            IEnumerable<DividendFact> dividends,
+            IEnumerable<SplitFact> splits)
+        {
+            ArgumentNullException.ThrowIfNull(model);
+            ArgumentNullException.ThrowIfNull(weights);
+            ArgumentNullException.ThrowIfNull(assets);
+            var assetList = assets as IReadOnlyCollection<AssetFact> ?? assets.ToArray();
+            var weightList = weights as IReadOnlyCollection<WeightFact> ?? weights.ToArray();
+            var assetById = assetList.ToDictionary(asset => asset.AssetId);
+            var currencies = weightList
+                .Where(weight => weight.ModelId == model.ModelId && assetById.TryGetValue(weight.AssetId, out var asset) && asset.AssetType != AssetType.Cash)
+                .Select(weight => assetById[weight.AssetId].QuoteCurrency)
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal);
+            return new CashShareSet(
+                model.ModelId,
+                currencies.ToDictionary(currency => currency, currency => Measure(model, weightList, assetList, symbols, closes, dividends, splits, currency), StringComparer.Ordinal));
         }
 
         /// <summary>A ticker's history from the tenant's facts.</summary>
@@ -142,7 +192,7 @@ namespace AtlasLedger.Server.Orders
                 .Query(() => dividends, query => query.Match<DividendFact>().Collect())
                 .Query(() => splits, query => query.Match<SplitFact>().Collect());
             this.Then()
-                .Yield(_ => CashShares.Measure(model, weights, assets, symbols, closes, dividends, splits));
+                .Yield(_ => CashShares.MeasureAll(model, weights, assets, symbols, closes, dividends, splits));
         }
     }
 }

@@ -176,10 +176,34 @@ namespace AtlasLedger.Server
             builder.Services.AddSingleton<MarketHistoryService>();
             builder.Services.AddHostedService(services => services.GetRequiredService<MarketHistoryService>());
 
+            // The US securities the search offers (EODHD's exchange symbol list, daily): held once for the server, not
+            // persisted, searched under the tenant's route (Market/SecuritiesController).
+            builder.Services.AddHttpClient<ISecurityListSource, EodhdSecurityListSource>(client =>
+            {
+                client.Timeout = TimeSpan.FromSeconds(60);
+                client.DefaultRequestHeaders.UserAgent.ParseAdd("TangentAtlas-Ledger/1.0");
+            });
+            builder.Services.AddSingleton<SecurityList>();
+            builder.Services.AddHostedService<SecurityListService>();
+
             // Brokers: the order router sends broker orders and records the reports, while its switch is on.  The simulated
             // broker trades against each tenant's own prices; a real broker is another IBroker.
             builder.Services.Configure<BrokerOptions>(configuration.GetSection(BrokerOptions.SectionName));
             builder.Services.AddSingleton<IBroker, SimulatedBroker>();
+            if (configuration.GetSection(BrokerOptions.SectionName).GetValue<bool>(nameof(BrokerOptions.SimulateSchwab)))
+            {
+                if (!builder.Environment.IsDevelopment())
+                {
+                    throw new InvalidOperationException($"{BrokerOptions.SectionName}:{nameof(BrokerOptions.SimulateSchwab)} is for Development only: in '{builder.Environment.EnvironmentName}' a Schwab account is never traded against a simulation.");
+                }
+
+                builder.Services.AddSingleton<IBroker>(services => new SimulatedBroker(
+                    services.GetRequiredService<Ledger>(),
+                    services.GetRequiredService<TimeProvider>(),
+                    services.GetRequiredService<IOptions<BrokerOptions>>(),
+                    EventSource.Schwab));
+            }
+
             builder.Services.AddHostedService<OrderRouter>();
 
             // The order generator: turns the rules' proposed allocations into orders, when its job runs or on demand.

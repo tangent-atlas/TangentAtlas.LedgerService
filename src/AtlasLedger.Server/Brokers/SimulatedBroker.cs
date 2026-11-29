@@ -20,7 +20,9 @@ namespace AtlasLedger.Server.Brokers
     /// price; a limit order is accepted and fills, in full, once the latest price reaches its limit; an order for a ticker
     /// without a price is rejected.  Fees per fill come from the settings.  It remembers what it was sent in memory only,
     /// so after a restart it has never heard of anything: the router then sends again what is still pending, as it would to
-    /// a real broker that never received it.  Day orders don't expire.
+    /// a real broker that never received it.  Day orders don't expire.  It answers for the Play Money broker (its own
+    /// source) and, in Development only and when the settings ask (<see cref="BrokerOptions.SimulateSchwab"/>), for Schwab
+    /// too, so a demo household's Schwab account trades before the Schwab connection exists.
     /// </summary>
     public sealed class SimulatedBroker : IBroker
     {
@@ -39,7 +41,20 @@ namespace AtlasLedger.Server.Brokers
         /// <param name="timeProvider">The clock.</param>
         /// <param name="options">The settings.</param>
         public SimulatedBroker(Ledger ledger, TimeProvider timeProvider, IOptions<BrokerOptions> options)
+            : this(ledger, timeProvider, options, EventSource.Simulator)
         {
+        }
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="SimulatedBroker"/> class, answering for a broker.
+        /// </summary>
+        /// <param name="ledger">The ledger, for the tenants' prices.</param>
+        /// <param name="timeProvider">The clock.</param>
+        /// <param name="options">The settings.</param>
+        /// <param name="source">The broker it answers for: the Play Money broker, or (in Development) Schwab.</param>
+        public SimulatedBroker(Ledger ledger, TimeProvider timeProvider, IOptions<BrokerOptions> options, EventSource source)
+        {
+            this.Source = source;
             ArgumentNullException.ThrowIfNull(options);
             this.ledger = ledger;
             this.timeProvider = timeProvider;
@@ -47,7 +62,7 @@ namespace AtlasLedger.Server.Brokers
         }
 
         /// <inheritdoc/>
-        public EventSource Source => EventSource.Simulator;
+        public EventSource Source { get; }
 
         /// <inheritdoc/>
         public Task<IReadOnlyList<BrokerReport>> PlaceAsync(BrokerOrderRequest order, CancellationToken cancellationToken)
@@ -134,9 +149,10 @@ namespace AtlasLedger.Server.Brokers
                 return;
             }
 
-            // A market order fills at once; a limit order (one leg) when the price reaches its limit.  Each leg fills at its own
-            // price; the fees ride on the first.
-            var isMarketable = order.OrderType == OrderType.Market
+            // A market order (or market on close) fills at once; a limit order (one leg) when the price reaches its limit.  Each
+            // leg fills at its own price; the fees ride on the first.  Market on close fills at the close when fills wait for
+            // the close (AtNextClose), and at the latest price otherwise, as the simulated feed has no close of its own.
+            var isMarketable = order.OrderType is OrderType.Market or OrderType.MarketOnClose
                 || (prices.Length == 1 && order.LimitPrice is { } limit && (prices[0].Leg.Side == OrderSide.Buy ? prices[0].Price <= limit : prices[0].Price >= limit));
             if (isMarketable)
             {

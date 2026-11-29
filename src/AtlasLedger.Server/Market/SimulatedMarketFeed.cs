@@ -168,12 +168,20 @@ namespace AtlasLedger.Server.Market
                     var heldAtRealInstitutions = partition.Positions.Where(position => position.Quantity != 0m && !simulatedAccounts.Contains(position.AccountId)).Select(position => position.AssetId).ToHashSet();
                     var heldAnywhere = partition.Positions.Where(position => position.Quantity != 0m).Select(position => position.AssetId).ToHashSet();
                     var quoteCurrencies = partition.Assets.ToDictionary(asset => asset.AssetId, asset => asset.QuoteCurrency);
+                    var realTickers = partition.Symbols.Where(symbol => heldAtRealInstitutions.Contains(symbol.NodeId)).Select(symbol => (symbol.Scheme, symbol.Code)).ToHashSet();
                     foreach (var symbol in partition.Symbols)
                     {
                         // A currency's price comes from the initial prices, not the market; a symbol of anything but an
                         // asset has no quote currency to be priced in; an asset held at a real institution is the real
-                        // market's to price.
-                        if (symbol.Scheme == SymbolScheme.Currency || !quoteCurrencies.TryGetValue(symbol.NodeId, out var currency) || heldAtRealInstitutions.Contains(symbol.NodeId))
+                        // market's to price, and so is its Play Money listing, which mirrors it.  A Play Money listing walks
+                        // with its dollar listing: one price per ticker, published in both (PlayMoneyPrices).
+                        if (symbol.Scheme == SymbolScheme.Currency || !quoteCurrencies.TryGetValue(symbol.NodeId, out var quoted) || heldAtRealInstitutions.Contains(symbol.NodeId))
+                        {
+                            continue;
+                        }
+
+                        var currency = PlayMoneyMarket.MirroredCurrency(quoted) ?? quoted;
+                        if (currency != quoted && realTickers.Contains((symbol.Scheme, symbol.Code)))
                         {
                             continue;
                         }
@@ -228,9 +236,9 @@ namespace AtlasLedger.Server.Market
                 var next = moves ? Math.Max(0.01m, Math.Round(current + Move(), 2)) : current;
                 this.prices[key] = next;
                 var price = new Price { Scheme = key.Scheme, Code = key.Code, Currency = key.Currency, Last = isBad ? 0m : next, AsOf = now };
-                foreach (var partition in partitions)
+                foreach (var partition in partitions.Distinct())
                 {
-                    partition.PublishPrice(price);
+                    PlayMoneyPrices.Publish(partition, price);
                 }
             }
 

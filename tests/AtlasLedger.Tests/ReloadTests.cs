@@ -83,7 +83,7 @@ namespace AtlasLedger.Tests
             {
                 foreach (var symbol in symbols.Where(symbol => symbol.NodeId == account.AccountId))
                 {
-                    deletion.Delete("Symbol", new { symbol.Scheme, symbol.Code }, symbol.RowVersion);
+                    deletion.Delete("Symbol", new { symbol.Scheme, symbol.Code, symbol.Currency }, symbol.RowVersion);
                 }
 
                 foreach (var brokerage in brokerages.Where(brokerage => brokerage.AccountId == account.AccountId))

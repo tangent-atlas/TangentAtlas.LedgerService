@@ -136,7 +136,7 @@ namespace AtlasLedger.Server.Orders
                             BrokerOrderId = brokerOrderId,
                             AccountId = accountId,
                             Legs = [new BrokerLeg(1, trade.Quantity)],
-                            OrderType = OrderType.Market,
+                            OrderType = OrderType.MarketOnClose,
                             TimeInForce = TimeInForce.Day,
                         };
                         transaction.InsertEvent(EventRows.Row(sent, brokerOrderId, EventSource.Rules, brokerOrderId.ToString("N"), now, correlationId: orderId, causationId: orderId, transactionId: transactionId));

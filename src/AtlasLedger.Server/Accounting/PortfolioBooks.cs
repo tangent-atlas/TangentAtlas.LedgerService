@@ -19,7 +19,13 @@ namespace AtlasLedger.Server.Accounting
     /// <param name="PortfolioId">The portfolio.</param>
     /// <param name="Days">Its days, oldest first.</param>
     /// <param name="Statistics">Its statistics (their <c>AccountId</c> is the portfolio's).</param>
-    public sealed record PortfolioHistory(Guid PortfolioId, IReadOnlyList<AccountDay> Days, AccountStatistics Statistics);
+    /// <param name="Currency">The currency it is measured in.</param>
+    public sealed record PortfolioHistory(Guid PortfolioId, IReadOnlyList<AccountDay> Days, AccountStatistics Statistics, string Currency = CurrencyCode.UnitedStatesDollar);
+
+    /// <summary>A portfolio's books in each currency it can be shown in: one history per currency its accounts are measured in.</summary>
+    /// <param name="PortfolioId">The portfolio.</param>
+    /// <param name="Books">Its histories, one per currency.</param>
+    public sealed record PortfolioBooksSet(Guid PortfolioId, IReadOnlyList<PortfolioHistory> Books);
 
     /// <summary>
     /// Where a node was in the household's tree on a given day, from its edge and its moves: the history follows the account,
@@ -96,6 +102,17 @@ namespace AtlasLedger.Server.Accounting
 
             return false;
         }
+
+        /// <summary>
+        /// Whether a node has ever been beneath a portfolio: now, or on a day before any of the moves of it or of its parents.
+        /// </summary>
+        /// <param name="nodeId">The node.</param>
+        /// <param name="portfolioId">The portfolio.</param>
+        /// <returns>True when it has.</returns>
+        public bool IsBeneathEver(Guid nodeId, Guid portfolioId) =>
+            this.moves.Values.SelectMany(list => list).Select(move => move.Date).Append(DateOnly.MaxValue).Append(DateOnly.MinValue)
+                .Distinct()
+                .Any(day => this.IsBeneath(nodeId, portfolioId, day));
     }
 
     /// <summary>
@@ -106,8 +123,8 @@ namespace AtlasLedger.Server.Accounting
     /// the portfolio is −x in one and +x in the other, so it nets out.
     /// </summary>
     /// <remarks>
-    /// <para>Not yet (each a later step that replaces a piece of this, not the shape): accounts in different currencies (a gap
-    /// for now); money in transit between institutions; the fee; the matched-flow benchmark; money-weighted return; standard
+    /// <para>Not yet (each a later step that replaces a piece of this, not the shape): converting history at each day's rate
+    /// for currencies other than 1 or 0 apart (a gap for now); money in transit between institutions; the fee; the matched-flow benchmark; money-weighted return; standard
     /// periods; restatement (today the books are simply recomputed from the accounts' days).</para>
     /// <para>The day's return: (value − flows at the close) ÷ (the previous value + what joined at the previous close − what
     /// left) − 1.  An account that joins earns the portfolio's return from the next day, as a deposit made at the close would.</para>
@@ -122,16 +139,74 @@ namespace AtlasLedger.Server.Accounting
         /// <param name="accounts">The tenant's accounts (closed ones too: their past still counts).</param>
         /// <param name="histories">Every account's history.</param>
         /// <returns>The portfolio's history.</returns>
-        public static PortfolioHistory Build(Guid portfolioId, TreeOverTime tree, IEnumerable<AccountFact> accounts, IEnumerable<AccountHistory> histories)
+        public static PortfolioHistory Build(Guid portfolioId, TreeOverTime tree, IEnumerable<AccountFact> accounts, IEnumerable<AccountHistory> histories) =>
+            Build(portfolioId, tree, accounts, histories, CurrencyCode.UnitedStatesDollar, new Dictionary<(string From, string To), decimal>());
+
+        /// <summary>
+        /// Builds a portfolio's books in each currency its accounts are measured in, so its base currency can be changed at
+        /// once.
+        /// </summary>
+        /// <param name="portfolioId">The portfolio.</param>
+        /// <param name="tree">Where each node was on each day.</param>
+        /// <param name="accounts">The tenant's accounts (closed ones too: their past still counts).</param>
+        /// <param name="histories">Every account's history.</param>
+        /// <param name="rates">The published rates.</param>
+        /// <param name="baseCurrency">The portfolio's base currency, always among them.</param>
+        /// <returns>Its books.</returns>
+        public static PortfolioBooksSet BuildAll(Guid portfolioId, TreeOverTime tree, IReadOnlyCollection<AccountFact> accounts, IReadOnlyCollection<AccountHistory> histories, IReadOnlyDictionary<(string From, string To), decimal> rates, string baseCurrency)
+        {
+            ArgumentNullException.ThrowIfNull(histories);
+            var currencies = histories.Where(history => tree.IsBeneathEver(history.AccountId, portfolioId)).Select(history => history.Currency).Append(baseCurrency).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
+            return new PortfolioBooksSet(portfolioId, currencies.Select(currency => Build(portfolioId, tree, accounts, histories, currency, rates)).ToArray());
+        }
+
+        /// <summary>
+        /// Builds a portfolio's history and statistics in a currency: each account's days, measured in its own currency,
+        /// converted at a rate of 1 or 0 (an account in Play Money adds nothing to a portfolio in dollars).  An account in a
+        /// currency with any other rate is left out, and the gap says so, until daily rates are loaded: converting history at
+        /// today's rate would leave the currency's moves out of the return.
+        /// </summary>
+        /// <param name="portfolioId">The portfolio.</param>
+        /// <param name="tree">Where each node was on each day.</param>
+        /// <param name="accounts">The tenant's accounts (closed ones too: their past still counts).</param>
+        /// <param name="histories">Every account's history.</param>
+        /// <param name="currency">The currency to measure it in.</param>
+        /// <param name="rates">The published rates.</param>
+        /// <returns>The portfolio's history in that currency.</returns>
+        public static PortfolioHistory Build(Guid portfolioId, TreeOverTime tree, IEnumerable<AccountFact> accounts, IEnumerable<AccountHistory> histories, string currency, IReadOnlyDictionary<(string From, string To), decimal> rates)
         {
             ArgumentNullException.ThrowIfNull(tree);
             ArgumentNullException.ThrowIfNull(accounts);
             ArgumentNullException.ThrowIfNull(histories);
-            var currencyOf = accounts.ToDictionary(account => account.AccountId, account => account.Currency);
-            var daysOf = histories
-                .Where(history => currencyOf.ContainsKey(history.AccountId))
-                .ToDictionary(history => history.AccountId, history => history.Days.ToDictionary(day => day.Date));
+            ArgumentNullException.ThrowIfNull(rates);
+            var known = accounts.Select(account => account.AccountId).ToHashSet();
             var gaps = new SortedSet<string>(StringComparer.Ordinal);
+            var counted = new List<AccountHistory>();
+            foreach (var history in histories.Where(history => known.Contains(history.AccountId)))
+            {
+                switch (CurrencyRates.HistoryRate(history.Currency, currency, rates))
+                {
+                    case 1m:
+                        counted.Add(history);
+                        break;
+                    case 0m:
+                        break;   // no conversion route (Play Money and real money): it adds nothing
+                    default:
+                        if (tree.IsBeneathEver(history.AccountId, portfolioId))
+                        {
+                            gaps.Add($"An account measured in {history.Currency} is left out: its history can't be converted to {currency} until daily rates are loaded.");
+                        }
+
+                        break;
+                }
+            }
+
+            return Measure(portfolioId, tree, counted, gaps) with { Currency = currency };
+        }
+
+        private static PortfolioHistory Measure(Guid portfolioId, TreeOverTime tree, IReadOnlyList<AccountHistory> histories, SortedSet<string> gaps)
+        {
+            var daysOf = histories.ToDictionary(history => history.AccountId, history => history.Days.ToDictionary(day => day.Date));
 
             // An account counts from its first day to its last (opened, then closed), on the days it was beneath the portfolio.
             var spanOf = daysOf.Where(pair => pair.Value.Count > 0).ToDictionary(pair => pair.Key, pair => (First: pair.Value.Keys.Min(), Last: pair.Value.Keys.Max()));
@@ -150,10 +225,6 @@ namespace AtlasLedger.Server.Accounting
             foreach (var day in dates)
             {
                 var members = MembersOn(day);
-                if (members.Select(accountId => currencyOf[accountId]).Distinct(StringComparer.Ordinal).Count() > 1)
-                {
-                    gaps.Add("Its accounts are kept in different currencies: they are added as they are, unconverted.");
-                }
 
                 decimal? value = 0m;
                 var closeFlow = 0m;

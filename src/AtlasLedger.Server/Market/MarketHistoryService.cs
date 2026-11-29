@@ -189,7 +189,8 @@ namespace AtlasLedger.Server.Market
         }
 
         /// <summary>
-        /// What a tenant needs: its US tickers (of assets that aren't cash) and the day its history starts.
+        /// What a tenant needs: its US tickers (of assets that aren't cash; a Play Money listing needs its dollar listing's
+        /// history, which the Play Money broker mirrors) and the day its history starts.
         /// </summary>
         private static (LedgerPartition Partition, DateOnly From, IReadOnlyList<(string Ticker, string Currency)> Tickers) Needs(LedgerPartition partition, DateOnly today, int daysBefore)
         {
@@ -200,8 +201,10 @@ namespace AtlasLedger.Server.Market
                 var tickers = partition.Symbols
                     .Where(symbol => symbol.Scheme == SymbolScheme.Ticker)
                     .Select(symbol => (symbol.Code, Asset: partition.FindAsset(symbol.NodeId)))
-                    .Where(item => item.Asset is { AssetType: not AssetType.Cash, QuoteCurrency: "USD" })
-                    .Select(item => (item.Code, item.Asset!.QuoteCurrency))
+                    .Where(item => item.Asset is { AssetType: not AssetType.Cash })
+                    .Select(item => (item.Code, Currency: PlayMoneyMarket.MirroredCurrency(item.Asset!.QuoteCurrency) ?? item.Asset!.QuoteCurrency))
+                    .Where(item => item.Currency == CurrencyCode.UnitedStatesDollar)
+                    .Distinct()
                     .ToArray();
                 return (partition, from, tickers);
             }
@@ -309,17 +312,17 @@ namespace AtlasLedger.Server.Market
                 foreach (var close in Items(this.closes, ticker).Where(close => close.Date >= from))
                 {
                     last = close;
-                    if (partition.FindClosingPrice(SymbolScheme.Ticker, ticker, currency, close.Date) is not { } existing || existing.Close != close.Close)
+                    if (partition.FindClosingPrice(SymbolScheme.Ticker, ticker, currency, close.Date) is not { } existing || existing.Close != close.Close || PlayMoneyPrices.IsMirrorMissing(partition, SymbolScheme.Ticker, ticker, currency, close.Date))
                     {
                         count++;
-                        partition.PublishClosingPrice(new ClosingPrice { Scheme = SymbolScheme.Ticker, Code = ticker, Currency = currency, Date = close.Date, Close = close.Close, AsOf = MarketCalendar.CloseTime(close.Date) });
+                        PlayMoneyPrices.Publish(partition, new ClosingPrice { Scheme = SymbolScheme.Ticker, Code = ticker, Currency = currency, Date = close.Date, Close = close.Close, AsOf = MarketCalendar.CloseTime(close.Date) });
                     }
                 }
 
                 // The latest close is the ticker's price, unless something fresher (a live feed) has priced it since.
-                if (last is not null && (partition.FindPrice(SymbolScheme.Ticker, ticker, currency) is not { } price || price.AsOf < MarketCalendar.CloseTime(last.Date)))
+                if (last is not null && (partition.FindPrice(SymbolScheme.Ticker, ticker, currency) is not { } price || price.AsOf < MarketCalendar.CloseTime(last.Date) || partition.FindSymbol(SymbolScheme.Ticker, ticker, CurrencyCode.PlayMoney) is not null && partition.FindPrice(SymbolScheme.Ticker, ticker, CurrencyCode.PlayMoney) is null))
                 {
-                    partition.PublishPrice(new Price { Scheme = SymbolScheme.Ticker, Code = ticker, Currency = currency, Last = last.Close, AsOf = MarketCalendar.CloseTime(last.Date) });
+                    PlayMoneyPrices.Publish(partition, new Price { Scheme = SymbolScheme.Ticker, Code = ticker, Currency = currency, Last = last.Close, AsOf = MarketCalendar.CloseTime(last.Date) });
                 }
 
                 foreach (var dividend in Items(this.dividends, ticker).Where(dividend => dividend.ExDate >= from))

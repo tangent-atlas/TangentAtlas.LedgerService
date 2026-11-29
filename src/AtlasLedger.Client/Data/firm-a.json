@@ -10,6 +10,6 @@
     { "action": "Insert", "table": "Node", "row": { "nodeId": "5a000000-0000-0000-0000-0000000000a1", "displayName": "SAMPLE", "fullName": "Sample Corporation common stock", "nodeStatus": "Active", "nodeType": "Asset" } },
     { "action": "Insert", "table": "Asset", "row": { "assetId": "5a000000-0000-0000-0000-0000000000a1", "assetType": "Equity", "quoteCurrency": "USD", "quantityFactor": 1, "priceFactor": 1 } },
     { "action": "Insert", "table": "Equity", "row": { "assetId": "5a000000-0000-0000-0000-0000000000a1", "equityType": "CommonStock" } },
-    { "action": "Insert", "table": "Symbol", "row": { "scheme": "Ticker", "code": "SAMPLE", "nodeId": "5a000000-0000-0000-0000-0000000000a1" } }
+    { "action": "Insert", "table": "Symbol", "row": { "scheme": "Ticker", "code": "SAMPLE", "currency": "USD", "nodeId": "5a000000-0000-0000-0000-0000000000a1" } }
   ]
 }

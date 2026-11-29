@@ -38,6 +38,29 @@ namespace AtlasLedger.Model
 
         /// <summary>The euro.</summary>
         public const string Euro = "EUR";
+
+        /// <summary>
+        /// Play Money: a currency like any other, used at the Play Money broker.  No conversion route joins it to real money:
+        /// its rate to and from the dollar is 0, so it never appears in a dollar value, nor a dollar in a Play Money one.
+        /// </summary>
+        public const string PlayMoney = "PMD";
+
+        /// <summary>The currency of a name that isn't a security or a currency (an account's number at its institution).</summary>
+        public const string None = "";
+    }
+
+    /// <summary>
+    /// The Play Money broker: the one place Play Money differs from real money.  It lists every security again in Play Money
+    /// (PMD|SPY beside USD|SPY) and quotes it at the real security's price, one for one: ticks, closes, dividends and fills.
+    /// </summary>
+    public static class PlayMoneyMarket
+    {
+        /// <summary>The currency whose prices Play Money's listings mirror.</summary>
+        public const string Mirrors = CurrencyCode.UnitedStatesDollar;
+
+        /// <summary>The currency a price in <see cref="CurrencyCode.PlayMoney"/> mirrors, or null for any other currency.</summary>
+        public static string? MirroredCurrency(string currency) =>
+            string.Equals(currency, CurrencyCode.PlayMoney, System.StringComparison.OrdinalIgnoreCase) ? Mirrors : null;
     }
 
     /// <summary>

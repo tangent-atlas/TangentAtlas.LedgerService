@@ -65,9 +65,11 @@ namespace AtlasLedger.Server.Compliance
         /// <param name="actions">The tenant's rule actions.</param>
         /// <param name="nodeId">The node the alert is about.</param>
         /// <param name="rule">The rule that is broken.</param>
-        /// <param name="message">The alert's message.</param>
-        internal static void RaiseAlert(LedgerRuleActions actions, Guid nodeId, string rule, string message) =>
-            actions.Add(transaction => transaction.InsertAlert(new Alert { AlertId = Guid.NewGuid(), NodeId = nodeId, Rule = rule, Message = message }));
+        /// <param name="severity">An error (a rule can't be carried out) or a warning (something to look at).</param>
+        /// <param name="message">What is wrong, in one plain sentence (the dashboard shows only this).</param>
+        /// <param name="detail">The particulars, if any (the compliance page shows them under the message).</param>
+        internal static void RaiseAlert(LedgerRuleActions actions, Guid nodeId, string rule, AlertSeverity severity, string message, string? detail = null) =>
+            actions.Add(transaction => transaction.InsertAlert(new Alert { AlertId = Guid.NewGuid(), NodeId = nodeId, Rule = rule, Severity = severity, Message = message, Detail = detail }));
 
         /// <summary>
         /// Records a decision to clear an alert.
@@ -99,7 +101,7 @@ namespace AtlasLedger.Server.Compliance
                 .Not<SymbolFact>(symbol => symbol.NodeId == account.AccountId, symbol => symbol.Scheme == ComplianceRules.Custodian)
                 .Not<AlertFact>(alert => alert.NodeId == account.AccountId, alert => alert.Rule == ComplianceRules.MissingCustodianRule);
             this.Then()
-                .Do(_ => ComplianceRules.RaiseAlert(actions, account.AccountId, ComplianceRules.MissingCustodianRule, "The account has no custodian account number."));
+                .Do(_ => ComplianceRules.RaiseAlert(actions, account.AccountId, ComplianceRules.MissingCustodianRule, AlertSeverity.Warning, "An account has no account number.", "Without the custodian's account number, the account's holdings can't be matched to the broker's."));
         }
     }
 
@@ -127,7 +129,8 @@ namespace AtlasLedger.Server.Compliance
     }
 
     /// <summary>
-    /// Raises an alert for a symbol whose latest price is not positive.
+    /// Raises an alert for a symbol whose latest price is not positive: its price in its own currency only.  A currency's
+    /// price in another currency is an exchange rate, and 0 is a rate (Play Money and the dollar are 0 both ways).
     /// </summary>
     [Name("InvalidPrice.Raise")]
     public sealed class InvalidPriceRaiseRule : Rule
@@ -142,10 +145,10 @@ namespace AtlasLedger.Server.Compliance
 
             this.When()
                 .Match(() => symbol)
-                .Match(() => price, candidate => candidate.Scheme == symbol.Scheme, candidate => candidate.Code == symbol.Code, candidate => candidate.Last <= 0m)
+                .Match(() => price, candidate => candidate.Scheme == symbol.Scheme, candidate => candidate.Code == symbol.Code, candidate => candidate.Currency == symbol.Currency, candidate => candidate.Last <= 0m)
                 .Not<AlertFact>(alert => alert.NodeId == symbol.NodeId, alert => alert.Rule == ComplianceRules.InvalidPriceRuleFor(symbol.Scheme, symbol.Code));
             this.Then()
-                .Do(_ => ComplianceRules.RaiseAlert(actions, symbol.NodeId, ComplianceRules.InvalidPriceRuleFor(symbol.Scheme, symbol.Code), $"The latest price of {symbol.Code} is {price.Last}."));
+                .Do(_ => ComplianceRules.RaiseAlert(actions, symbol.NodeId, ComplianceRules.InvalidPriceRuleFor(symbol.Scheme, symbol.Code), AlertSeverity.Error, $"{symbol.Code} has no valid price.", $"The latest price received for {symbol.Code} is {price.Last}; holdings in it can't be valued or traded until a good price arrives."));
         }
     }
 
@@ -166,7 +169,7 @@ namespace AtlasLedger.Server.Compliance
 
             this.When()
                 .Match(() => symbol)
-                .Match(() => price, candidate => candidate.Scheme == symbol.Scheme, candidate => candidate.Code == symbol.Code, candidate => candidate.Last > 0m)
+                .Match(() => price, candidate => candidate.Scheme == symbol.Scheme, candidate => candidate.Code == symbol.Code, candidate => candidate.Currency == symbol.Currency, candidate => candidate.Last > 0m)
                 .Match(() => alert, candidate => candidate.NodeId == symbol.NodeId, candidate => candidate.Rule == ComplianceRules.InvalidPriceRuleFor(symbol.Scheme, symbol.Code));
             this.Then()
                 .Do(_ => ComplianceRules.ClearAlert(actions, alert));

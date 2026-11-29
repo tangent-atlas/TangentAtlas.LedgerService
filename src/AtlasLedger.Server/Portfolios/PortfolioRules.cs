@@ -30,10 +30,10 @@ namespace AtlasLedger.Server.Portfolios
         public const string NotTradingRule = "ModelNotTrading";
 
         /// <summary>
-        /// Why a portfolio's model doesn't trade, in words: only a fixed-weights model with no cash rule, governing one
-        /// account, trades today.  Index and custom models wait for the ranking data and the dial calculation; the cash
-        /// rule for the dial calculation; a book of several accounts for placement across them, which comes with Commit
-        /// Changes.
+        /// Why a portfolio's model doesn't trade, in words: only a fixed-weights model, fully invested or under a volatility
+        /// target, trades today.  Index and custom models wait for the ranking data and the dial calculation; a fixed amount
+        /// of cash for the dial calculation.  A model trades every brokerage account in its portfolio that isn't read-only,
+        /// at whatever broker: each holds the model on its own value.
         /// </summary>
         /// <param name="portfolioId">The portfolio.</param>
         /// <param name="portfolios">The tenant's portfolios.</param>
@@ -66,15 +66,13 @@ namespace AtlasLedger.Server.Portfolios
                     : $"Its model, {model.Name}, keeps a fixed amount in cash, which doesn't trade yet: fully invested and a volatility target do.";
             }
 
-            var book = governances.Count(governance => governance.GoverningPortfolioId == portfolioId);
-            return book > 1
-                ? $"Its model governs {book} accounts. Placing whole shares across several accounts comes with Commit Changes; until then a model trades only a single account."
-                : null;
+            return null;
         }
 
         /// <summary>
         /// Whether a model trades an account it governs: a fixed-weights model, fully invested or under a volatility target
-        /// (<see cref="Orders.Thermostat"/>), and the account the only one in its book.
+        /// (<see cref="Orders.Thermostat"/>).  Every brokerage account it governs trades, each on its own value, so one model
+        /// can hold accounts at several brokers (Schwab beside Play Money).
         /// </summary>
         /// <param name="governance">The account's governance.</param>
         /// <param name="model">Its model.</param>
@@ -83,7 +81,16 @@ namespace AtlasLedger.Server.Portfolios
         {
             ArgumentNullException.ThrowIfNull(governance);
             ArgumentNullException.ThrowIfNull(model);
-            return governance.ModelId == model.ModelId && governance.Book.Count == 1 && model.ModelKind == ModelKind.FixedWeights && HasTradingCashRule(model);
+            return governance.ModelId == model.ModelId && Trades(model);
+        }
+
+        /// <summary>Whether a model trades: fixed weights, with no cash rule or a volatility target.</summary>
+        /// <param name="model">The model.</param>
+        /// <returns>True if it trades.</returns>
+        public static bool Trades(ModelFact model)
+        {
+            ArgumentNullException.ThrowIfNull(model);
+            return model.ModelKind == ModelKind.FixedWeights && HasTradingCashRule(model);
         }
 
         /// <summary>The cash rules that trade: none (fully invested), and a volatility target with a figure.</summary>
@@ -147,7 +154,7 @@ namespace AtlasLedger.Server.Portfolios
                 .Having(() => problem != null)
                 .Not<AlertFact>(alert => alert.NodeId == node.NodeId, alert => alert.Rule == PortfolioRules.TreeRule);
             this.Then()
-                .Do(_ => ComplianceRules.RaiseAlert(actions, node.NodeId, PortfolioRules.TreeRule, problem!));
+                .Do(_ => ComplianceRules.RaiseAlert(actions, node.NodeId, PortfolioRules.TreeRule, AlertSeverity.Error, "A portfolio isn't set up correctly.", problem!));
         }
     }
 
@@ -205,7 +212,7 @@ namespace AtlasLedger.Server.Portfolios
                 .Having(() => reason != null)
                 .Not<AlertFact>(alert => alert.NodeId == portfolio.PortfolioId, alert => alert.Rule == PortfolioRules.NotTradingRule);
             this.Then()
-                .Do(_ => ComplianceRules.RaiseAlert(actions, portfolio.PortfolioId, PortfolioRules.NotTradingRule, reason!));
+                .Do(_ => ComplianceRules.RaiseAlert(actions, portfolio.PortfolioId, PortfolioRules.NotTradingRule, AlertSeverity.Warning, "A portfolio's model isn't trading.", reason!));
         }
     }
 

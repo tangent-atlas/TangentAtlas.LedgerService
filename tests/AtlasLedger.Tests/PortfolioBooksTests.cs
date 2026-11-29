@@ -66,6 +66,34 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public void APortfolioIsMeasuredInEachCurrencyItsAccountsHoldPlayMoneyCountingZeroInDollars()
+        {
+            // The IRA holds dollars and gains 10%; the Roth holds Play Money and loses 10%.  No route between them: the published
+            // rate is zero both ways.
+            var ira = History(Ira, (Monday, 1000m, 1000m), (Tuesday, 1100m, 0m));
+            var roth = History(Roth, (Monday, 1000m, 1000m), (Tuesday, 900m, 0m)) with { Currency = CurrencyCode.PlayMoney };
+            var tree = Tree(Edge(Joe10, Household), Edge(Ira, Joe10), Edge(Roth, Joe10));
+            var rates = new Dictionary<(string From, string To), decimal>
+            {
+                [(CurrencyCode.PlayMoney, CurrencyCode.UnitedStatesDollar)] = 0m,
+                [(CurrencyCode.UnitedStatesDollar, CurrencyCode.PlayMoney)] = 0m,
+            };
+            var set = PortfolioBooks.BuildAll(Joe10, tree, Accounts(Ira, Roth).ToArray(), [ira, roth], rates, CurrencyCode.UnitedStatesDollar);
+            PortfolioHistory In(string currency) => set.Books.Single(books => books.Currency == currency);
+
+            Assert.Equal([CurrencyCode.PlayMoney, CurrencyCode.UnitedStatesDollar], set.Books.Select(books => books.Currency));
+            Assert.Equal((1100m, 0.1m), (In(CurrencyCode.UnitedStatesDollar).Days[1].Value!.Value, In(CurrencyCode.UnitedStatesDollar).Days[1].Return!.Value));
+            Assert.Equal((900m, -0.1m), (In(CurrencyCode.PlayMoney).Days[1].Value!.Value, In(CurrencyCode.PlayMoney).Days[1].Return!.Value));
+
+            // A pound account with no published rate history leaves a gap in dollars rather than a guess; it is still measured
+            // in its own currency.
+            var pounds = History(Roth, (Monday, 1000m, 1000m), (Tuesday, 900m, 0m)) with { Currency = CurrencyCode.PoundSterling };
+            var mixed = PortfolioBooks.BuildAll(Joe10, tree, Accounts(Ira, Roth).ToArray(), [ira, pounds], rates, CurrencyCode.UnitedStatesDollar);
+            Assert.NotEmpty(mixed.Books.Single(books => books.Currency == CurrencyCode.UnitedStatesDollar).Statistics.Gaps);
+            Assert.Equal(900m, mixed.Books.Single(books => books.Currency == CurrencyCode.PoundSterling).Days[1].Value);
+        }
+
+        [Fact]
         public void AParentCountsTheAccountsInItsChildren()
         {
             var ira = History(Ira, (Monday, 1000m, 1000m), (Tuesday, 1100m, 0m));
@@ -124,7 +152,7 @@ namespace AtlasLedger.Tests
             new EdgeFact(new EdgeDto { ChildNodeId = child, ParentNodeId = parent, Position = 0, Since = Monday });
 
         private static IEnumerable<AccountFact> Accounts(params Guid[] ids) =>
-            ids.Select(id => new AccountFact(new AccountDto { AccountId = id, AccountType = AccountType.Brokerage, Currency = CurrencyCode.UnitedStatesDollar }));
+            ids.Select(id => new AccountFact(new AccountDto { AccountId = id, AccountType = AccountType.Brokerage}));
 
         /// <summary>An account's days from (date, value, flow), with returns measured as the account history does.</summary>
         private static AccountHistory History(Guid accountId, params (DateOnly Date, decimal Value, decimal Flow)[] days)

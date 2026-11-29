@@ -16,7 +16,7 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261122003000_AccountReadOnly";
+    public override string LastMigrationId => "20261128222623_AlertDetail";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -37,11 +37,6 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<int>("AccountType")
                     .HasColumnType("int");
-
-                b.Property<string>("Currency")
-                    .IsRequired()
-                    .HasMaxLength(3)
-                    .HasColumnType("nvarchar(3)");
 
                 b.Property<string>("ExternalAccountId")
                     .HasMaxLength(64)
@@ -70,6 +65,10 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                 b.Property<Guid>("AlertId")
                     .HasColumnType("uniqueidentifier");
 
+                b.Property<string>("Detail")
+                    .HasMaxLength(1024)
+                    .HasColumnType("nvarchar(1024)");
+
                 b.Property<string>("Message")
                     .IsRequired()
                     .HasMaxLength(256)
@@ -85,6 +84,9 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasMaxLength(64)
                     .HasColumnType("nvarchar(64)");
+
+                b.Property<int>("Severity")
+                    .HasColumnType("int");
 
                 b.HasKey("TenantId", "AlertId")
                     .HasName("PK_Alert");
@@ -168,6 +170,49 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                     .HasName("PK_Cash");
 
                 b.ToTable("Cash", "dbo");
+            });
+
+        modelBuilder.Entity("AtlasLedger.Model.Schema.Chart", b =>
+            {
+                b.Property<Guid>("TenantId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid>("ChartId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<int>("Period")
+                    .HasColumnType("int");
+
+                b.Property<long>("RowVersion")
+                    .HasColumnType("bigint");
+
+                b.HasKey("TenantId", "ChartId")
+                    .HasName("PK_Chart");
+
+                b.ToTable("Chart", "dbo");
+            });
+
+        modelBuilder.Entity("AtlasLedger.Model.Schema.ChartMember", b =>
+            {
+                b.Property<Guid>("TenantId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid>("ChartId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid>("NodeId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<int>("Position")
+                    .HasColumnType("int");
+
+                b.Property<long>("RowVersion")
+                    .HasColumnType("bigint");
+
+                b.HasKey("TenantId", "ChartId", "NodeId")
+                    .HasName("PK_ChartMember");
+
+                b.ToTable("ChartMember", "dbo");
             });
 
         modelBuilder.Entity("AtlasLedger.Model.Schema.Crypto", b =>
@@ -366,7 +411,7 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                 b.Property<Guid>("UserId")
                     .HasColumnType("uniqueidentifier");
 
-                b.Property<Guid>("PortfolioId")
+                b.Property<Guid>("NodeId")
                     .HasColumnType("uniqueidentifier");
 
                 b.Property<int>("Position")
@@ -375,7 +420,7 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                 b.Property<long>("RowVersion")
                     .HasColumnType("bigint");
 
-                b.HasKey("TenantId", "UserId", "PortfolioId")
+                b.HasKey("TenantId", "UserId", "NodeId")
                     .HasName("PK_Favorite");
 
                 b.ToTable("Favorite", "dbo");
@@ -682,12 +727,13 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("uniqueidentifier");
 
                 b.Property<string>("Description")
-                    .HasColumnType("nvarchar(max)");
+                    .HasMaxLength(255)
+                    .HasColumnType("nvarchar(255)");
 
                 b.Property<string>("DisplayName")
                     .IsRequired()
-                    .HasMaxLength(16)
-                    .HasColumnType("nvarchar(16)");
+                    .HasMaxLength(32)
+                    .HasColumnType("nvarchar(32)");
 
                 b.Property<string>("FullName")
                     .IsRequired()
@@ -772,7 +818,14 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                 b.Property<Guid>("PortfolioId")
                     .HasColumnType("uniqueidentifier");
 
+                b.Property<string>("BaseCurrency")
+                    .HasMaxLength(3)
+                    .HasColumnType("nvarchar(3)");
+
                 b.Property<Guid?>("ModelId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid?>("PrimaryAccountId")
                     .HasColumnType("uniqueidentifier");
 
                 b.Property<long>("RowVersion")
@@ -822,13 +875,17 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(32)
                     .HasColumnType("nvarchar(32)");
 
+                b.Property<string>("Currency")
+                    .HasMaxLength(3)
+                    .HasColumnType("nvarchar(3)");
+
                 b.Property<Guid>("NodeId")
                     .HasColumnType("uniqueidentifier");
 
                 b.Property<long>("RowVersion")
                     .HasColumnType("bigint");
 
-                b.HasKey("TenantId", "Scheme", "Code")
+                b.HasKey("TenantId", "Scheme", "Code", "Currency")
                     .HasName("PK_Symbol");
 
                 b.ToTable("Symbol", "dbo");
@@ -872,7 +929,7 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                 b.Property<Guid>("AssetId")
                     .HasColumnType("uniqueidentifier");
 
-                b.Property<decimal>("Fraction")
+                b.Property<decimal?>("Fraction")
                     .HasPrecision(9, 6)
                     .HasColumnType("decimal(9,6)");
 

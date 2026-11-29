@@ -13,6 +13,7 @@ namespace AtlasLedger.TestData
     using System.Threading;
     using System.Threading.Tasks;
     using AtlasLedger.Client.TestData;
+    using AtlasLedger.Model;
 
     /// <summary>
     /// Writes test accounts as ledger scripts.
@@ -25,7 +26,8 @@ namespace AtlasLedger.TestData
             Writes a test account holding the Joe 10, as scripts for script-loader:
               joe10-reference.json   the account, its institution and model, and its assets (US dollars and the
                                      ten companies) with their names (rows)
-              joe10-history.json     a deposit of dollars, then one purchase per company at the last close
+              joe10-history.json     a deposit of Play Money, then one purchase per company at the last close
+                                     (the generic Joe 10: the deposit only, for the model to invest)
                                      (events: a cash movement, then a trade per company, each an exchange of
                                      dollars for shares whose items balance)
               joe10-trading.json     the same deposit and purchases as the trading events behind them: per
@@ -36,22 +38,21 @@ namespace AtlasLedger.TestData
               joe10-opening.json     the deposit only, for an account the rules rebalance: with the
                                      the weights, the rules propose buying the Joe 10, and the order
                                      generator (its scheduled job, or ledger-operator trade) orders it
-              joe10-weights.json     the close's weights (each company's weight times the share in stocks) as
+              joe10-weights.json     the close's weights (each company's own weight; the 15% thermostat sets the cash) as
                                      the Joe 10 model's weights: load it once, then each day replace them with
                                      ledger-operator weights <tenant> joe10-weights.json
               joe10-jobs.json        the schedule that generates the account's orders: 3:45 pm New York on
                                      market days, while the trading switch is on (ledger-operator jobs <tenant>)
-              household-reference.json  the rest of the household (after joe10-reference.json): a Bank of America
-                                     checking account and a Mastercard in the Joe 10 portfolio (entered by hand;
-                                     no model trades them), and the SPY Benchmark portfolio beside it, with its
-                                     model and its Play Money account
-              household-weights.json the SPY Benchmark's weight: SPY at the Joe 10's thermostat (15% volatility)
-              household-history.json the checking and card balances, then the benchmark's deposit (the Joe 10's)
-                                     and its purchase of SPY at the close (after joe10-history.json)
+              household-reference.json  the rest of the household (after joe10-reference.json): the SPY Benchmark
+                                     portfolio beside the Joe 10, with its model and its Play Money account
+              household-weights.json the SPY Benchmark's weight: all SPY, its 15% thermostat setting the cash
+              household-history.json the benchmark's deposit (the Joe 10's)
+                                     and its purchase of SPY at the close (after joe10-history.json; the
+                                     generic benchmark: the deposit only, for its model to invest)
 
               --state <joe10.json>   Optional. Without it, a generic Joe 10: ten large US companies at equal
-                                     weights, half the account in stocks, each at $100 (where the simulated
-                                     feed starts), at the last weekday close; nothing licensed in it.
+                                     weights, half the account in stocks, at the last weekday close, starting
+                                     in cash (the model buys at real prices); nothing licensed in it.
                                      With it, the forward test's state file (tangent-atlas/TangentAtlas.ForwardTest, state/joe10.json):
                                      the weights, the share in stocks and the last close's prices.
               --spy <spy-closes.json> Optional. SPY's daily closes from EODHD's end-of-day API (a JSON array with
@@ -124,6 +125,9 @@ namespace AtlasLedger.TestData
                 return 2;
             }
 
+            // The demo's Play Money accounts hold Play Money (currency-design.md §6): PMD cash and PMD listings, quoted at the
+            // dollar price one for one.
+            const string PlayMoney = CurrencyCode.PlayMoney;
             Directory.CreateDirectory(folder);
             var referencePath = Path.Combine(folder, "joe10-reference.json");
             var historyPath = Path.Combine(folder, "joe10-history.json");
@@ -131,21 +135,26 @@ namespace AtlasLedger.TestData
             var openingPath = Path.Combine(folder, "joe10-opening.json");
             var weightsPath = Path.Combine(folder, "joe10-weights.json");
             var jobsPath = Path.Combine(folder, "joe10-jobs.json");
-            await WriteAsync(Joe10Account.Reference(state), referencePath).ConfigureAwait(false);
-            await WriteAsync(Joe10Account.History(state, deposit), historyPath).ConfigureAwait(false);
-            await WriteAsync(Joe10Account.Trading(state, deposit), tradingPath).ConfigureAwait(false);
-            await WriteAsync(Joe10Account.Opening(state, deposit), openingPath).ConfigureAwait(false);
-            await WriteAsync(Joe10Account.Weights(state), weightsPath).ConfigureAwait(false);
+            // Both models hold a 15% risk setting (founder, November 28): relative weights, the ledger's thermostat setting the
+            // cash each close, as the forward test's own thermostat does.
+            const decimal RiskSetting = 0.15m;
+            await WriteAsync(Joe10Account.Reference(state, currency: PlayMoney, volatilityTarget: RiskSetting), referencePath).ConfigureAwait(false);
+            // The generic Joe 10 has no real prices to buy at: it starts in cash, and the model buys at the first rebalance.
+            var isInvested = statePath is not null;
+            await WriteAsync(isInvested ? Joe10Account.History(state, deposit, PlayMoney) : Joe10Account.Opening(state, deposit, PlayMoney), historyPath).ConfigureAwait(false);
+            await WriteAsync(Joe10Account.Trading(state, deposit, PlayMoney), tradingPath).ConfigureAwait(false);
+            await WriteAsync(Joe10Account.Opening(state, deposit, PlayMoney), openingPath).ConfigureAwait(false);
+            await WriteAsync(Joe10Account.Weights(state, PlayMoney, relative: true), weightsPath).ConfigureAwait(false);
             await WriteAsync(Joe10Account.Jobs(), jobsPath).ConfigureAwait(false);
             var householdReferencePath = Path.Combine(folder, "household-reference.json");
             var householdWeightsPath = Path.Combine(folder, "household-weights.json");
             var householdHistoryPath = Path.Combine(folder, "household-history.json");
-            await WriteAsync(Joe10Household.Reference(state), householdReferencePath).ConfigureAwait(false);
-            await WriteAsync(Joe10Household.Weights(spy), householdWeightsPath).ConfigureAwait(false);
-            await WriteAsync(Joe10Household.History(state, spy, deposit), householdHistoryPath).ConfigureAwait(false);
+            await WriteAsync(Joe10Household.Reference(state, PlayMoney, RiskSetting), householdReferencePath).ConfigureAwait(false);
+            await WriteAsync(Joe10Household.Weights(spy, PlayMoney, relative: true), householdWeightsPath).ConfigureAwait(false);
+            await WriteAsync(Joe10Household.History(state, spy, deposit, PlayMoney, isInvested), householdHistoryPath).ConfigureAwait(false);
 
             var english = CultureInfo.GetCultureInfo("en-US");
-            var purchases = Joe10Account.Purchases(state, deposit);
+            var purchases = isInvested ? Joe10Account.Purchases(state, deposit) : [];
             var spent = purchases.Sum(purchase => purchase.Shares * purchase.Price);
             Console.WriteLine($"The Joe 10 at the close of {state.Close.ToString("u", CultureInfo.InvariantCulture)}: {state.StockShare.ToString("P1", english)} in stocks.");
             foreach (var purchase in purchases)
@@ -154,17 +163,24 @@ namespace AtlasLedger.TestData
             }
 
             Console.WriteLine(string.Format(english, "  Deposit {0:C2}; stocks {1:C2}; dollars left {2:C2}.", deposit, spent, deposit - spent));
-            var spyShares = Joe10Household.Shares(spy, deposit);
-            Console.WriteLine(string.Format(
-                english,
-                "The SPY Benchmark: {0} in SPY{1}; buy {2:#,0} SPY at {3:C2} = {4:C2}; dollars left {5:C2}.",
-                spy.StockShare.ToString("P1", english),
-                spy.Volatility is { } volatility ? $" (15% over its 21-day volatility, {volatility.ToString("P1", english)})" : " (generic)",
-                spyShares,
-                spy.Price,
-                spyShares * spy.Price,
-                deposit - (spyShares * spy.Price)));
-            Console.WriteLine(string.Format(english, "  Checking {0:C2}; Mastercard owed {1:C2}.", Joe10Household.CheckingBalance, Joe10Household.CardBalance));
+            var spyShares = isInvested ? Joe10Household.Shares(spy, deposit) : 0m;
+            if (!isInvested)
+            {
+                Console.WriteLine(string.Format(english, "The Joe 10 and the SPY Benchmark (generic) start with {0:C0} each, all in cash: their models buy at the first rebalance, at real prices.", deposit));
+            }
+            else
+            {
+                Console.WriteLine(string.Format(
+                    english,
+                    "The SPY Benchmark: {0} in SPY{1}; buy {2:#,0} SPY at {3:C2} = {4:C2}; dollars left {5:C2}.",
+                    spy.StockShare.ToString("P1", english),
+                    spy.Volatility is { } volatility ? $" (15% over its 21-day volatility, {volatility.ToString("P1", english)})" : " (generic)",
+                    spyShares,
+                    spy.Price,
+                    spyShares * spy.Price,
+                    deposit - (spyShares * spy.Price)));
+            }
+
             Console.WriteLine($"Wrote {referencePath}, {historyPath}, {tradingPath}, {openingPath}, {weightsPath}, {jobsPath}, {householdReferencePath}, {householdWeightsPath} and {householdHistoryPath}. Tenant (suggested): {Joe10Account.DefaultTenantId}");
             return 0;
         }

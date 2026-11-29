@@ -178,9 +178,9 @@ namespace AtlasLedger.Tests
 
         private static SymbolFact[] Symbols() =>
         [
-            new(new SymbolDto { Scheme = SymbolScheme.Ticker, Code = "SPY", NodeId = Spy }),
-            new(new SymbolDto { Scheme = SymbolScheme.Ticker, Code = "QQQ", NodeId = Qqq }),
-            new(new SymbolDto { Scheme = SymbolScheme.Currency, Code = "USD", NodeId = Dollar }),
+            new(new SymbolDto { Scheme = SymbolScheme.Ticker, Code = "SPY", Currency = "USD", NodeId = Spy }),
+            new(new SymbolDto { Scheme = SymbolScheme.Ticker, Code = "QQQ", Currency = "USD", NodeId = Qqq }),
+            new(new SymbolDto { Scheme = SymbolScheme.Currency, Code = "USD", Currency = "USD", NodeId = Dollar }),
         ];
 
         private static IEnumerable<ClosingPriceFact> Closes(string ticker, IReadOnlyList<decimal> prices) =>

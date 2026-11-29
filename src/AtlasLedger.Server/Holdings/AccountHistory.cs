@@ -95,7 +95,17 @@ namespace AtlasLedger.Server.Holdings
     /// <param name="Days">Each market day from its first activity through the latest close loaded.</param>
     /// <param name="Statistics">The statistics.</param>
     /// <param name="Due">The corporate actions owed (paper accounts only).</param>
-    public sealed record AccountHistory(Guid AccountId, IReadOnlyList<AccountDay> Days, AccountStatistics Statistics, IReadOnlyList<CorporateActionDue> Due);
+    /// <param name="Currency">The currency it is measured in: the currency of the cash the account holds.</param>
+    public sealed record AccountHistory(Guid AccountId, IReadOnlyList<AccountDay> Days, AccountStatistics Statistics, IReadOnlyList<CorporateActionDue> Due, string Currency = CurrencyCode.UnitedStatesDollar);
+
+    /// <summary>
+    /// An account's books in each currency it has held (<c>model-rules.md</c>): an account has no currency of its own, so
+    /// what it holds in each currency is measured on its own, never converted.  And the dividends and splits due to it, once.
+    /// </summary>
+    /// <param name="AccountId">The account.</param>
+    /// <param name="Histories">Its history in each currency, in order of currency.</param>
+    /// <param name="Due">The corporate actions due to it (a Play Money account's only).</param>
+    public sealed record AccountHistorySet(Guid AccountId, IReadOnlyList<AccountHistory> Histories, IReadOnlyList<CorporateActionDue> Due);
 
     /// <summary>
     /// Builds an account's history from its lines and the market's closes.  Ordinary code, called by the rules.
@@ -133,23 +143,27 @@ namespace AtlasLedger.Server.Holdings
             IEnumerable<ClosingPriceFact> closes,
             IEnumerable<InterestRateFact> rates,
             IEnumerable<DividendFact> dividends,
-            IEnumerable<SplitFact> splits)
+            IEnumerable<SplitFact> splits,
+            string currency = CurrencyCode.UnitedStatesDollar)
         {
             ArgumentNullException.ThrowIfNull(account);
-            var mine = lines.Where(line => line.AccountId == account.AccountId && line.Effect == LineEffect.Change).OrderBy(HoldingFold.ProcessingOrder).ToArray();
+            ArgumentNullException.ThrowIfNull(assets);
             var assetById = assets.ToDictionary(asset => asset.AssetId);
+
+            // What it holds in this currency only: holdings in another currency are another history, never converted.
+            var everything = lines.Where(line => line.AccountId == account.AccountId && line.Effect == LineEffect.Change).OrderBy(HoldingFold.ProcessingOrder).ToArray();
+            var mine = everything.Where(line => assetById.TryGetValue(line.AssetId, out var asset) && string.Equals(asset.QuoteCurrency, currency, StringComparison.Ordinal)).ToArray();
             var tickerOf = symbols.Where(symbol => symbol.Scheme == SymbolScheme.Ticker).GroupBy(symbol => symbol.NodeId).ToDictionary(group => group.Key, group => group.Min(symbol => symbol.Code)!);
-            var assetOfTicker = tickerOf.ToDictionary(pair => pair.Value, pair => pair.Key, StringComparer.OrdinalIgnoreCase);
+            var assetsOfTicker = tickerOf.GroupBy(pair => pair.Value, StringComparer.OrdinalIgnoreCase).ToDictionary(group => group.Key, group => group.Select(pair => pair.Key).ToArray(), StringComparer.OrdinalIgnoreCase);
             var closesByTicker = closes
                 .GroupBy(close => (close.Code, close.Currency))
                 .ToDictionary(group => group.Key, group => new SortedList<DateOnly, decimal>(group.ToDictionary(close => close.Date, close => close.Close)));
             var rateByDate = new SortedList<DateOnly, decimal>(rates.Where(rate => rate.Code == RiskFreeRate).ToDictionary(rate => rate.Date, rate => rate.Rate));
-            var cash = Cash(account, assetById.Values, symbols);
             var gaps = new SortedSet<string>(StringComparer.Ordinal);
 
             if (mine.Length == 0)
             {
-                return new AccountHistory(account.AccountId, [], Statistics(account.AccountId, [], gaps), []);
+                return new AccountHistory(account.AccountId, [], Statistics(account.AccountId, [], gaps), [], currency);
             }
 
             // The days: every market day with a close loaded, from the day of the first line through the last close.
@@ -209,8 +223,8 @@ namespace AtlasLedger.Server.Holdings
                 previousValue = value;
             }
 
-            var due = isPaper ? Due(account, mine, assetById, assetOfTicker, cash, dividends, splits) : [];
-            return new AccountHistory(account.AccountId, result, Statistics(account.AccountId, result, gaps), due);
+            var due = isPaper ? DueOf(account, everything, assetById, symbols, dividends, splits) : [];
+            return new AccountHistory(account.AccountId, result, Statistics(account.AccountId, result, gaps), due, currency);
 
             decimal? Worth(Guid assetId, decimal quantity, DateOnly day)
             {
@@ -222,19 +236,7 @@ namespace AtlasLedger.Server.Holdings
 
                 if (asset.AssetType == AssetType.Cash)
                 {
-                    if (asset.AssetId == cash)
-                    {
-                        return quantity;
-                    }
-
-                    gaps.Add($"Cash {asset.AssetId} isn't in the account's currency, {account.Currency}.");
-                    return null;
-                }
-
-                if (!string.Equals(asset.QuoteCurrency, account.Currency, StringComparison.Ordinal))
-                {
-                    gaps.Add($"Asset {asset.AssetId} is quoted in {asset.QuoteCurrency}, not the account's {account.Currency}.");
-                    return null;
+                    return quantity;
                 }
 
                 // The day's close, or the last before it (a halted stock keeps its last close).
@@ -257,6 +259,60 @@ namespace AtlasLedger.Server.Holdings
         /// <param name="days">Its days.</param>
         /// <param name="gaps">Why some are missing.</param>
         /// <returns>The statistics.</returns>
+        /// <summary>
+        /// An account's books in each currency it has held, and what is due to it.
+        /// </summary>
+        /// <param name="account">The account.</param>
+        /// <param name="isPaper">Whether it is at the Play Money broker (only then are dividends and splits credited here).</param>
+        /// <param name="lines">Its posted lines.</param>
+        /// <param name="assets">The tenant's assets.</param>
+        /// <param name="symbols">The tenant's symbols.</param>
+        /// <param name="closes">Closing prices.</param>
+        /// <param name="rates">Interest rates (the risk-free rate).</param>
+        /// <param name="dividends">Cash dividends.</param>
+        /// <param name="splits">Splits.</param>
+        /// <returns>The set.</returns>
+        public static AccountHistorySet BuildAll(
+            AccountFact account,
+            bool isPaper,
+            IEnumerable<PostedLine> lines,
+            IEnumerable<AssetFact> assets,
+            IEnumerable<SymbolFact> symbols,
+            IEnumerable<ClosingPriceFact> closes,
+            IEnumerable<InterestRateFact> rates,
+            IEnumerable<DividendFact> dividends,
+            IEnumerable<SplitFact> splits)
+        {
+            ArgumentNullException.ThrowIfNull(account);
+            var lineList = lines as IReadOnlyCollection<PostedLine> ?? lines.ToArray();
+            var assetList = assets as IReadOnlyCollection<AssetFact> ?? assets.ToArray();
+            var assetById = assetList.ToDictionary(asset => asset.AssetId);
+            var currencies = lineList
+                .Where(line => line.AccountId == account.AccountId && line.Effect == LineEffect.Change && assetById.ContainsKey(line.AssetId))
+                .Select(line => assetById[line.AssetId].QuoteCurrency)
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+            var histories = currencies.Select(currency => Build(account, isPaper: false, lineList, assetList, symbols, closes, rates, dividends, splits, currency)).ToArray();
+            return new AccountHistorySet(account.AccountId, histories, isPaper ? DueOf(account, lineList, assetById, symbols, dividends, splits) : []);
+        }
+
+        /// <summary>The dividends and splits due to a Play Money account, in every currency it holds.</summary>
+        private static IReadOnlyList<CorporateActionDue> DueOf(
+            AccountFact account,
+            IEnumerable<PostedLine> lines,
+            IReadOnlyDictionary<Guid, AssetFact> assets,
+            IEnumerable<SymbolFact> symbols,
+            IEnumerable<DividendFact> dividends,
+            IEnumerable<SplitFact> splits)
+        {
+            var mine = lines.Where(line => line.AccountId == account.AccountId && line.Effect == LineEffect.Change).OrderBy(HoldingFold.ProcessingOrder).ToArray();
+            var symbolList = symbols as IReadOnlyCollection<SymbolFact> ?? symbols.ToArray();
+            var tickerOf = symbolList.Where(symbol => symbol.Scheme == SymbolScheme.Ticker).GroupBy(symbol => symbol.NodeId).ToDictionary(group => group.Key, group => group.Min(symbol => symbol.Code)!);
+            var assetsOfTicker = tickerOf.GroupBy(pair => pair.Value, StringComparer.OrdinalIgnoreCase).ToDictionary(group => group.Key, group => group.Select(pair => pair.Key).ToArray(), StringComparer.OrdinalIgnoreCase);
+            return Due(account, mine, assets, assetsOfTicker, symbolList, dividends, splits);
+        }
+
         public static AccountStatistics Statistics(Guid accountId, IReadOnlyList<AccountDay> days, IEnumerable<string> gaps)
         {
             ArgumentNullException.ThrowIfNull(days);
@@ -295,11 +351,21 @@ namespace AtlasLedger.Server.Holdings
             AccountFact account,
             IReadOnlyList<PostedLine> lines,
             IReadOnlyDictionary<Guid, AssetFact> assets,
-            IReadOnlyDictionary<string, Guid> assetOfTicker,
-            Guid? cash,
+            IReadOnlyDictionary<string, Guid[]> assetsOfTicker,
+            IEnumerable<SymbolFact> symbols,
             IEnumerable<DividendFact> dividends,
             IEnumerable<SplitFact> splits)
         {
+            // Every listing of a ticker that the account holds; a dividend goes to the listing in its own currency, and to a
+            // Play Money listing in Play Money when it mirrors that currency (the Play Money broker pays what the real company
+            // pays, one for one).  The cash it is paid in is the listing's own currency.
+            IEnumerable<Guid> Listings(string ticker) => assetsOfTicker.TryGetValue(ticker, out var found) ? found.Where(assets.ContainsKey) : [];
+            string? PaidIn(AssetFact asset, string currency) =>
+                string.Equals(asset.QuoteCurrency, currency, StringComparison.Ordinal) ? currency
+                : string.Equals(PlayMoneyMarket.MirroredCurrency(asset.QuoteCurrency), currency, StringComparison.Ordinal) ? asset.QuoteCurrency
+                : null;
+            string Suffix(AssetFact asset) => string.Equals(asset.QuoteCurrency, CurrencyCode.UnitedStatesDollar, StringComparison.Ordinal) ? string.Empty : $":{asset.QuoteCurrency}";
+
             var posted = lines.Select(line => line.EventId).ToHashSet();
             var due = new List<CorporateActionDue>();
             decimal HeldBefore(Guid assetId, DateOnly date)
@@ -310,25 +376,31 @@ namespace AtlasLedger.Server.Holdings
 
             foreach (var dividend in dividends.Where(item => item.Scheme == SymbolScheme.Ticker))
             {
-                if (assetOfTicker.TryGetValue(dividend.Code, out var assetId) && assets.ContainsKey(assetId) && HeldBefore(assetId, dividend.ExDate) is var shares and > 0m)
+                foreach (var assetId in Listings(dividend.Code))
                 {
-                    var sourceId = $"dividend:{account.AccountId:N}:{dividend.Code}:{dividend.ExDate:yyyy-MM-dd}";
-                    if (!posted.Contains(EventId(sourceId)))
+                    if (PaidIn(assets[assetId], dividend.Currency) is { } paidIn && HeldBefore(assetId, dividend.ExDate) is var shares and > 0m)
                     {
-                        due.Add(new CorporateActionDue(account.AccountId, assetId, dividend.Code, dividend.ExDate, false, shares, dividend.Amount, dividend.Currency, dividend.PaymentDate, cash, sourceId));
+                        var sourceId = $"dividend:{account.AccountId:N}:{dividend.Code}:{dividend.ExDate:yyyy-MM-dd}{Suffix(assets[assetId])}";
+                        if (!posted.Contains(EventId(sourceId)))
+                        {
+                            due.Add(new CorporateActionDue(account.AccountId, assetId, dividend.Code, dividend.ExDate, false, shares, dividend.Amount, paidIn, dividend.PaymentDate, CashOf(paidIn, assets.Values, symbols), sourceId));
+                        }
                     }
                 }
             }
 
             foreach (var split in splits.Where(item => item.Scheme == SymbolScheme.Ticker && item.Ratio > 0m && item.Ratio != 1m))
             {
-                if (assetOfTicker.TryGetValue(split.Code, out var assetId) && assets.ContainsKey(assetId) && HeldBefore(assetId, split.Date) is var shares and > 0m)
+                foreach (var assetId in Listings(split.Code))
                 {
-                    var sourceId = $"split:{account.AccountId:N}:{split.Code}:{split.Date:yyyy-MM-dd}";
+                if (HeldBefore(assetId, split.Date) is var shares and > 0m)
+                {
+                    var sourceId = $"split:{account.AccountId:N}:{split.Code}:{split.Date:yyyy-MM-dd}{Suffix(assets[assetId])}";
                     if (!posted.Contains(EventId(sourceId)))
                     {
                         due.Add(new CorporateActionDue(account.AccountId, assetId, split.Code, split.Date, true, shares, split.Ratio, null, null, null, sourceId));
                     }
+                }
                 }
             }
 
@@ -336,7 +408,7 @@ namespace AtlasLedger.Server.Holdings
         }
 
         /// <summary>
-        /// The event that credits a corporate action: a dividend as income (cash, in the account's currency, to the cent),
+        /// The event that credits a corporate action: a dividend as income (cash, in the listing's own currency, to the cent),
         /// effective at the open of the ex-date; a split as shares received at no cost, effective at the open of its date.
         /// </summary>
         /// <param name="due">The action.</param>
@@ -381,9 +453,9 @@ namespace AtlasLedger.Server.Holdings
 
         private static DateOnly Day(DateTimeOffset time) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(time, MarketCalendar.Zone).DateTime);
 
-        private static Guid? Cash(AccountFact account, IEnumerable<AssetFact> assets, IEnumerable<SymbolFact> symbols)
+        private static Guid? CashOf(string currency, IEnumerable<AssetFact> assets, IEnumerable<SymbolFact> symbols)
         {
-            var currencies = symbols.Where(symbol => symbol.Scheme == SymbolScheme.Currency && symbol.Code == account.Currency).Select(symbol => symbol.NodeId).ToHashSet();
+            var currencies = symbols.Where(symbol => symbol.Scheme == SymbolScheme.Currency && symbol.Code == currency).Select(symbol => symbol.NodeId).ToHashSet();
             return assets.Where(asset => asset.AssetType == AssetType.Cash && currencies.Contains(asset.AssetId)).Select(asset => (Guid?)asset.AssetId).FirstOrDefault();
         }
 

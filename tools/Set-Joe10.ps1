@@ -18,12 +18,11 @@
          shows the account as it loads (within the website's tenant refresh, ten seconds).
       3. The accounts (-Account): script-loader loads the reference (the household; the Joe 10 portfolio with its model
          and its Play Money account at the simulated broker, Play Money Brokerage; the assets), then the rest of the
-         household (in the Joe 10 portfolio a Bank of America checking account and a Mastercard; beside it the SPY
-         Benchmark portfolio with its model and its own Play Money account), stars the Joe 10 and the SPY Benchmark for
+         household (beside the Joe 10 the SPY Benchmark portfolio with its model and its own Play Money account), stars the Joe 10 and the SPY Benchmark for
          the test person, the jobs (orders at 3:45 pm New York on market days) and both
          models' weights.  The accounts appear at $0.
       4. The holdings (-Holdings): script-loader loads the history (the deposit, then the purchases at the state's
-         close), then the household's (the checking and card balances, the benchmark's deposit and its SPY), one
+         close), then the household's (the benchmark's deposit and its SPY), one
          transaction every -PauseSeconds, so a page open on the account shows each arrive.
     Without -Account or -Holdings, it does both, one after the other.  Separately, the account can be opened in the
     website before its holdings load:
@@ -43,7 +42,8 @@
     folder and deleted afterwards.
 
 .PARAMETER Generic
-    Load the generic Joe 10 instead (bought at $100 a share: real closes value it as a large gain or loss).
+    Load the generic Joe 10 instead: $1,000,000 of Play Money in cash, as is the SPY Benchmark's; their models buy at the
+    first rebalance (ledger-operator trade, or the 3:45 pm job), at real prices.
 
 .PARAMETER Account
     Only create the household, the Joe 10 portfolio and its account (with the model, assets, jobs and weights), empty.
@@ -54,6 +54,20 @@
 .PARAMETER Favorites
     Only star the Joe 10 and the SPY Benchmark for the test person, in a tenant already loaded (starring twice changes
     nothing).
+
+.PARAMETER Alerts
+    Only raise the demo's errors and warnings on the Joe 10's Play Money account (one error, two warnings; rules named
+    "Demo.…", which no rule of the ledger clears), in a tenant already loaded, so the dashboard's errors-and-warnings card
+    can be seen.  Raising them twice changes nothing.
+
+.PARAMETER ClearAlerts
+    Only take the demo's errors and warnings away again (the ledger's own alerts are left to its rules).
+
+.PARAMETER RiskSetting
+    Only give the Joe 10 and the SPY Benchmark, in a tenant already loaded, the 15% risk setting a new load has: each
+    model's cash rule becomes the volatility target (15%, over 21 daily returns) and its weights relative (the Joe 10's
+    divided by their total, so they add up to one; the benchmark's SPY at one).  The ledger's thermostat then sets the cash
+    each close, and the portfolio's status says how.  Doing it twice changes nothing.
 
 .PARAMETER PauseSeconds
     How long to wait between the history's transactions, to watch each arrive in the website (default 1; 0 loads them
@@ -75,6 +89,14 @@
     .\tools\Set-Joe10.ps1 -Production
 
 .EXAMPLE
+    .\tools\Set-Joe10.ps1 -RiskSetting
+    Give the loaded Joe 10 and SPY Benchmark the 15% risk setting, in place.
+
+.EXAMPLE
+    .\tools\Set-Joe10.ps1 -Alerts -NoBuild
+    Raise the demo's one error and two warnings on the Joe 10's account (-ClearAlerts takes them away).
+
+.EXAMPLE
     .\tools\Reset-Tenant.ps1 -Production; .\tools\Set-Joe10.ps1 -Production -Account; .\tools\Set-Joe10.ps1 -Production -Holdings
     Empty the Joe 10's tenant, create the account, then (with the account open in the website) load its holdings.
 #>
@@ -86,6 +108,9 @@ param(
     [switch]$Account,
     [switch]$Holdings,
     [switch]$Favorites,
+    [switch]$Alerts,
+    [switch]$ClearAlerts,
+    [switch]$RiskSetting,
     [ValidateRange(0, 60)][double]$PauseSeconds = 1,
     [switch]$NoBuild,
     [switch]$Production,
@@ -121,13 +146,74 @@ foreach ($program in $programs.Values) {
     }
 }
 
-# The test person's user row in a tenant: its key derived from who they are, so making them a user twice is one row.
-function Get-UserId {
-    param([Parameter(Mandatory)][string]$Issuer, [Parameter(Mandatory)][string]$Subject)
-    $hash = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes("tangent-atlas/user/$Issuer/$Subject"))
+# A key derived from a name (SHA-256, as a version-8 GUID), the same every time: as the test data's own keys are made.
+function Get-DerivedKey {
+    param([Parameter(Mandatory)][string]$Name)
+    $hash = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Name))
     $hash[6] = ($hash[6] -band 0x0F) -bor 0x80; $hash[8] = ($hash[8] -band 0x3F) -bor 0x80
     $hex = -join ($hash[0..15] | ForEach-Object { $_.ToString('x2') })
     [guid]"$($hex.Substring(0, 8))-$($hex.Substring(8, 4))-$($hex.Substring(12, 4))-$($hex.Substring(16, 4))-$($hex.Substring(20, 12))"
+}
+
+# The test person's user row in a tenant: its key derived from who they are, so making them a user twice is one row.
+function Get-UserId {
+    param([Parameter(Mandatory)][string]$Issuer, [Parameter(Mandatory)][string]$Subject)
+    Get-DerivedKey "tangent-atlas/user/$Issuer/$Subject"
+}
+
+# The demo's two models, given the risk setting a new load has (Joe10Account.ModelOf with 15%): read as the operator, each
+# model row updated at the version it was read at, and its weights made relative.
+function Set-RiskSetting {
+    $export = Join-Path $work 'tenant.json'
+    & dotnet $programs.Operator.Path export "$TenantId" $export 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Couldn't read tenant $TenantId (ledger-operator export failed): load it first." }
+    $rows = (Get-Content $export -Raw | ConvertFrom-Json).operations
+    $operations = @()
+    foreach ($modelId in @((Get-DerivedKey 'tangent-atlas/test-data/joe10/model'), (Get-DerivedKey 'tangent-atlas/test-data/joe10/model/spy-benchmark'))) {
+        $model = ($rows | Where-Object { $_.table -eq 'Model' -and [guid]$_.row.modelId -eq $modelId }).row
+        if (-not $model) { Write-Warning "Model $modelId isn't in tenant ${TenantId}; skipped."; continue }
+        $operations += @{ action = 'Update'; table = 'Model'; key = @{ modelId = $model.modelId }; row = @{
+            modelId = $model.modelId; name = $model.name; modelKind = $model.modelKind; band = $model.band
+            cashRule = 'VolatilityTarget'; volatilityTarget = 0.15; volatilityWindow = 21; rowVersion = $model.rowVersion } }
+        $weights = @($rows | Where-Object { $_.table -eq 'Weight' -and [guid]$_.row.modelId -eq $modelId -and $null -ne $_.row.fraction -and $_.row.fraction -gt 0 })
+        $total = ($weights | ForEach-Object { [decimal]$_.row.fraction } | Measure-Object -Sum).Sum
+        foreach ($weight in $weights) {
+            $fraction = [Math]::Round([decimal]$weight.row.fraction / $total, 6, [MidpointRounding]::ToZero)
+            $operations += @{ action = 'Update'; table = 'Weight'; key = @{ modelId = $weight.row.modelId; assetId = $weight.row.assetId }; row = @{
+                modelId = $weight.row.modelId; assetId = $weight.row.assetId; fraction = $fraction; rowVersion = $weight.row.rowVersion } }
+        }
+    }
+    $file = Join-Path $work 'risk-setting.json'
+    @{ operations = $operations } | ConvertTo-Json -Depth 5 | Set-Content -Path $file -Encoding utf8
+    Invoke-Program $programs.Loader @("$TenantId", $file)
+}
+
+# The demo's errors and warnings on the Joe 10's Play Money account (its key as Joe10Account.AccountId makes it).  Each
+# alert's key is derived from its rule, so raising them twice is the same three rows.
+function Set-DemoAlerts {
+    param([switch]$Clear)
+    $accountId = Get-DerivedKey 'tangent-atlas/test-data/joe10/account'
+    $file = Join-Path $work 'alerts.json'
+    if ($Clear) {
+        $export = Join-Path $work 'tenant.json'
+        & dotnet $programs.Operator.Path export "$TenantId" $export 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Couldn't read tenant $TenantId (ledger-operator export failed)." }
+        $operations = @((Get-Content $export -Raw | ConvertFrom-Json).operations |
+            Where-Object { $_.table -eq 'Alert' -and $_.row.rule -like 'Demo.*' } |
+            ForEach-Object { @{ action = 'Delete'; table = 'Alert'; key = @{ alertId = $_.row.alertId }; rowVersion = $_.row.rowVersion } })
+        if ($operations.Count -eq 0) { Write-Host '   There are no demo alerts.'; return }
+    } else {
+        $demo = @(
+            @{ rule = 'Demo.OrderRejected'; severity = 'Error'; message = 'The broker rejected Buy 100 shares of AAPL'; detail = 'Schwab refused the order to buy 100 shares of AAPL on November 26: the account may only close positions until its documents are updated.' },
+            @{ rule = 'Demo.CashBelowMinimum'; severity = 'Warning'; message = "Cash is below the model's 2% minimum"; detail = 'Cash is 1.4% of the Joe 10; the model keeps at least 2%. The next rebalance sells enough to restore it.' },
+            @{ rule = 'Demo.HoldingsStale'; severity = 'Warning'; message = 'Schwab positions are late updating'; detail = "Schwab hasn't sent the account's positions since the close of November 26, so its value and the model's orders may be off." }
+        )
+        $operations = @(foreach ($alert in $demo) {
+            @{ action = 'Insert'; table = 'Alert'; row = @{ alertId = (Get-DerivedKey "tangent-atlas/test-data/joe10/alert/$($alert.rule)"); nodeId = $accountId; rule = $alert.rule; severity = $alert.severity; message = $alert.message; detail = $alert.detail } }
+        })
+    }
+    @{ operations = $operations } | ConvertTo-Json -Depth 5 | Set-Content -Path $file -Encoding utf8
+    Invoke-Program $programs.Loader @("$TenantId", $file)
 }
 
 function Invoke-Program {
@@ -144,7 +230,7 @@ function Add-Favorites {
         ((Get-Content (Join-Path $work $name) -Raw | ConvertFrom-Json).operations | Where-Object { $_.table -eq 'Portfolio' }).row.portfolioId
     }
     $position = 0
-    $operations = @(foreach ($portfolioId in $portfolioIds) { @{ action = 'Insert'; table = 'Favorite'; row = @{ userId = $userId; portfolioId = $portfolioId; position = $position++ } } })
+    $operations = @(foreach ($portfolioId in $portfolioIds) { @{ action = 'Insert'; table = 'Favorite'; row = @{ userId = $userId; nodeId = $portfolioId; position = $position++ } } })
     $favorite = Join-Path $work 'favorite.json'
     @{ operations = $operations } | ConvertTo-Json -Depth 5 | Set-Content -Path $favorite -Encoding utf8
     Invoke-Program $programs.Loader @("$TenantId", $favorite)
@@ -153,6 +239,20 @@ function Add-Favorites {
 $work = Join-Path ([IO.Path]::GetTempPath()) "joe10-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
+    if ($RiskSetting) {
+        Write-Host "`n== The 15% risk setting for the Joe 10 and the SPY Benchmark" -ForegroundColor Cyan
+        Set-RiskSetting
+        Write-Host "`nBoth models now hold 15%: their cash is set by the thermostat at each close." -ForegroundColor Green
+        return
+    }
+
+    if ($Alerts -or $ClearAlerts) {
+        Write-Host "`n== The demo's errors and warnings on the Joe 10's account" -ForegroundColor Cyan
+        Set-DemoAlerts -Clear:$ClearAlerts
+        Write-Host "`n$(if ($ClearAlerts) { 'Cleared.' } else { 'Raised: one error, two warnings.' })" -ForegroundColor Green
+        return
+    }
+
     Write-Host "`n== The Joe 10's scripts" -ForegroundColor Cyan
     $testDataArguments = @('joe10', '--out', $work)
     if (-not $Generic) {
@@ -230,7 +330,7 @@ try {
         Invoke-Program $programs.Loader @("$TenantId", $member)
         Write-Host "`n== The account at the simulated broker" -ForegroundColor Cyan
         Invoke-Program $programs.Loader @("$TenantId", (Join-Path $work 'joe10-reference.json'))
-        Write-Host "`n== The rest of the household: checking and a Mastercard in the Joe 10; the SPY Benchmark beside it" -ForegroundColor Cyan
+        Write-Host "`n== The rest of the household: the SPY Benchmark beside the Joe 10" -ForegroundColor Cyan
         Invoke-Program $programs.Loader @("$TenantId", (Join-Path $work 'household-reference.json'))
 
         Add-Favorites $identity
@@ -255,7 +355,7 @@ try {
 
         Write-Host "`n== The holdings: the deposit, then each purchase" -ForegroundColor Cyan
         Invoke-Program $programs.Loader @("$TenantId", (Join-Path $work 'joe10-history.json'), '--pause', $PauseSeconds.ToString([Globalization.CultureInfo]::InvariantCulture))
-        Write-Host "`n== The household: checking and card balances, then the SPY Benchmark's deposit and its SPY" -ForegroundColor Cyan
+        Write-Host "`n== The household: the SPY Benchmark's deposit and its SPY" -ForegroundColor Cyan
         Invoke-Program $programs.Loader @("$TenantId", (Join-Path $work 'household-history.json'), '--pause', $PauseSeconds.ToString([Globalization.CultureInfo]::InvariantCulture))
         Write-Host "`nThe household's holdings are loaded into tenant $TenantId." -ForegroundColor Green
     }

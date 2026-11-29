@@ -251,7 +251,7 @@ namespace AtlasLedger.Server.Orders
             this.When()
                 .Match(() => alert, candidate => candidate.Rule == TargetsRaiseRule.AlertRule)
                 .Query(() => plans, query => query.Match<PoolPlan>(item => item.PortfolioId == alert.NodeId).Collect())
-                .Having(() => plans.FirstOrDefault() == null || string.Join(" ", plans.First().Flags) != alert.Message);
+                .Having(() => plans.FirstOrDefault() == null || string.Join(" ", plans.First().Flags) != alert.Detail);   // the particulars: the message is one plain sentence
             this.Then()
                 .Do(_ => ComplianceRules.ClearAlert(actions, alert));
         }

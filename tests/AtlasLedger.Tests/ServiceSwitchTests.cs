@@ -163,7 +163,12 @@ namespace AtlasLedger.Tests
             // The account is in no portfolio, so its place in the household's tree stays wrong, and says so (raised in its own
             // cycle of the rules, which may come after the one that cleared the custodian's alert).
             await WaitUntilAsync(async () => (await tool.ListAsync<AlertDto>(tenant, "Alert", cancellationToken)).Any(alert => alert.Rule == "PortfolioTree"));
-            Assert.Contains(await tool.ListAsync<AlertDto>(tenant, "Alert", cancellationToken), alert => alert.Rule == "PortfolioTree" && alert.NodeId == nodeId && alert.Severity == AlertSeverity.Error);
+            var raised = Assert.Single(await tool.ListAsync<AlertDto>(tenant, "Alert", cancellationToken), alert => alert.Rule == "PortfolioTree" && alert.NodeId == nodeId && alert.Severity == AlertSeverity.Error);
+
+            // And it stays: the same alert a second later, not cleared and raised again each cycle (production, November 28:
+            // the clear rule compared the problem with the plain message instead of the particulars, and the card flashed).
+            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+            Assert.Equal(raised.AlertId, Assert.Single(await tool.ListAsync<AlertDto>(tenant, "Alert", cancellationToken), alert => alert.Rule == "PortfolioTree").AlertId);
         }
 
         private static async Task WaitUntilAsync(Func<Task<bool>> condition)

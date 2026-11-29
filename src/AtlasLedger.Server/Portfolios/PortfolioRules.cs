@@ -179,7 +179,7 @@ namespace AtlasLedger.Server.Portfolios
                 .Query(() => nodes, query => query.Match<NodeFact>(item => PortfolioTree.IsInTree(item.NodeType)).Collect())
                 .Query(() => edges, query => query.Match<EdgeFact>().Collect())
                 .Let(() => problem, () => PortfolioTree.From(nodes, edges, Array.Empty<PortfolioFact>()).ProblemOf(alert.NodeId))
-                .Having(() => problem != alert.Message);
+                .Having(() => problem != alert.Detail);   // the particulars: the message is the same plain sentence for every problem
             this.Then()
                 .Do(_ => ComplianceRules.ClearAlert(actions, alert));
         }
@@ -240,7 +240,7 @@ namespace AtlasLedger.Server.Portfolios
                 .Query(() => models, query => query.Match<ModelFact>().Collect())
                 .Query(() => governances, query => query.Match<Governance>(item => item.GoverningPortfolioId == alert.NodeId).Collect())
                 .Let(() => reason, () => PortfolioRules.WhyNotTrading(alert.NodeId, portfolios, nodes, models, governances))
-                .Having(() => reason != alert.Message);
+                .Having(() => reason != alert.Detail);   // the particulars: the message is the same plain sentence for every reason
             this.Then()
                 .Do(_ => ComplianceRules.ClearAlert(actions, alert));
         }

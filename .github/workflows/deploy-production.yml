@@ -91,7 +91,7 @@ jobs:
           LEDGER_SCHEMA_CONNECTION: Server=tcp:${{ env.SQL_SERVER }}.database.windows.net,1433;Database=${{ env.SQL_DATABASE }};Authentication=Active Directory Default;Encrypt=True
         run: |
           for attempt in 1 2 3 4 5 6 7; do
-            dotnet ef database update --project src/AtlasLedger.Schema --configuration Release --no-build && exit 0
+            dotnet ef database update --project src/AtlasLedger.Schema --configuration Release --no-build --context LedgerDbContext && dotnet ef database update --project src/AtlasLedger.Schema --configuration Release --no-build --context MarketDbContext && exit 0
             echo "Attempt $attempt failed; the database may be resuming. Trying again in 20 seconds..."
             sleep 20
           done

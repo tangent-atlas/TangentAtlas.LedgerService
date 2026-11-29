@@ -139,7 +139,7 @@ namespace AtlasLedger.Tests
             var nodeId = Guid.NewGuid();
             var accountWithoutCustodian = new LedgerScript()
                 .Insert("Node", new NodeDto { NodeId = nodeId, DisplayName = "Jones IRA", FullName = "Jones IRA", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
-                .Insert("Account", new AccountDto { AccountId = nodeId, AccountRole = AccountRole.ManagedAccount, AccountType = AccountType.Brokerage, Currency = CurrencyCode.UnitedStatesDollar });
+                .Insert("Account", new AccountDto { AccountId = nodeId, AccountType = AccountType.Brokerage});
             await tool.ApplyAsync(tenant, accountWithoutCustodian, cancellationToken);
 
             await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
@@ -155,10 +155,15 @@ namespace AtlasLedger.Tests
             Assert.Equal(HttpStatusCode.Conflict, (await Assert.ThrowsAsync<LedgerApiException>(() => tool.GetHoldingsAsync(tenant, cancellationToken))).StatusCode);
             await tool.InsertAsync(tenant, "Symbol", new SymbolDto { Scheme = "Custodian", Code = "9999-0001", NodeId = nodeId }, cancellationToken);
             await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
-            Assert.Contains(await tool.ListAsync<AlertDto>(tenant, "Alert", cancellationToken), alert => alert.Rule == "MissingCustodian");
+            Assert.Contains(await tool.ListAsync<AlertDto>(tenant, "Alert", cancellationToken), alert => alert.Rule == "MissingCustodian" && alert.Severity == AlertSeverity.Warning);
 
             await tool.SetServiceAsync(ServiceSwitchboard.Rules, true, TimeSpan.FromMinutes(5), cancellationToken);
-            await WaitUntilAsync(async () => !(await tool.ListAsync<AlertDto>(tenant, "Alert", cancellationToken)).Any());
+            await WaitUntilAsync(async () => !(await tool.ListAsync<AlertDto>(tenant, "Alert", cancellationToken)).Any(alert => alert.Rule == "MissingCustodian"));
+
+            // The account is in no portfolio, so its place in the household's tree stays wrong, and says so (raised in its own
+            // cycle of the rules, which may come after the one that cleared the custodian's alert).
+            await WaitUntilAsync(async () => (await tool.ListAsync<AlertDto>(tenant, "Alert", cancellationToken)).Any(alert => alert.Rule == "PortfolioTree"));
+            Assert.Contains(await tool.ListAsync<AlertDto>(tenant, "Alert", cancellationToken), alert => alert.Rule == "PortfolioTree" && alert.NodeId == nodeId && alert.Severity == AlertSeverity.Error);
         }
 
         private static async Task WaitUntilAsync(Func<Task<bool>> condition)

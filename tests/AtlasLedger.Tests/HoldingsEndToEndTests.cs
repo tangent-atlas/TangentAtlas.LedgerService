@@ -40,11 +40,33 @@ namespace AtlasLedger.Tests
             }
             """;
 
+        // The same holdings after the track has lost a fifth: the stocks are worth 0.4 of a value of 0.8, still half.
+        private const string MovedStateJson = """
+            {
+              "joe10": 0.8,
+              "last_date": "2026-11-06",
+              "portfolio": {
+                "stocks_after": 0.4,
+                "units": { "AAA": 0.0024, "BBB": 0.0048004800480048005 },
+                "weights": { "AAA": 0.6, "BBB": 0.4 }
+              }
+            }
+            """;
+
         private readonly ServerFixture server;
 
         public HoldingsEndToEndTests(ServerFixture server)
         {
             this.server = server;
+        }
+
+        [Fact]
+        public void TheStockShareAndPricesHoldWhenTheTracksValueHasMoved()
+        {
+            var state = ReadState(MovedStateJson);
+
+            Assert.Equal(0.5m, state.StockShare);
+            Assert.Equal([("AAA", 100m), ("BBB", 33.33m)], state.Holdings.Select(holding => (holding.Ticker, holding.Price)));
         }
 
         [Fact]
@@ -109,8 +131,8 @@ namespace AtlasLedger.Tests
             Assert.Equal(1m, dollars.Price);
             Assert.All(holdings.Holdings, holding => Assert.Equal("USD", holding.Currency));   // valued in the account's currency
             Assert.Equal(
-                [("CAD", "CAD", 1m), ("EUR", "EUR", 1m), ("GBP", "GBP", 1m), ("USD", "USD", 1m)],
-                holdings.Rates.Select(rate => (rate.FromCurrency, rate.ToCurrency, rate.Rate)));   // the initial prices; no cross rates assumed
+                [("CAD", "CAD", 1m), ("EUR", "EUR", 1m), ("GBP", "GBP", 1m), ("PMD", "PMD", 1m), ("PMD", "USD", 0m), ("USD", "PMD", 0m), ("USD", "USD", 1m)],
+                holdings.Rates.Select(rate => (rate.FromCurrency, rate.ToCurrency, rate.Rate)));   // the initial prices, Play Money's zeros among them; no cross rates assumed
             Assert.Equal(1_000_000m, holdings.Holdings.Sum(holding => holding.MarketValue!.Value));
             Assert.All(holdings.Holdings.Where(holding => holding.AssetType == AssetType.Equity), holding => Assert.Equal("LastTrade", holding.PriceSource));
 
@@ -136,6 +158,77 @@ namespace AtlasLedger.Tests
             holdings = await WaitForAsync(tool, tenantId, found => Quantity(found, Joe10Account.AssetIdOf("AAA")) == 2_500m, cancellationToken);
             Assert.True(holdings.Holdings.Single(holding => holding.AssetId == Joe10Account.AssetIdOf("AAA")).IsOverridden);
             Assert.Equal(6_000m, Quantity(holdings, Joe10Account.AssetIdOf("BBB")));
+        }
+
+        /// <summary>
+        /// The whole test household: the Joe 10 portfolio holds its Play Money account, and the SPY Benchmark beside it holds a
+        /// Play Money account of SPY; each portfolio's model governs its own account.  The tree is valid (every account in a
+        /// portfolio), and a currency's 0 rate to another isn't taken for a bad price.
+        /// </summary>
+        [Fact]
+        public async Task TheHouseholdAddsTheSpyBenchmarkBesideTheJoe10()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var tool = new LedgerApiClient(this.server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            var state = ReadState();
+            var spy = new SpyState(500m, 0.6m, 0.25m);
+            await tool.SetServiceAsync("rules", isOn: true, cancellationToken: cancellationToken);
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
+            await tool.ApplyAsync(tenantId, Joe10Household.Reference(state), cancellationToken);
+            await tool.ApplyAsync(tenantId, Joe10Account.Weights(state), cancellationToken);
+            await tool.ApplyAsync(tenantId, Joe10Household.Weights(spy), cancellationToken);
+            await tool.CommitTransactionsAsync(tenantId, Joe10Account.History(state, 1_000_000m), cancellationToken);
+            await tool.CommitTransactionsAsync(tenantId, Joe10Household.History(state, spy, 1_000_000m), cancellationToken);
+
+            var holdings = await WaitForAsync(tool, tenantId, found => found.Accounts.Count == 2 && found.Holdings.Any(holding => holding.AssetId == Joe10Household.SpyId), cancellationToken);
+            decimal Held(Guid accountId, Guid assetId) => holdings.Holdings.Single(holding => holding.AccountId == accountId && holding.AssetId == assetId).Quantity;
+            Assert.Equal(1_200m, Held(Joe10Household.BenchmarkAccountId, Joe10Household.SpyId));   // 60% of $1,000,000 at $500
+            Assert.Equal(400_000m, Held(Joe10Household.BenchmarkAccountId, Joe10Account.DollarId));
+
+            AccountSummary Summary(Guid accountId) => holdings.Accounts.Single(account => account.AccountId == accountId);
+            Assert.Equal("Joe 10", Summary(Joe10Account.AccountId).ModelName);
+            Assert.Equal("SPY at 15%", Summary(Joe10Household.BenchmarkAccountId).ModelName);
+
+            // Watched for two seconds, since an alert comes a rules cycle or two after what raises it.
+            var watchUntil = DateTimeOffset.UtcNow.AddSeconds(2);
+            do
+            {
+                var alerts = await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken);
+                Assert.DoesNotContain(alerts, alert => alert.Rule.StartsWith("PortfolioTree", StringComparison.Ordinal) || alert.Rule.StartsWith("InvalidPrice", StringComparison.Ordinal));
+                await Task.Delay(100, cancellationToken);
+            }
+            while (DateTimeOffset.UtcNow < watchUntil);
+        }
+
+        [Fact]
+        public void TheBenchmarksShareInSpyIsTheThermostatsFromItsCloses()
+        {
+            // 22 closes: SPY alternating up and down 1%, so its daily returns' standard deviation is about 1% (about 16% a year).
+            var path = Path.Combine(Path.GetTempPath(), $"spy-closes-{Guid.NewGuid():N}.json");
+            var day = new DateOnly(2026, 10, 7);
+            var rows = new List<string>();
+            var adjusted = 500m;
+            for (var index = 0; index < 22; index++, day = day.AddDays(1))
+            {
+                adjusted = index == 0 ? adjusted : adjusted * (index % 2 == 0 ? 1.01m : 0.99m);
+                rows.Add($$"""{ "date": "{{day:yyyy-MM-dd}}", "close": {{(adjusted + 2m).ToString(System.Globalization.CultureInfo.InvariantCulture)}}, "adjusted_close": {{adjusted.ToString(System.Globalization.CultureInfo.InvariantCulture)}} }""");
+            }
+
+            File.WriteAllText(path, $"[{string.Join(",", rows)}]");
+            try
+            {
+                var close = day.AddDays(-1);
+                var spy = SpyState.Read(path, close);
+                Assert.InRange(spy.Volatility!.Value, 0.158m, 0.166m);
+                Assert.Equal(Math.Min(1m, 0.15m / spy.Volatility.Value), spy.StockShare);
+                Assert.Equal(adjusted + 2m, spy.Price);   // bought at the close, not the adjusted close
+                Assert.Throws<InvalidOperationException>(() => SpyState.Read(path, close.AddDays(5)));   // no row for that close
+            }
+            finally
+            {
+                File.Delete(path);
+            }
         }
 
         /// <summary>
@@ -273,10 +366,16 @@ namespace AtlasLedger.Tests
             }
 
             await tool.ApplyAsync(theirs, Joe10Account.Weights(state), cancellationToken);
-            await tool.ApplyAsync(theirs, new LedgerScript().Insert("User", new client::AtlasLedger.Model.UserDto { UserId = Guid.NewGuid(), IdentityIssuer = DevelopmentCallers.Issuer, IdentitySubject = DevelopmentCallers.AdvisorSubject }), cancellationToken);
+            var userId = Guid.NewGuid();
+            await tool.ApplyAsync(
+                theirs,
+                new LedgerScript()
+                    .Insert("User", new client::AtlasLedger.Model.UserDto { UserId = userId, IdentityIssuer = DevelopmentCallers.Issuer, IdentitySubject = DevelopmentCallers.AdvisorSubject })
+                    .Insert("Favorite", new client::AtlasLedger.Model.FavoriteDto { UserId = userId, NodeId = Joe10Account.PortfolioId, Position = 0 }),
+                cancellationToken);
             await WaitForAsync(tool, theirs, found => found.Holdings.Count == 3, cancellationToken);
 
-            string[] website = ["Position", "EffectivePrice", "CurrencyRate", "AccountFlow", "AccountDay", "AccountStatistic", "Weight", "Symbol", "Institution"];
+            string[] website = ["Position", "EffectivePrice", "CurrencyRate", "AccountFlow", "AccountDay", "AccountStatistic", "Weight", "Symbol", "Institution", "Edge", "Portfolio", "PortfolioDay", "PortfolioStatistic", "Favorite", "Restriction"];
             var sync = person.Sync(new client::AtlasLedger.Model.Ledger(), theirs, website);
             var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
             while (sync.Partition.Positions.Count < 3 && DateTimeOffset.UtcNow < deadline)
@@ -289,6 +388,27 @@ namespace AtlasLedger.Tests
             Assert.NotEmpty(sync.Partition.Weights);
             Assert.Equal(Joe10Account.AccountId, sync.Partition.Accounts.Single().AccountId);
             Assert.Empty(sync.Partition.Events);   // only what the website asked for
+
+            // The household's tree, and the Joe 10 portfolio's books: one account, so the same as the account's.
+            while (sync.Partition.PortfolioStatistics.Count < 1 && DateTimeOffset.UtcNow < deadline.AddSeconds(15))
+            {
+                await sync.SyncAsync(TimeSpan.FromSeconds(2), cancellationToken);
+            }
+
+            Assert.Equal(2, sync.Partition.Edges.Count);
+            Assert.Equal(Joe10Account.ModelId, sync.Partition.Portfolios.Single().ModelId);
+            // Its books in the one currency its account holds (dollars, its base): the same as the account's.
+            var account = sync.Partition.AccountStatistics.Single();
+            var portfolio = sync.Partition.PortfolioStatistics.Single();
+            Assert.Equal((Joe10Account.PortfolioId, CurrencyCode.UnitedStatesDollar, account.Currency), (portfolio.PortfolioId, portfolio.Currency, CurrencyCode.UnitedStatesDollar));
+            Assert.Equal((account.From, account.Through, account.Value, account.Returns, account.TotalReturn, account.SharpeRatio), (portfolio.From, portfolio.Through, portfolio.Value, portfolio.Returns, portfolio.TotalReturn, portfolio.SharpeRatio));
+            Assert.Equal(sync.Partition.AccountDays.Count, sync.Partition.PortfolioDays.Count);
+
+            // The person's own favorites: the ledger tells them their user key (and no one else's); the tenant's users
+            // aren't theirs to read.
+            Assert.Equal(userId, await person.GetMyUserIdAsync(theirs, cancellationToken));
+            Assert.Equal(Joe10Account.PortfolioId, sync.Partition.Favorites.Single(favorite => favorite.UserId == userId).NodeId);
+            Assert.Equal(HttpStatusCode.NotFound, (await Assert.ThrowsAsync<LedgerApiException>(() => tool.GetMyUserIdAsync(theirs, cancellationToken))).StatusCode);   // a tool is no one
 
             var elsewhere = person.Sync(new client::AtlasLedger.Model.Ledger(), another, website);
             var refused = await Assert.ThrowsAsync<client::AtlasLedger.Model.Replica.LedgerSyncException>(() => elsewhere.SyncAsync(TimeSpan.Zero, cancellationToken));
@@ -382,10 +502,10 @@ namespace AtlasLedger.Tests
         private static decimal Quantity(TenantHoldings holdings, Guid assetId) =>
             holdings.Holdings.Single(holding => holding.AssetId == assetId).Quantity;
 
-        private static Joe10State ReadState()
+        private static Joe10State ReadState(string json = StateJson)
         {
             var path = Path.Combine(Path.GetTempPath(), $"joe10-state-{Guid.NewGuid():N}.json");
-            File.WriteAllText(path, StateJson);
+            File.WriteAllText(path, json);
             try
             {
                 return Joe10State.Read(path);

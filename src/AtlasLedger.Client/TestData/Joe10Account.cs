@@ -1,4 +1,4 @@
-﻿// <copyright file="Joe10Account.cs" company="Tangent Atlas">
+// <copyright file="Joe10Account.cs" company="Tangent Atlas">
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
@@ -44,7 +44,9 @@ namespace AtlasLedger.Client.TestData
             var lastDate = DateOnly.ParseExact(root.GetProperty("last_date").GetString()!, "yyyy-MM-dd", CultureInfo.InvariantCulture);
             var value = root.GetProperty("joe10").GetDecimal();
             var portfolio = root.GetProperty("portfolio");
-            var stockShare = portfolio.GetProperty("stocks_after").GetDecimal();
+            // stocks_after is the stock holdings' value, in the track's units (1.0 at its start): the share is that over
+            // the track's value, which is 1.0 only on the first day.
+            var stockShare = portfolio.GetProperty("stocks_after").GetDecimal() / value;
             var units = portfolio.GetProperty("units");
             var holdings = portfolio.GetProperty("weights").EnumerateObject()
                 .Select(weight =>
@@ -107,6 +109,12 @@ namespace AtlasLedger.Client.TestData
         /// <summary>The default tenant for the Joe 10 test account.</summary>
         public static readonly Guid DefaultTenantId = KeyFor("tenant");
 
+        /// <summary>The household: the root of the tenant's tree of portfolios.</summary>
+        public static readonly Guid HouseholdId = KeyFor("household");
+
+        /// <summary>The Joe 10 portfolio: holds the account, and the model that governs it.</summary>
+        public static readonly Guid PortfolioId = KeyFor("portfolio");
+
         /// <summary>The account.</summary>
         public static readonly Guid AccountId = KeyFor("account");
 
@@ -114,7 +122,9 @@ namespace AtlasLedger.Client.TestData
         public static readonly Guid DollarId = KeyFor("asset/USD");
 
         /// <summary>
-        /// The Joe 10 model: the weights the account is to hold.
+        /// The Joe 10 model: the weights the portfolio is to hold.  For now a fixed-weights model whose weights the history
+        /// script sets, with the thermostat's cash already taken out of them; it becomes a Constant Weight index with a
+        /// volatility target once the ledger runs those itself.
         /// </summary>
         public static readonly Guid ModelId = KeyFor("model");
 
@@ -130,9 +140,15 @@ namespace AtlasLedger.Client.TestData
         public static readonly Guid GenerateOrdersScheduleId = KeyFor("job/GenerateOrders");
 
         /// <summary>
-        /// The fictional brokerage's name: Tangent Atlas's own paper-trading broker, the simulator.
+        /// The fictional brokerage's name: Tangent Atlas's own paper-trading broker, the simulator.  "Play money" says at a
+        /// glance that nothing in it is real, beside real accounts in the same tree.
         /// </summary>
-        public const string PaperBrokerageName = "Tangent Atlas Paper Brokerage";
+        public const string PaperBrokerageName = "Play Money Brokerage";
+
+        /// <summary>
+        /// The name of an account at the paper broker.
+        /// </summary>
+        public const string PaperAccountName = "Play Money";
 
         private const string ExternalAccountNumber = "PAPER-100010";
 
@@ -141,32 +157,92 @@ namespace AtlasLedger.Client.TestData
         /// </summary>
         /// <param name="state">The Joe 10 at a close.</param>
         /// <param name="broker">The broker the account is held at (its institution's connection): the simulator unless a test says otherwise.</param>
+        /// <param name="currency">The currency the account holds and trades in: dollars unless the demo says Play Money.  The
+        /// dollar and the dollar listings are always there (the model's weights name them); another currency adds its cash
+        /// and its own listing of each company (PMD|AAPL beside USD|AAPL).</param>
+        /// <param name="volatilityTarget">The model's risk setting, as the demo has it (15%): the ledger's thermostat then sets
+        /// its cash each close, and its weights are relative (<see cref="Weights"/> with relative true).  Null for the
+        /// tests' fully invested fixed weights.</param>
         /// <returns>The script.</returns>
-        public static LedgerScript Reference(Joe10State state, EventSource broker = EventSource.Simulator)
+        public static LedgerScript Reference(Joe10State state, EventSource broker = EventSource.Simulator, string currency = CurrencyCode.UnitedStatesDollar, decimal? volatilityTarget = null)
         {
             ArgumentNullException.ThrowIfNull(state);
+            // The household holds the Joe 10 portfolio, which holds the account, from the close of the first day.
+            var since = DateOnly.FromDateTime(state.Close.UtcDateTime);
             var script = new LedgerScript()
                 .Insert("Institution", new InstitutionDto { InstitutionId = InstitutionId, Name = broker == EventSource.Simulator ? PaperBrokerageName : broker.ToString(), Source = broker })
-                .Insert("Model", new ModelDto { ModelId = ModelId, Name = "Joe 10", Band = 0.005m })
-                .Insert("Node", new NodeDto { NodeId = AccountId, DisplayName = "Joe 10", FullName = "Joe 10 paper account", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
-                .Insert("Account", new AccountDto { AccountId = AccountId, AccountRole = AccountRole.ManagedAccount, AccountType = AccountType.Brokerage, Currency = CurrencyCode.UnitedStatesDollar, InstitutionId = InstitutionId, ExternalAccountId = ExternalAccountNumber, ModelId = ModelId })
+                .Insert("Model", ModelOf(ModelId, "Joe 10", volatilityTarget))
+                .Insert("Node", new NodeDto { NodeId = HouseholdId, DisplayName = "Household", FullName = "Household", NodeStatus = NodeStatus.Active, NodeType = NodeType.Household })
+                .Insert("Node", new NodeDto { NodeId = PortfolioId, DisplayName = "Joe 10", FullName = "Joe 10", NodeStatus = NodeStatus.Active, NodeType = NodeType.Portfolio })
+                // Shown in the account's currency (Play Money in the demo), like the SPY Benchmark: in dollars its Play Money would
+                // count at the rate of 0.  Its account is its primary brokerage account, should another one beside it hold the same
+                // currency.
+                .Insert("Portfolio", new PortfolioDto { PortfolioId = PortfolioId, ModelId = ModelId, PrimaryAccountId = AccountId, BaseCurrency = currency == CurrencyCode.UnitedStatesDollar ? null : currency })
+                .Insert("Edge", new EdgeDto { ChildNodeId = PortfolioId, ParentNodeId = HouseholdId, Position = 0, Since = since })
+                .Insert("Node", new NodeDto { NodeId = AccountId, DisplayName = PaperAccountName, FullName = "Joe 10's Play Money account", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
+                .Insert("Account", new AccountDto { AccountId = AccountId, AccountType = AccountType.Brokerage, InstitutionId = InstitutionId, ExternalAccountId = ExternalAccountNumber })
+                .Insert("Edge", new EdgeDto { ChildNodeId = AccountId, ParentNodeId = PortfolioId, Position = 0, Since = since })
                 .Insert("Brokerage", new BrokerageDto { AccountId = AccountId, BrokerageType = BrokerageType.Taxable })
-                .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Custodian, Code = ExternalAccountNumber, NodeId = AccountId })
-                .Insert("Node", new NodeDto { NodeId = DollarId, DisplayName = CurrencyCode.UnitedStatesDollar, FullName = "US dollar", NodeStatus = NodeStatus.Active, NodeType = NodeType.Asset })
-                .Insert("Asset", new AssetDto { AssetId = DollarId, AssetType = AssetType.Cash, QuoteCurrency = CurrencyCode.UnitedStatesDollar, QuantityFactor = ValueFactor.One, PriceFactor = ValueFactor.One })
-                .Insert("Cash", new CashDto { AssetId = DollarId, CashType = CashType.Currency, CurrencyCode = CurrencyCode.UnitedStatesDollar })
-                .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Currency, Code = CurrencyCode.UnitedStatesDollar, NodeId = DollarId });
-            foreach (var holding in state.Holdings)
+                .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Custodian, Code = ExternalAccountNumber, NodeId = AccountId });
+            var currencies = currency == CurrencyCode.UnitedStatesDollar ? new[] { currency } : new[] { CurrencyCode.UnitedStatesDollar, currency };
+            foreach (var each in currencies)
             {
-                var assetId = AssetIdOf(holding.Ticker);
-                script
-                    .Insert("Node", new NodeDto { NodeId = assetId, DisplayName = holding.Ticker, FullName = holding.Ticker, NodeStatus = NodeStatus.Active, NodeType = NodeType.Asset })
-                    .Insert("Asset", new AssetDto { AssetId = assetId, AssetType = AssetType.Equity, QuoteCurrency = CurrencyCode.UnitedStatesDollar, QuantityFactor = ValueFactor.One, PriceFactor = ValueFactor.One })
-                    .Insert("Equity", new EquityDto { AssetId = assetId, EquityType = EquityType.CommonStock })
-                    .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Ticker, Code = holding.Ticker, NodeId = assetId });
+                InsertCash(script, each);
+                foreach (var holding in state.Holdings)
+                {
+                    InsertListing(script, holding.Ticker, holding.Ticker, AssetType.Equity, each);
+                }
             }
 
             return script;
+        }
+
+        /// <summary>A currency's cash: dollars under <see cref="DollarId"/>, any other under its own key.</summary>
+        /// <param name="currency">The currency.</param>
+        /// <returns>The asset's node ID.</returns>
+        public static Guid CashIdOf(string currency) => currency == CurrencyCode.UnitedStatesDollar ? DollarId : KeyFor($"asset/{currency}");
+
+        /// <summary>A ticker's listing in a currency: the dollar listing under <see cref="AssetIdOf(string)"/>, any other under its own key.</summary>
+        /// <param name="ticker">The ticker.</param>
+        /// <param name="currency">The currency.</param>
+        /// <returns>The asset's node ID.</returns>
+        public static Guid AssetIdOf(string ticker, string currency) => currency == CurrencyCode.UnitedStatesDollar ? AssetIdOf(ticker) : KeyFor($"asset/{currency}/{ticker}");
+
+        /// <summary>Adds a currency's cash: its node, asset, cash row and currency symbol.</summary>
+        /// <param name="script">The script.</param>
+        /// <param name="currency">The currency.</param>
+        internal static void InsertCash(LedgerScript script, string currency)
+        {
+            var cashId = CashIdOf(currency);
+            script
+                .Insert("Node", new NodeDto { NodeId = cashId, DisplayName = currency, FullName = currency == CurrencyCode.PlayMoney ? "Play Money Dollar" : currency == CurrencyCode.UnitedStatesDollar ? "US Dollar" : currency, NodeStatus = NodeStatus.Active, NodeType = NodeType.Asset })
+                .Insert("Asset", new AssetDto { AssetId = cashId, AssetType = AssetType.Cash, QuoteCurrency = currency, QuantityFactor = ValueFactor.One, PriceFactor = ValueFactor.One })
+                .Insert("Cash", new CashDto { AssetId = cashId, CashType = CashType.Currency, CurrencyCode = currency })
+                .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Currency, Code = currency, Currency = currency, NodeId = cashId });
+        }
+
+        /// <summary>Adds a security's listing in a currency: its node, asset, kind and ticker.</summary>
+        /// <param name="script">The script.</param>
+        /// <param name="ticker">The ticker.</param>
+        /// <param name="fullName">Its name.</param>
+        /// <param name="assetType">Equity or fund.</param>
+        /// <param name="currency">The currency it is quoted in.</param>
+        internal static void InsertListing(LedgerScript script, string ticker, string fullName, AssetType assetType, string currency)
+        {
+            var assetId = AssetIdOf(ticker, currency);
+            script
+                .Insert("Node", new NodeDto { NodeId = assetId, DisplayName = ticker, FullName = fullName, NodeStatus = NodeStatus.Active, NodeType = NodeType.Asset })
+                .Insert("Asset", new AssetDto { AssetId = assetId, AssetType = assetType, QuoteCurrency = currency, QuantityFactor = ValueFactor.One, PriceFactor = ValueFactor.One });
+            if (assetType == AssetType.Fund)
+            {
+                script.Insert("Fund", new FundDto { AssetId = assetId, FundType = FundType.ExchangeTradedFund });
+            }
+            else
+            {
+                script.Insert("Equity", new EquityDto { AssetId = assetId, EquityType = EquityType.CommonStock });
+            }
+
+            script.Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Ticker, Code = ticker, Currency = currency, NodeId = assetId });
         }
 
         /// <summary>
@@ -175,12 +251,13 @@ namespace AtlasLedger.Client.TestData
         /// </summary>
         /// <param name="state">The Joe 10 at a close.</param>
         /// <param name="deposit">The dollars paid in.</param>
+        /// <param name="currency">The currency the account holds (as its reference).</param>
         /// <returns>The transactions, in order.</returns>
-        public static IReadOnlyList<TransactionMessage> History(Joe10State state, decimal deposit)
+        public static IReadOnlyList<TransactionMessage> History(Joe10State state, decimal deposit, string currency = CurrencyCode.UnitedStatesDollar)
         {
             ArgumentNullException.ThrowIfNull(state);
             var entered = state.Close;
-            var transactions = new List<TransactionMessage> { Deposit(state, deposit) };
+            var transactions = new List<TransactionMessage> { Deposit(state, deposit, currency) };
             var sequence = 0L;
             var day = DateOnly.FromDateTime(state.Close.Date);
             foreach (var purchase in Purchases(state, deposit))
@@ -194,8 +271,8 @@ namespace AtlasLedger.Client.TestData
                     SettlementDate = day.AddDays(1),
                     Items =
                     [
-                        new ActivityItem(AssetIdOf(purchase.Ticker), purchase.Shares, cost, purchase.Price, PositionEffect.Opening),
-                        new ActivityItem(DollarId, -cost, -cost),
+                        new ActivityItem(AssetIdOf(purchase.Ticker, currency), purchase.Shares, cost, purchase.Price, PositionEffect.Opening),
+                        new ActivityItem(CashIdOf(currency), -cost, -cost),
                     ],
                 };
                 transactions.Add(Transaction($"buy/{purchase.Ticker}", EventMessages.From(trade, KeyFor($"buy/{purchase.Ticker}"), EventSource.Simulator, $"joe10-buy-{purchase.Ticker}", state.Close, entered, sequence)));
@@ -215,11 +292,12 @@ namespace AtlasLedger.Client.TestData
         /// </summary>
         /// <param name="state">The Joe 10 at a close.</param>
         /// <param name="deposit">The dollars paid in.</param>
+        /// <param name="currency">The currency the account holds (as its reference).</param>
         /// <returns>The transactions, in order.</returns>
-        public static IReadOnlyList<TransactionMessage> Trading(Joe10State state, decimal deposit)
+        public static IReadOnlyList<TransactionMessage> Trading(Joe10State state, decimal deposit, string currency = CurrencyCode.UnitedStatesDollar)
         {
             ArgumentNullException.ThrowIfNull(state);
-            var transactions = new List<TransactionMessage> { Deposit(state, deposit) };
+            var transactions = new List<TransactionMessage> { Deposit(state, deposit, currency) };
             var answers = new List<TransactionMessage>();
             var placed = state.Close.AddMinutes(-30);
             var purchases = Purchases(state, deposit);
@@ -231,7 +309,7 @@ namespace AtlasLedger.Client.TestData
                 {
                     OrderId = orderId,
                     Origin = OrderOrigin.Rebalance,
-                    Legs = [new OrderLeg(1, AssetIdOf(purchase.Ticker), Instruction.Buy, [new AllocationItem(AccountId, purchase.Shares)], PositionEffect.Opening)],
+                    Legs = [new OrderLeg(1, AssetIdOf(purchase.Ticker, currency), Instruction.Buy, [new AllocationItem(AccountId, purchase.Shares)], PositionEffect.Opening)],
                 };
                 var placing = new List<EventMessage> { EventMessages.From(order, orderId, EventSource.Simulator, $"joe10-order-{purchase.Ticker}", placed, correlationId: orderId) };
 
@@ -272,7 +350,8 @@ namespace AtlasLedger.Client.TestData
         /// <param name="state">The Joe 10 at a close.</param>
         /// <param name="deposit">The dollars paid in.</param>
         /// <returns>The transactions.</returns>
-        public static IReadOnlyList<TransactionMessage> Opening(Joe10State state, decimal deposit) => [Deposit(state, deposit)];
+        /// <param name="currency">The currency the account holds (as its reference).</param>
+        public static IReadOnlyList<TransactionMessage> Opening(Joe10State state, decimal deposit, string currency = CurrencyCode.UnitedStatesDollar) => [Deposit(state, deposit, currency)];
 
         /// <summary>
         /// Builds the jobs script: the schedule that rebalances the tenant, generating its orders at 3:45 pm in New York on
@@ -291,27 +370,47 @@ namespace AtlasLedger.Client.TestData
         /// removes and adds rows to match.
         /// </summary>
         /// <param name="state">The Joe 10 at a close.</param>
+        /// <param name="currency">The currency the Play Money account holds (as its reference): the weights name its listings.
+        /// A weight names a security, and each currency's weights are a fraction of what the portfolio holds in that currency
+        /// (<c>model-rules.md</c>).</param>
+        /// <param name="alsoInDollars">True to name the dollar listings too, at the same fractions, for a portfolio that also
+        /// holds dollars in another account (a Schwab account beside Play Money).</param>
+        /// <param name="relative">True for each company's weight alone (adding up to one), for a model with a volatility
+        /// target: the ledger's thermostat scales them by the share invested each close.</param>
         /// <returns>The script.</returns>
-        public static LedgerScript Weights(Joe10State state)
+        public static LedgerScript Weights(Joe10State state, string currency = CurrencyCode.UnitedStatesDollar, bool alsoInDollars = false, bool relative = false)
         {
             ArgumentNullException.ThrowIfNull(state);
             var script = new LedgerScript();
-            foreach (var holding in state.Holdings)
+            var currencies = currency == CurrencyCode.UnitedStatesDollar || !alsoInDollars ? new[] { currency } : new[] { CurrencyCode.UnitedStatesDollar, currency };
+            foreach (var each in currencies)
             {
-                script.Insert("Weight", new WeightDto { ModelId = ModelId, AssetId = AssetIdOf(holding.Ticker), Fraction = Math.Round(holding.Weight * state.StockShare, 6, MidpointRounding.ToZero) });
+                foreach (var holding in state.Holdings)
+                {
+                    script.Insert("Weight", new WeightDto { ModelId = ModelId, AssetId = AssetIdOf(holding.Ticker, each), Fraction = Math.Round(holding.Weight * (relative ? 1m : state.StockShare), 6, MidpointRounding.ToZero) });
+                }
             }
 
             return script;
         }
 
-        private static TransactionMessage Deposit(Joe10State state, decimal deposit)
+        /// <summary>
+        /// A fixed-weights model: fully invested, or with a volatility target (the demo's 15%, over 21 daily returns) that
+        /// the ledger's thermostat holds.
+        /// </summary>
+        internal static ModelDto ModelOf(Guid modelId, string name, decimal? volatilityTarget) =>
+            volatilityTarget is { } target
+                ? new ModelDto { ModelId = modelId, Name = name, ModelKind = ModelKind.FixedWeights, CashRule = CashRule.VolatilityTarget, VolatilityTarget = target, VolatilityWindow = 21, Band = 0.005m }
+                : new ModelDto { ModelId = modelId, Name = name, ModelKind = ModelKind.FixedWeights, CashRule = CashRule.None, Band = 0.005m };
+
+        private static TransactionMessage Deposit(Joe10State state, decimal deposit, string currency)
         {
             var cash = new CashMovementEvent
             {
                 AccountId = AccountId,
                 TradeDate = DateOnly.FromDateTime(state.Close.Date),
                 Method = CashMethod.Ach,
-                Items = [new ActivityItem(DollarId, deposit, deposit)],
+                Items = [new ActivityItem(CashIdOf(currency), deposit, deposit)],
             };
             return Transaction("deposit", EventMessages.From(cash, KeyFor("deposit"), EventSource.Simulator, "joe10-deposit", state.Close.AddHours(-6.5), state.Close));
         }
@@ -344,7 +443,7 @@ namespace AtlasLedger.Client.TestData
 
         // A name-based key (RFC 9562, version 8: SHA-256 of a fixed prefix and the name), so the same name always gives the
         // same key.
-        private static Guid KeyFor(string name)
+        internal static Guid KeyFor(string name)
         {
             var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"tangent-atlas/test-data/joe10/{name}"));
             hash[6] = (byte)((hash[6] & 0x0F) | 0x80);

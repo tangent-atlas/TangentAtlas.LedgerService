@@ -1,4 +1,4 @@
-// <copyright file="DerivedTables.cs" company="Tangent Atlas">
+﻿// <copyright file="DerivedTables.cs" company="Tangent Atlas">
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
@@ -11,7 +11,7 @@ namespace AtlasLedger.Server.Holdings
 
     /// <summary>
     /// Writes what the rules derive into the model's derived tables (Position, EffectivePrice, CurrencyRate, AccountFlow,
-    /// AccountDay, AccountStatistic): ephemeral, written only by the server, read through the API and client sync like any
+    /// AccountDay, AccountStatistic, PortfolioDay, PortfolioStatistic, ModelThermostat): ephemeral, written only by the server, read through the API and client sync like any
     /// other table.  Each cycle replaces each table with what the rules hold, in the cycle's one transaction; only rows that
     /// differ are written, so unchanged rows keep their versions and nothing about them reaches the change feed.
     /// </summary>
@@ -35,19 +35,24 @@ namespace AtlasLedger.Server.Holdings
         /// <param name="rates">Every rate.</param>
         /// <param name="flows">Every account's net contributions.</param>
         /// <param name="histories">Every account's history and statistics.</param>
+        /// <param name="portfolios">Every portfolio's history and statistics.</param>
+        /// <param name="thermostats">Every volatility-target model's invested share, by currency.</param>
         /// <returns>The change.</returns>
         public static Action<LedgerTransaction> Materialize(
             IReadOnlyList<PositionState> positions,
             IReadOnlyList<EffectivePrice> prices,
             IReadOnlyList<CurrencyRate> rates,
             IReadOnlyList<AccountFlow> flows,
-            IReadOnlyList<AccountHistory> histories)
+            IReadOnlyList<AccountHistory> histories,
+            IReadOnlyList<Accounting.PortfolioBooksSet> portfolios,
+            IReadOnlyList<Orders.CashShareSet>? thermostats = null)
         {
             ArgumentNullException.ThrowIfNull(positions);
             ArgumentNullException.ThrowIfNull(prices);
             ArgumentNullException.ThrowIfNull(rates);
             ArgumentNullException.ThrowIfNull(flows);
             ArgumentNullException.ThrowIfNull(histories);
+            ArgumentNullException.ThrowIfNull(portfolios);
             return transaction =>
             {
                 var partition = transaction.Partition;
@@ -61,7 +66,6 @@ namespace AtlasLedger.Server.Holdings
                         AccountId = position.AccountId,
                         AssetId = position.AssetId,
                         AssetType = position.AssetType,
-                        AccountCurrency = position.AccountCurrency,
                         QuoteCurrency = position.QuoteCurrency,
                         QuantityFactor = position.QuantityFactor,
                         PriceFactor = position.PriceFactor,
@@ -88,33 +92,76 @@ namespace AtlasLedger.Server.Holdings
                 }));
                 transaction.ReplaceAccountFlows(flows
                     .Where(flow => HasAccount(flow.AccountId))
-                    .Select(flow => new global::AtlasLedger.Model.Primary.AccountFlow { AccountId = flow.AccountId, NetContributions = Math.Round(flow.NetContributions, MoneyPlaces) }));
+                    .Select(flow => new global::AtlasLedger.Model.Primary.AccountFlow { AccountId = flow.AccountId, Currency = flow.Currency, NetContributions = Math.Round(flow.NetContributions, MoneyPlaces) }));
 
                 var measured = histories.Where(history => HasAccount(history.AccountId)).ToArray();
                 transaction.ReplaceAccountDays(measured.SelectMany(history => history.Days.Select(day => new global::AtlasLedger.Model.Primary.AccountDay
                 {
                     AccountId = history.AccountId,
+                    Currency = history.Currency,
                     Date = day.Date,
                     Value = Round(day.Value, MoneyPlaces),
                     Flow = Math.Round(day.Flow, MoneyPlaces),
                     Return = Round(day.Return, PricePlaces),
                     RiskFreeReturn = Round(day.RiskFreeReturn, PricePlaces),
                 })));
-                transaction.ReplaceAccountStatistics(measured.Select(history => history.Statistics).Select(statistics => new AccountStatistic
+                transaction.ReplaceAccountStatistics(measured.Select(item => new AccountStatistic
                 {
-                    AccountId = statistics.AccountId,
-                    From = statistics.From,
-                    Through = statistics.Through,
-                    Value = Round(statistics.Value, MoneyPlaces),
-                    NetFlows = Math.Round(statistics.NetFlows, MoneyPlaces),
-                    Returns = statistics.Returns,
-                    TotalReturn = Round(statistics.TotalReturn, PricePlaces),
-                    AnnualizedReturn = Round(statistics.AnnualizedReturn, PricePlaces),
-                    Volatility = Round(statistics.Volatility, PricePlaces),
-                    SharpeRatio = Round(statistics.SharpeRatio, PricePlaces),
-                    MaximumDrawdown = Round(statistics.MaximumDrawdown, PricePlaces),
-                    IsRanked = statistics.IsRanked,
+                    AccountId = item.Statistics.AccountId,
+                    Currency = item.Currency,
+                    From = item.Statistics.From,
+                    Through = item.Statistics.Through,
+                    Value = Round(item.Statistics.Value, MoneyPlaces),
+                    NetFlows = Math.Round(item.Statistics.NetFlows, MoneyPlaces),
+                    Returns = item.Statistics.Returns,
+                    TotalReturn = Round(item.Statistics.TotalReturn, PricePlaces),
+                    AnnualizedReturn = Round(item.Statistics.AnnualizedReturn, PricePlaces),
+                    Volatility = Round(item.Statistics.Volatility, PricePlaces),
+                    SharpeRatio = Round(item.Statistics.SharpeRatio, PricePlaces),
+                    MaximumDrawdown = Round(item.Statistics.MaximumDrawdown, PricePlaces),
+                    IsRanked = item.Statistics.IsRanked,
                 }));
+
+                var books = portfolios.SelectMany(set => set.Books).Where(history => partition.FindPortfolio(history.PortfolioId) is not null).ToArray();
+                transaction.ReplacePortfolioDays(books.SelectMany(history => history.Days.Select(day => new PortfolioDay
+                {
+                    PortfolioId = history.PortfolioId,
+                    Currency = history.Currency,
+                    Date = day.Date,
+                    Value = Round(day.Value, MoneyPlaces),
+                    Flow = Math.Round(day.Flow, MoneyPlaces),
+                    Return = Round(day.Return, PricePlaces),
+                    RiskFreeReturn = Round(day.RiskFreeReturn, PricePlaces),
+                })));
+                transaction.ReplacePortfolioStatistics(books.Select(history => new PortfolioStatistic
+                {
+                    PortfolioId = history.PortfolioId,
+                    Currency = history.Currency,
+                    From = history.Statistics.From,
+                    Through = history.Statistics.Through,
+                    Value = Round(history.Statistics.Value, MoneyPlaces),
+                    NetFlows = Math.Round(history.Statistics.NetFlows, MoneyPlaces),
+                    Returns = history.Statistics.Returns,
+                    TotalReturn = Round(history.Statistics.TotalReturn, PricePlaces),
+                    AnnualizedReturn = Round(history.Statistics.AnnualizedReturn, PricePlaces),
+                    Volatility = Round(history.Statistics.Volatility, PricePlaces),
+                    SharpeRatio = Round(history.Statistics.SharpeRatio, PricePlaces),
+                    MaximumDrawdown = Round(history.Statistics.MaximumDrawdown, PricePlaces),
+                    IsRanked = history.Statistics.IsRanked,
+                }));
+
+                // Each thermostat as the rules last measured it: what the website says about the portfolio's risk setting.
+                transaction.ReplaceModelThermostats((thermostats ?? [])
+                    .Where(set => partition.FindModel(set.ModelId) is not null)
+                    .SelectMany(set => set.Shares.Select(pair => new ModelThermostat
+                    {
+                        ModelId = set.ModelId,
+                        Currency = pair.Key,
+                        InvestedShare = Round(pair.Value.Share, PricePlaces),
+                        Volatility = Round(pair.Value.Volatility, PricePlaces),
+                        Through = pair.Value.Through,
+                        Reason = pair.Value.Reason is { Length: > 256 } reason ? reason[..256] : pair.Value.Reason,
+                    })));
             };
         }
 

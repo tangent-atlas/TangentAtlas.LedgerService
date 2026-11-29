@@ -24,7 +24,7 @@ namespace AtlasLedger.Tests
     {
         private static readonly Guid Account = Guid.Parse("00000000-0000-0000-0000-00000000000a");
 
-        private static readonly AccountFact Holder = new AccountFact(new AccountDto { AccountId = Account, AccountRole = AccountRole.ManagedAccount, AccountType = AccountType.Brokerage, Currency = CurrencyCode.UnitedStatesDollar, ModelId = Guid.NewGuid() });
+        private static readonly AccountFact Holder = new AccountFact(new AccountDto { AccountId = Account, AccountType = AccountType.Brokerage});
 
         private static readonly AssetFact Stock = AssetOf(Guid.Parse("00000000-0000-0000-0000-00000000000b"), AssetType.Equity, ValueFactor.One, ValueFactor.One);
 
@@ -152,10 +152,10 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public void AHoldingIsValuedInItsAccountsCurrencyAtAPublishedRateOrNotAtAll()
+        public void AHoldingIsValuedInTheCurrencyAskedForAtAPublishedRateOrNotAtAll()
         {
-            // 100 shares quoted in pounds, held in a dollar account.
-            var position = new PositionState(Account, Guid.NewGuid(), AssetType.Equity, CurrencyCode.UnitedStatesDollar, CurrencyCode.PoundSterling, 1m, 1m, 100m, null, false, Morning, 1);
+            // 100 shares quoted in pounds, valued in dollars.
+            var position = new PositionState(Account, Guid.NewGuid(), AssetType.Equity, CurrencyCode.PoundSterling, 1m, 1m, 100m, null, false, Morning, 1);
             var price = new EffectivePrice(position.AssetId, 10m, CurrencyCode.PoundSterling, Morning, PriceSource.Market);
             var identities = new Dictionary<(string From, string To), decimal>
             {
@@ -164,13 +164,20 @@ namespace AtlasLedger.Tests
             };
 
             // No rate from pounds to dollars: no value, never an assumed one; nor one from a rate the other way round.
-            Assert.Null(HoldingFold.MarketValue(position, price, identities));
-            Assert.Null(HoldingFold.MarketValue(position, price, new Dictionary<(string From, string To), decimal>(identities) { [(CurrencyCode.UnitedStatesDollar, CurrencyCode.PoundSterling)] = 0.8m }));
+            const string Dollars = CurrencyCode.UnitedStatesDollar;
+            Assert.Null(HoldingFold.MarketValue(position, price, identities, Dollars));
+            Assert.Null(HoldingFold.MarketValue(position, price, new Dictionary<(string From, string To), decimal>(identities) { [(Dollars, CurrencyCode.PoundSterling)] = 0.8m }, Dollars));
 
-            // With the feed's rate, £1,000 is $1,250; in a pound account the same holding is £1,000 at the rate of 1.
-            Assert.Equal(1_250m, HoldingFold.MarketValue(position, price, new Dictionary<(string From, string To), decimal>(identities) { [(CurrencyCode.PoundSterling, CurrencyCode.UnitedStatesDollar)] = 1.25m }));
-            Assert.Equal(1_000m, HoldingFold.MarketValue(position with { AccountCurrency = CurrencyCode.PoundSterling }, price, identities));
-            Assert.Null(HoldingFold.MarketValue(position, null, identities));
+            // With the feed's rate, £1,000 is $1,250; in pounds the same holding is £1,000 at the rate of 1.
+            Assert.Equal(1_250m, HoldingFold.MarketValue(position, price, new Dictionary<(string From, string To), decimal>(identities) { [(CurrencyCode.PoundSterling, Dollars)] = 1.25m }, Dollars));
+            Assert.Equal(1_000m, HoldingFold.MarketValue(position, price, identities, CurrencyCode.PoundSterling));
+            Assert.Null(HoldingFold.MarketValue(position, null, identities, Dollars));
+
+            // Play Money is a currency like any other, at the published rate of zero: worth nothing in dollars, not unknown.
+            var play = position with { QuoteCurrency = CurrencyCode.PlayMoney };
+            var playPrice = price with { Currency = CurrencyCode.PlayMoney };
+            Assert.Equal(0m, HoldingFold.MarketValue(play, playPrice, new Dictionary<(string From, string To), decimal>(identities) { [(CurrencyCode.PlayMoney, Dollars)] = 0m }, Dollars));
+            Assert.Equal(1_000m, HoldingFold.MarketValue(play, playPrice, identities, CurrencyCode.PlayMoney));
         }
 
         [Fact]

@@ -32,6 +32,13 @@ namespace AtlasLedger.Server.Brokers
         /// one placed after it at the next day's, once the close is loaded).
         /// </summary>
         public SimulatedFills SimulatedFills { get; set; } = SimulatedFills.Immediately;
+
+        /// <summary>
+        /// Gets or sets a value indicating whether the simulated broker also answers for Schwab, so a demo household's
+        /// Schwab account trades before the Schwab connection exists.  Development only: the server refuses to start with it
+        /// in any other environment, so a real Schwab account can never be traded against a simulation.
+        /// </summary>
+        public bool SimulateSchwab { get; set; }
     }
 
     /// <summary>

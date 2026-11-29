@@ -23,7 +23,7 @@ namespace AtlasLedger.Tests
     /// </summary>
     public sealed class ReloadTests : IClassFixture<ServerFixture>
     {
-        private static readonly string[] WebsiteTables = ["Position", "EffectivePrice", "CurrencyRate", "AccountFlow", "AccountDay", "AccountStatistic", "Weight", "Symbol", "Institution"];
+        private static readonly string[] WebsiteTables = ["Position", "EffectivePrice", "CurrencyRate", "AccountFlow", "AccountDay", "AccountStatistic", "Weight", "Symbol", "Institution", "Edge", "Portfolio", "PortfolioDay", "PortfolioStatistic", "Favorite", "Restriction"];
 
         private readonly ServerFixture server;
 
@@ -83,7 +83,7 @@ namespace AtlasLedger.Tests
             {
                 foreach (var symbol in symbols.Where(symbol => symbol.NodeId == account.AccountId))
                 {
-                    deletion.Delete("Symbol", new { symbol.Scheme, symbol.Code }, symbol.RowVersion);
+                    deletion.Delete("Symbol", new { symbol.Scheme, symbol.Code, symbol.Currency }, symbol.RowVersion);
                 }
 
                 foreach (var brokerage in brokerages.Where(brokerage => brokerage.AccountId == account.AccountId))

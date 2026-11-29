@@ -85,22 +85,23 @@ namespace AtlasLedger.Tests
         {
             var dollar = new CashFact(new CashDto { AssetId = Guid.NewGuid(), CashType = CashType.Currency, CurrencyCode = "USD" });
             var asset = new AssetFact(new AssetDto { AssetId = Stock, AssetType = AssetType.Equity, QuoteCurrency = "USD", QuantityFactor = 1m, PriceFactor = 1m });
-            var currencies = new Dictionary<Guid, string> { [AccountA] = "USD" };
             var cash = new Dictionary<string, CashFact> { ["USD"] = dollar };
             var assets = new Dictionary<Guid, AssetFact> { [Stock] = asset };
 
             // A purchase: 10 shares cost $501, and $501 leaves.
             var buy = Order(Instruction.Buy, (AccountA, 10m));
             var fill = Fill(buy.OrderId, Guid.NewGuid(), 10m, price: 50m, fees: 1m);
-            var bought = OrderBook.Lines(buy, [fill], assets, cash, currencies);
+            var bought = OrderBook.Lines(buy, [fill], assets, cash);
             Assert.Equal([(Stock, 10m, 501m), (dollar.AssetId, -501m, -501m)], bought.Select(line => (line.AssetId, line.Quantity, line.Amount!.Value)));
             Assert.All(bought, line => Assert.Equal((fill.EventId, EventType.Trade), (line.EventId, line.Kind)));
             Assert.Equal(0m, bought.Sum(line => line.Amount!.Value));
 
-            // A sale: 10 shares leave, and $499 arrives.  An account kept in another currency posts nothing.
+            // A sale: 10 shares leave A and $499 arrives; 5 leave B and $249.50 arrives.  The cash is the security's currency,
+            // whatever else the account holds; a security in a currency with no cash asset posts nothing.
             var sell = Order(Instruction.Sell, (AccountA, 10m), (AccountB, 5m));
-            var sold = OrderBook.Lines(sell, [Fill(sell.OrderId, Guid.NewGuid(), 15m, price: 50m, fees: 1.5m)], assets, cash, new Dictionary<Guid, string> { [AccountA] = "USD", [AccountB] = "CAD" });
-            Assert.Equal([(Stock, -10m, -499m), (dollar.AssetId, 499m, 499m)], sold.Select(line => (line.AssetId, line.Quantity, line.Amount!.Value)));
+            var sold = OrderBook.Lines(sell, [Fill(sell.OrderId, Guid.NewGuid(), 15m, price: 50m, fees: 1.5m)], assets, cash);
+            Assert.Equal([(Stock, -10m, -499m), (dollar.AssetId, 499m, 499m), (Stock, -5m, -249.5m), (dollar.AssetId, 249.5m, 249.5m)], sold.Select(line => (line.AssetId, line.Quantity, line.Amount!.Value)));
+            Assert.Empty(OrderBook.Lines(sell, [Fill(sell.OrderId, Guid.NewGuid(), 15m, price: 50m, fees: 1.5m)], assets, new Dictionary<string, CashFact>()));
         }
 
         [Fact]

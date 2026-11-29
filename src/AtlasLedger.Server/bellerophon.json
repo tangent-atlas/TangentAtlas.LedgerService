@@ -1,12 +1,14 @@
 {
   "access": { "read": ["Ledger.Read"], "write": ["Ledger.Write"] },
   "datatypes": {
-    "accountRole": "AtlasLedger.Model.AccountRole",
     "accountType": "AtlasLedger.Model.AccountType",
+    "assetType": "AtlasLedger.Model.AssetType",
     "bool": "System.Boolean",
     "brokerageType": "AtlasLedger.Model.BrokerageType",
-    "assetType": "AtlasLedger.Model.AssetType",
+    "cashRule": "AtlasLedger.Model.CashRule",
+    "alertSeverity": "AtlasLedger.Model.AlertSeverity",
     "cashType": "AtlasLedger.Model.CashType",
+    "chartPeriod": "AtlasLedger.Model.ChartPeriod",
     "cryptoType": "AtlasLedger.Model.CryptoType",
     "date": "System.DateOnly",
     "email": { "maxLength": 128, "type": "System.String" },
@@ -22,7 +24,9 @@
     "jobRunReason": "AtlasLedger.Model.JobRunReason",
     "jobRunStatus": "AtlasLedger.Model.JobRunStatus",
     "jobStatus": "AtlasLedger.Model.JobStatus",
+    "listWeighting": "AtlasLedger.Model.ListWeighting",
     "long": "System.Int64",
+    "modelKind": "AtlasLedger.Model.ModelKind",
     "money": { "precision": 19, "scale": 4, "type": "System.Decimal" },
     "nodeStatus": "AtlasLedger.Model.NodeStatus",
     "nodeType": "AtlasLedger.Model.NodeType",
@@ -39,21 +43,18 @@
   "namespace": "AtlasLedger.Model",
   "tables": {
     "Account": {
-      "description": "An account: a node that holds assets. AccountType is what kind of account it is (brokerage, retirement plan, deposit, credit card, loan), with an extension table for the more specific type; AccountRole is its place in an adviser's tree of accounts. It is held at InstitutionId, which knows it as ExternalAccountId (the account's identifier there, which orders sent to it carry); both are empty for an account held nowhere, such as a group. Currency (ISO 4217) is the currency the account is kept in: its transaction lines' amounts and its holdings' market values are in it, as its institution reports them. ModelId is its model: a value says the account is to be rebalanced to that model's weights; null says it is not rebalanced.",
+      "description": "An account: a node that holds assets. AccountType is what kind of account it is (brokerage, retirement plan, deposit, credit card, loan), with an extension table for the more specific type. It is held at InstitutionId, which knows it as ExternalAccountId (the account's identifier there, which orders sent to it carry). An account has no currency: it holds securities and cash, each in its own currency; its figures are shown in a base currency (its portfolio's, or one chosen on its page), and what it holds in each currency is measured and traded on its own, never converted. An account has no model of its own: it is in exactly one portfolio (its Edge), and follows the model that governs that portfolio. IsReadOnly marks an account that is only read, never traded (a bank account, a card, a 401(k), anything linked read-only): it counts toward its model's pools (what it holds counts as held) but carries out no orders. Only a brokerage account that isn't read-only is traded.",
       "columns": {
         "AccountId": "guid",
-        "AccountRole": "accountRole",
         "AccountType": "accountType",
-        "Currency": { "maxLength": 3, "type": "string" },
         "ExternalAccountId": { "maxLength": 64, "type": "string?" },
         "InstitutionId": "guid?",
-        "ModelId": "guid?"
+        "IsReadOnly": "bool"
       },
       "key": ["AccountId"],
       "references": {
         "Node": { "columns": ["AccountId"] },
-        "Institution": { "columns": ["InstitutionId"] },
-        "Model": { "columns": ["ModelId"] }
+        "Institution": { "columns": ["InstitutionId"] }
       }
     },
     "Brokerage": {
@@ -99,11 +100,13 @@
     "Alert": {
       "columns": {
         "AlertId": "guid",
+        "Detail": { "maxLength": 1024, "type": "string?" },
         "Message": { "maxLength": 256, "type": "string" },
         "NodeId": "guid",
-        "Rule": { "maxLength": 64, "type": "string" }
+        "Rule": { "maxLength": 64, "type": "string" },
+        "Severity": "alertSeverity"
       },
-      "description": "A compliance violation found by the rules: one per node and rule, removed when the rule is satisfied again.",
+      "description": "A compliance violation found by the rules: one per node and rule, removed when the rule is satisfied again. Severity says whether it is an error (something is wrong and is stopping the household's rules from being carried out), a warning (something to look at) or information. Message is one plain sentence saying what is wrong (the dashboard shows only that); Detail, if any, the particulars (shown on the compliance page).",
       "key": ["AlertId"],
       "references": {
         "Node": { "columns": ["NodeId"], "onDelete": "Cascade" }
@@ -161,11 +164,14 @@
       "sync": false
     },
     "Edge": {
+      "description": "A link in the household's tree: ChildNodeId is in ParentNodeId. Keyed on the child alone, so every node has at most one parent. The household is the root; it and a portfolio hold portfolios, accounts and charts. A chart holds nothing. Position orders a parent's children (the household's order, the same on every device). Since is the market day the child has been in this parent, from that day's close: a move between portfolios is dated, and is also recorded in the log as a NodeMoved event, so a portfolio's history is never rewritten.",
       "columns": {
         "ChildNodeId": "guid",
-        "ParentNodeId": "guid"
+        "ParentNodeId": "guid",
+        "Position": "int",
+        "Since": "date"
       },
-      "key": ["ParentNodeId", "ChildNodeId"],
+      "key": ["ChildNodeId"],
       "references": {
         "Child": { "columns": ["ChildNodeId"], "table": "Node" },
         "Parent": { "columns": ["ParentNodeId"], "table": "Node" }
@@ -234,9 +240,10 @@
       }
     },
     "Node": {
+      "description": "Anything in the tenant with a name: the household, a portfolio, an account, a person or an asset (NodeType), and whether it is active or closed (NodeStatus). A closed node keeps its history and is hidden; it is never deleted once it has history. DisplayName is the name people see (up to 32 characters); Description is an optional note shown with it (up to 255).",
       "columns": {
-        "Description": "string?",
-        "DisplayName": { "maxLength": 16, "type": "string" },
+        "Description": { "maxLength": 255, "type": "string?" },
+        "DisplayName": { "maxLength": 32, "type": "string" },
         "FullName": { "maxLength": 64, "type": "string" },
         "NodeId": "guid",
         "NodeStatus": "nodeStatus",
@@ -338,31 +345,39 @@
       "persistence": "Ephemeral"
     },
     "Symbol": {
+      "description": "A node's name in a scheme: a security's ticker, a currency's code, an account's number at its institution. A security is denominated in a currency, and its currency is part of its name: USD|SPY and PMD|SPY (SPY at the Play Money broker) are two securities, never convertible into each other. Currency is the security's currency (a currency's own code for a currency; empty for a name that isn't a security, such as an account number).",
       "columns": {
         "Code": { "maxLength": 32, "type": "string" },
+        "Currency": { "maxLength": 3, "type": "string" },
         "NodeId": "guid",
         "Scheme": { "maxLength": 32, "type": "string" }
       },
-      "key": ["Scheme", "Code"],
+      "key": ["Scheme", "Code", "Currency"],
       "references": {
         "Node": { "columns": ["NodeId"] }
       }
     },
     "Model": {
-      "description": "A model: the weights an account is to hold, as a set of Weight rows (each asset's fraction of the account's value), and Band, the smallest trade worth making as a fraction of the account's value. Many accounts may share one. What the weights don't add up to stays in cash, and an asset held but not in the model is to be sold: a model with no weights is all cash.",
+      "description": "A model: a complete recipe for a portfolio, what to hold (ModelKind, with an extension table per kind) and how much of it (the cash rule). Fixed weights are its Weight rows; an index model's are its IndexModel row; a custom list's its CustomListModel and CustomListMember rows. CashRule None is fully invested; FixedAmount keeps CashAmount in cash; VolatilityTarget sets cash each day so the whole portfolio's volatility, measured over VolatilityWindow market days, stays within VolatilityBand of VolatilityTarget. Band is the smallest trade worth making, as a fraction of the book's value. Targets are whole shares, rounded down. Many portfolios may share one model, and so share its risk.",
       "key": ["ModelId"],
       "columns": {
         "Band": "rate",
+        "CashAmount": "money?",
+        "CashRule": "cashRule",
         "ModelId": "guid",
-        "Name": { "maxLength": 64, "type": "string" }
+        "ModelKind": "modelKind",
+        "Name": { "maxLength": 64, "type": "string" },
+        "VolatilityBand": "rate?",
+        "VolatilityTarget": "rate?",
+        "VolatilityWindow": "int?"
       }
     },
     "Weight": {
-      "description": "One asset's weight in a model: its fraction of the account's value (0.25 for a quarter).",
+      "description": "A line of a fixed-weights model: an asset and its weight, a fraction of the book's value in the asset's currency (0.25 for a quarter). Fraction null is a line with no weight yet: in the model, neither bought nor sold, whatever is held of it left as it is. Fraction 0 sells it. A line for a currency (an asset of type Cash) is that currency's remainder: it holds what the other lines leave, and a Fraction on it is a minimum, so the other lines are scaled down to leave at least that much. With a volatility target the other lines are relative weights, scaled by the invested share each day.",
       "key": ["ModelId", "AssetId"],
       "columns": {
         "AssetId": "guid",
-        "Fraction": "rate",
+        "Fraction": "rate?",
         "ModelId": "guid"
       },
       "references": {
@@ -371,10 +386,9 @@
       }
     },
     "Position": {
-      "description": "A holding: what an account's events add up to for one asset, derived by the rules after every change. Ephemeral and written only by the server: rebuilt from the events at startup, read through the API and client sync, never in the database. Its market value is Quantity × QuantityFactor × the asset's effective price × PriceFactor × the rate from QuoteCurrency to AccountCurrency.",
+      "description": "A holding: what an account's events add up to for one asset, derived by the rules after every change. Ephemeral and written only by the server: rebuilt from the events at startup, read through the API and client sync, never in the database. Its market value, in the security's own currency (QuoteCurrency), is Quantity × QuantityFactor × the asset's effective price × PriceFactor; in a base currency, times the rate from QuoteCurrency to it. CostBasis is in QuoteCurrency too.",
       "key": ["AccountId", "AssetId"],
       "columns": {
-        "AccountCurrency": { "maxLength": 3, "type": "string" },
         "AccountId": "guid",
         "AssetId": "guid",
         "AssetType": "assetType",
@@ -424,10 +438,11 @@
       "facts": false
     },
     "AccountFlow": {
-      "description": "An account's net contributions: its deposits less its withdrawals. Derived by the rules; ephemeral, written only by the server.",
-      "key": ["AccountId"],
+      "description": "An account's net contributions in one currency: its deposits less its withdrawals in Currency. One row per currency it has been paid in; nothing is converted. Derived by the rules; ephemeral, written only by the server.",
+      "key": ["AccountId", "Currency"],
       "columns": {
         "AccountId": "guid",
+        "Currency": { "maxLength": 3, "type": "string" },
         "NetContributions": "money"
       },
       "persistence": "Ephemeral",
@@ -438,10 +453,11 @@
       }
     },
     "AccountDay": {
-      "description": "An account at one market day's close: its value, the day's deposits and withdrawals, its time-weighted return and the risk-free rate's. Derived by the rules; ephemeral, written only by the server.",
-      "key": ["AccountId", "Date"],
+      "description": "An account at one market day's close: its value, the day's deposits and withdrawals, its time-weighted return and the risk-free rate's, of what it holds in Currency only. One row per currency it has held and day; holdings in other currencies are their own rows, never converted. Derived by the rules; ephemeral, written only by the server.",
+      "key": ["AccountId", "Currency", "Date"],
       "columns": {
         "AccountId": "guid",
+        "Currency": { "maxLength": 3, "type": "string" },
         "Date": "date",
         "Flow": "money",
         "Return": "price?",
@@ -456,10 +472,11 @@
       }
     },
     "AccountStatistic": {
-      "description": "An account's performance measured from its daily returns: total and annualized return, volatility, Sharpe ratio and worst drawdown; ranked after 20 returns. Derived by the rules; ephemeral, written only by the server.",
-      "key": ["AccountId"],
+      "description": "An account's performance measured from its daily returns: total and annualized return, volatility, Sharpe ratio and worst drawdown; ranked after 20 returns. One row per currency it has held, measured from that currency's days. Derived by the rules; ephemeral, written only by the server.",
+      "key": ["AccountId", "Currency"],
       "columns": {
         "AccountId": "guid",
+        "Currency": { "maxLength": 3, "type": "string" },
         "AnnualizedReturn": "price?",
         "From": "date?",
         "IsRanked": "bool",
@@ -506,7 +523,171 @@
         "StopSchedule": { "maxLength": 128, "type": "string?" },
         "TimeZone": { "maxLength": 64, "type": "string?" }
       }
+    },
+    "Portfolio": {
+      "description": "A portfolio: a node that holds portfolios and accounts (through Edge) and keeps its own statistics. ModelId is its model: a value governs every account beneath it, except those beneath a lower portfolio with a model of its own; null inherits its parent's (a top-level portfolio without one is tracked, not managed). Its restricted list is its Restriction rows, added to its parents'. BaseCurrency is the currency every value it shows is in (null: USD): holdings in other currencies are converted at the latest rates (Play Money and dollars at 0, so neither ever appears in the other's values). PrimaryAccountId is its primary brokerage account (model-rules.md rule 4): when more than one tradable account holds a currency, the primary trades it, and the others are counted, not traded; null (or an account that doesn't hold the currency) leaves such a currency untraded and flagged. Not needed when each currency is held by one tradable account.",
+      "key": ["PortfolioId"],
+      "columns": {
+        "BaseCurrency": { "maxLength": 3, "type": "string?" },
+        "ModelId": "guid?",
+        "PortfolioId": "guid",
+        "PrimaryAccountId": "guid?"
+      },
+      "references": {
+        "Node": { "columns": ["PortfolioId"] },
+        "Model": { "columns": ["ModelId"] }
+      }
+    },
+    "Restriction": {
+      "description": "A company a portfolio won't hold, by symbol (a ticker, say). Restrictions accumulate down the tree: a portfolio excludes its own and every parent's.",
+      "key": ["PortfolioId", "Scheme", "Code"],
+      "columns": {
+        "Code": { "maxLength": 32, "type": "string" },
+        "PortfolioId": "guid",
+        "Scheme": { "maxLength": 32, "type": "string" }
+      },
+      "references": {
+        "Portfolio": { "columns": ["PortfolioId"] }
+      }
+    },
+    "IndexModel": {
+      "description": "An index model (ModelKind ConstantWeightIndex or IndexWeightIndex): the Companies largest US companies by full market value under the published rules of the index IndexCode names (TA500), less the portfolio's restrictions, weighted by market value at each quarterly rebalance. Constant Weight trades back to those weights every day; Index Weight holds the quantities until the next rebalance. Its weights are derived each day from the ranking data, never saved.",
+      "key": ["ModelId"],
+      "columns": {
+        "Companies": "int",
+        "IndexCode": { "maxLength": 32, "type": "string" },
+        "ModelId": "guid"
+      },
+      "references": {
+        "Model": { "columns": ["ModelId"] }
+      }
+    },
+    "CustomListModel": {
+      "description": "A custom list model (ModelKind CustomList): the companies the customer names (its CustomListMember rows), weighted equally, by market value, or by the fractions he gives (ListWeighting), and traded back to those weights every day (IsConstantWeight) or only when the list or the weights change.",
+      "key": ["ModelId"],
+      "columns": {
+        "IsConstantWeight": "bool",
+        "ListWeighting": "listWeighting",
+        "ModelId": "guid"
+      },
+      "references": {
+        "Model": { "columns": ["ModelId"] }
+      }
+    },
+    "CustomListMember": {
+      "description": "A company on a custom list, by symbol; Fraction is its weight when the list is weighted by the customer's fractions, and empty otherwise.",
+      "key": ["ModelId", "Scheme", "Code"],
+      "columns": {
+        "Code": { "maxLength": 32, "type": "string" },
+        "Fraction": "rate?",
+        "ModelId": "guid",
+        "Scheme": { "maxLength": 32, "type": "string" }
+      },
+      "references": {
+        "CustomListModel": { "columns": ["ModelId"] }
+      }
+    },
+    "PortfolioDay": {
+      "description": "A portfolio at one market day's close: the combined value of the accounts beneath it that day, the day's flows (theirs, plus an account's value when it joins and less it when it leaves), its time-weighted return and the risk-free rate's. Rough for now: the first piece of the mini-accounting system. Currency is the currency it is measured in: each account's days converted at a rate of 1 or 0 (any other rate a gap until daily rates are loaded); one set per currency the portfolio holds. Derived by the rules; ephemeral, written only by the server.",
+      "key": ["PortfolioId", "Currency", "Date"],
+      "columns": {
+        "Date": "date",
+        "Flow": "money",
+        "PortfolioId": "guid",
+        "Return": "price?",
+        "RiskFreeReturn": "price?",
+        "Value": "money?",
+        "Currency": { "maxLength": 3, "type": "string" }
+      },
+      "persistence": "Ephemeral",
+      "writeMode": "ServerOnly",
+      "facts": false,
+      "references": {
+        "Portfolio": { "columns": ["PortfolioId"], "onDelete": "Cascade" }
+      }
+    },
+    "ModelThermostat": {
+      "description": "A volatility-target model's thermostat, as the rules last measured it, for each currency it names a security in: how much its stocks have been moving (Volatility, annualized, over the model's window of daily returns, through the close Through) and so the share of the pool invested (InvestedShare, the target over that volatility, at most one; the rest is cash). Reason says why it can't be measured yet (too few closes), when it can't. Derived by the rules; ephemeral, written only by the server, read by the website for the portfolio's status.",
+      "key": ["ModelId", "Currency"],
+      "columns": {
+        "Currency": { "maxLength": 3, "type": "string" },
+        "InvestedShare": "price?",
+        "ModelId": "guid",
+        "Reason": { "maxLength": 256, "type": "string?" },
+        "Through": "date?",
+        "Volatility": "price?"
+      },
+      "persistence": "Ephemeral",
+      "writeMode": "ServerOnly",
+      "facts": false,
+      "references": {
+        "Model": { "columns": ["ModelId"], "onDelete": "Cascade" }
+      }
+    },
+    "PortfolioStatistic": {
+      "description": "A portfolio's performance measured from its daily returns, as an account's is: total and annualized return, volatility, Sharpe ratio and worst drawdown; ranked after 20 returns. Currency is the currency they are measured in, one row per currency the portfolio holds. Derived by the rules; ephemeral, written only by the server.",
+      "key": ["PortfolioId", "Currency"],
+      "columns": {
+        "AnnualizedReturn": "price?",
+        "From": "date?",
+        "IsRanked": "bool",
+        "MaximumDrawdown": "price?",
+        "NetFlows": "money",
+        "PortfolioId": "guid",
+        "Returns": "int",
+        "SharpeRatio": "price?",
+        "Through": "date?",
+        "TotalReturn": "price?",
+        "Value": "money?",
+        "Currency": { "maxLength": 3, "type": "string" },
+        "Volatility": "price?"
+      },
+      "persistence": "Ephemeral",
+      "writeMode": "ServerOnly",
+      "facts": false,
+      "references": {
+        "Portfolio": { "columns": ["PortfolioId"], "onDelete": "Cascade" }
+      }
+    },
+    "Chart": {
+      "description": "A chart: a node of type Chart (founder, November 28), added and deleted like a portfolio, holding no money. Period is the window it shows (1Y, YTD, ...), remembered for everyone who opens it; a chart with no row shows one year. What it compares is its ChartMember rows.",
+      "key": ["ChartId"],
+      "columns": {
+        "ChartId": "guid",
+        "Period": "chartPeriod"
+      },
+      "facts": false,
+      "references": {
+        "Node": { "columns": ["ChartId"], "onDelete": "Cascade" }
+      }
+    },
+    "ChartMember": {
+      "description": "What a chart shows: one of the portfolios it compares, in the order of Position. A chart is a node of its own (NodeType Chart) in the household's tree; it holds no money and nothing is placed in it. Its members are portfolios at the chart's own level (founder, November 28: portfolios are how comparable things are grouped; accounts aren't compared), named without moving them, so one portfolio can be in many charts.",
+      "key": ["ChartId", "NodeId"],
+      "columns": {
+        "ChartId": "guid",
+        "NodeId": "guid",
+        "Position": "int"
+      },
+      "facts": false,
+      "references": {
+        "Chart": { "columns": ["ChartId"], "table": "Node", "onDelete": "Cascade" },
+        "Member": { "columns": ["NodeId"], "table": "Node", "onDelete": "Cascade" }
+      }
+    },
+    "Favorite": {
+      "description": "A portfolio, account or chart a person has starred: it shows as a card on their dashboard, in the order of Position. Favorites belong to the person (UserId), not the household, so each user of a tenant has their own; a new portfolio is not starred until the person stars it. UserId is the person's user key (the ledger's \"me\" endpoint tells a person theirs); it doesn't reference the User table, whose rows a person can't read.",
+      "key": ["UserId", "NodeId"],
+      "columns": {
+        "NodeId": "guid",
+        "Position": "int",
+        "UserId": "guid"
+      },
+      "facts": false,
+      "references": {
+        "Node": { "columns": ["NodeId"], "onDelete": "Cascade" }
+      }
     }
   },
-  "version": "1.0"
+  "version": "1.1"
 }

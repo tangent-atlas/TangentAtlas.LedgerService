@@ -321,27 +321,24 @@ namespace AtlasLedger.Server.Orders
         /// <summary>
         /// What an order's fills post to its accounts' holdings: for each fill of each leg, each account's share as two
         /// movements, the asset and the cash, the fees inside the cash (a purchase's shares cost the price plus fees; a sale's
-        /// proceeds are net of them).  Derived, never stored: the fills are the log's record.  A share for an account kept in
-        /// another currency than the asset's quote currency isn't posted (the rules raise an alert).
+        /// proceeds are net of them).  Derived, never stored: the fills are the log's record.  An account has no currency: the cash
+        /// moves in the security's own currency (buying PMD|SPY spends Play Money).
         /// </summary>
         /// <param name="order">The order.</param>
         /// <param name="fills">Its fills.</param>
         /// <param name="assets">Its legs' assets.</param>
         /// <param name="cash">The cash assets, by currency.</param>
-        /// <param name="accountCurrencies">Each account's currency.</param>
         /// <returns>The movements.</returns>
         public static IReadOnlyList<PostedLine> Lines(
             OrderPlacedEvent order,
             IEnumerable<ExecutionReportedEvent> fills,
             IReadOnlyDictionary<Guid, AssetFact> assets,
-            IReadOnlyDictionary<string, CashFact> cash,
-            IReadOnlyDictionary<Guid, string> accountCurrencies)
+            IReadOnlyDictionary<string, CashFact> cash)
         {
             ArgumentNullException.ThrowIfNull(order);
             ArgumentNullException.ThrowIfNull(fills);
             ArgumentNullException.ThrowIfNull(assets);
             ArgumentNullException.ThrowIfNull(cash);
-            ArgumentNullException.ThrowIfNull(accountCurrencies);
             var fillList = fills.Where(fill => fill.OrderId == order.OrderId).ToArray();
             var lines = new List<PostedLine>();
             foreach (var leg in order.Legs)
@@ -356,7 +353,7 @@ namespace AtlasLedger.Server.Orders
                 {
                     var fill = allocated.Fill;
                     var number = 0;
-                    foreach (var share in allocated.Shares.Where(share => accountCurrencies.GetValueOrDefault(share.AccountId) == asset.QuoteCurrency))
+                    foreach (var share in allocated.Shares)
                     {
                         var gross = Math.Round(share.Quantity * asset.QuantityFactor * fill.Price * asset.PriceFactor, 2, MidpointRounding.AwayFromZero);
                         var cashAmount = isBuy ? -(gross + share.Fees) : gross - share.Fees;

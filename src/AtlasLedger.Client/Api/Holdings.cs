@@ -9,6 +9,12 @@ namespace AtlasLedger.Client.Api
     using AtlasLedger.Model;
 
     /// <summary>
+    /// The caller's own user key in a tenant, as the server's "me" endpoint returns it.
+    /// </summary>
+    /// <param name="UserId">The key of the caller's user row.</param>
+    public sealed record MyUser(Guid UserId);
+
+    /// <summary>
     /// A holding, as the server's holdings endpoint returns it: an account's quantity of one asset (cash, a stock, a fund,
     /// a bond, an option, a future or a coin, all alike).
     /// </summary>
@@ -37,7 +43,7 @@ namespace AtlasLedger.Client.Api
     /// <param name="Cash">The value of its cash.</param>
     /// <param name="NetContributions">Deposits less withdrawals.</param>
     /// <param name="Gain">Market value less net contributions.</param>
-    /// <param name="ModelId">The account's model.</param>
+    /// <param name="ModelId">The model that governs the account: its portfolio's, or a parent portfolio's.</param>
     /// <param name="ModelName">The model's name.</param>
     /// <param name="TargetCash">The share the model's weights leave in cash.</param>
     /// <param name="ProposedTrades">How many trades its model calls for now, if it has a model.</param>

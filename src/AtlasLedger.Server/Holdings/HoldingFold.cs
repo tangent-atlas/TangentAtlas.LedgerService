@@ -120,7 +120,7 @@ namespace AtlasLedger.Server.Holdings
                 cost = held > 0m && quantity > 0m ? Math.Round(cost * quantity / held, 4, MidpointRounding.ToEven) : 0m;
             }
 
-            return new PositionState(account.AccountId, asset.AssetId, asset.AssetType, account.Currency, asset.QuoteCurrency, asset.QuantityFactor, asset.PriceFactor, quantity, isCostKnown ? cost : null, isOverridden, last, count);
+            return new PositionState(account.AccountId, asset.AssetId, asset.AssetType, asset.QuoteCurrency, asset.QuantityFactor, asset.PriceFactor, quantity, isCostKnown ? cost : null, isOverridden, last, count);
         }
 
         /// <summary>
@@ -174,18 +174,20 @@ namespace AtlasLedger.Server.Holdings
             Valuation.MarketValue(quantity, quantityFactor, price, priceFactor, currencyRate);
 
         /// <summary>
-        /// A holding's market value in its account's currency, or null when there is no price or no rate to convert it with:
-        /// a value is never assumed.
+        /// A holding's market value in a currency (a base currency, or the currency its account trades in), or null when there
+        /// is no price or no rate to convert it with: a value is never assumed.  A security in another currency counts at the
+        /// published rate: 0 between Play Money and real money.
         /// </summary>
         /// <param name="position">The holding.</param>
         /// <param name="price">The asset's effective price, if any.</param>
         /// <param name="rates">The rates, by (from, to) currency.</param>
+        /// <param name="currency">The currency to value it in.</param>
         /// <returns>The value, or null.</returns>
-        public static decimal? MarketValue(PositionState position, EffectivePrice? price, IReadOnlyDictionary<(string From, string To), decimal> rates)
+        public static decimal? MarketValue(PositionState position, EffectivePrice? price, IReadOnlyDictionary<(string From, string To), decimal> rates, string currency)
         {
             ArgumentNullException.ThrowIfNull(position);
             ArgumentNullException.ThrowIfNull(rates);
-            return price is not null && rates.TryGetValue((position.QuoteCurrency, position.AccountCurrency), out var rate)
+            return price is not null && CurrencyRates.Rate(position.QuoteCurrency, currency, rates) is { } rate
                 ? MarketValue(position.Quantity, position.QuantityFactor, price.Price, position.PriceFactor, rate)
                 : null;
         }

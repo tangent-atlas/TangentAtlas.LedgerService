@@ -45,7 +45,7 @@ namespace AtlasLedger.Server.Holdings
                 .Query(() => dividends, query => query.Match<DividendFact>().Collect())
                 .Query(() => splits, query => query.Match<SplitFact>().Collect());
             this.Then()
-                .Yield(_ => AccountHistoryFold.Build(
+                .Yield(_ => AccountHistoryFold.BuildAll(
                     account,
                     institutions.Any(institution => institution.InstitutionId == account.InstitutionId && institution.Source == EventSource.Simulator),
                     lines,
@@ -69,7 +69,7 @@ namespace AtlasLedger.Server.Holdings
         public override void Define()
         {
             ClockFact clock = default!;
-            AccountHistory history = default!;
+            AccountHistorySet history = default!;
             LedgerRuleActions actions = default!;
             this.Dependency().Resolve(() => actions);
             this.When()
@@ -85,7 +85,7 @@ namespace AtlasLedger.Server.Holdings
         /// <param name="actions">Where the rules' decisions go.</param>
         /// <param name="history">The account's history.</param>
         /// <param name="now">The time now.</param>
-        public static void Credit(LedgerRuleActions actions, AccountHistory history, DateTimeOffset now)
+        public static void Credit(LedgerRuleActions actions, AccountHistorySet history, DateTimeOffset now)
         {
             ArgumentNullException.ThrowIfNull(actions);
             ArgumentNullException.ThrowIfNull(history);

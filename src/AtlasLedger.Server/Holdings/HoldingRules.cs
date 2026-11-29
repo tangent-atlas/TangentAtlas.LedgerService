@@ -87,7 +87,7 @@ namespace AtlasLedger.Server.Holdings
     /// <summary>
     /// A rate between two currencies: the latest price of one in the other, from the price table (a currency in itself is
     /// 1, from the initial prices; between currencies, from the feed).  Nothing is inverted or chained: a rate is used only
-    /// as published.
+    /// as published.  Zero is a rate: Play Money and the dollar are 0 both ways, so neither appears in the other's values.
     /// </summary>
     [Name("Holdings.CurrencyRate")]
     public sealed class CurrencyRateRule : Rule
@@ -98,7 +98,7 @@ namespace AtlasLedger.Server.Holdings
             PriceFact price = default!;
 
             this.When()
-                .Match(() => price, candidate => candidate.Scheme == SymbolScheme.Currency, candidate => candidate.Last > 0m);
+                .Match(() => price, candidate => candidate.Scheme == SymbolScheme.Currency, candidate => candidate.Last >= 0m);
             this.Then()
                 .Yield(_ => new CurrencyRate(price.Code, price.Currency, price.Last));
         }
@@ -141,7 +141,8 @@ namespace AtlasLedger.Server.Holdings
     }
 
     /// <summary>
-    /// An account's net contributions: its deposits less its withdrawals, from the posted lines grouped by account.
+    /// An account's net contributions: its deposits less its withdrawals, from the posted lines grouped by account, in the
+    /// currency it is measured in (the currency of the cash paid in; deposits in other currencies at a rate of 1 or 0).
     /// </summary>
     [Name("Holdings.AccountFlow")]
     public sealed class AccountFlowRule : Rule
@@ -150,15 +151,30 @@ namespace AtlasLedger.Server.Holdings
         public override void Define()
         {
             IGrouping<Guid, PostedLine> lines = default!;
+            IEnumerable<AssetFact> assets = default!;
 
             this.When()
                 .Query(() => lines, query => query
                     .Match<PostedLines>()
                     .SelectMany(posted => posted.Lines)
                     .Where(item => item.Kind == EventType.CashMovement)
-                    .GroupBy(item => item.AccountId));
+                    .GroupBy(item => item.AccountId))
+                .Query(() => assets, query => query.Match<AssetFact>(asset => asset.AssetType == AssetType.Cash).Collect());
             this.Then()
-                .Yield(_ => new AccountFlow(lines.Key, lines.Sum(item => item.Amount ?? 0m)));
+                .Yield(_ => Flow(lines.Key, lines, assets));
+        }
+
+        private static AccountFlowSet Flow(Guid accountId, IEnumerable<PostedLine> lines, IEnumerable<AssetFact> assets)
+        {
+            var byId = assets.ToDictionary(asset => asset.AssetId);
+            return new AccountFlowSet(
+                accountId,
+                lines
+                    .Where(line => byId.ContainsKey(line.AssetId))
+                    .GroupBy(line => byId[line.AssetId].QuoteCurrency, StringComparer.Ordinal)
+                    .OrderBy(group => group.Key, StringComparer.Ordinal)
+                    .Select(group => new AccountFlow(accountId, group.Sum(line => line.Amount ?? 0m), group.Key))
+                    .ToArray());
         }
     }
 }

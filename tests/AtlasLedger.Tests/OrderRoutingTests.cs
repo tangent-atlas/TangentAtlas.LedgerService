@@ -102,6 +102,52 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public async Task ARestrictionOnThePortfolioKeepsItsCompanyOutAndLeavesItsWeightToCash()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            await using var server = ServerFixture.With(Trading);
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            var state = ReadState();
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
+            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
+            await tool.ApplyAsync(tenantId, Joe10Account.Weights(state), cancellationToken);
+            await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Proposals.SingleOrDefault() is { IsWaiting: false, Trades.Count: 2 });
+
+            // BBB restricted on the portfolio (the founder's rules, November 27): only AAA is bought; BBB's weight stays cash.
+            var portfolio = (await tool.ListAsync<PortfolioDto>(tenantId, "Portfolio", cancellationToken)).Single();
+            await tool.ApplyAsync(tenantId, new LedgerScript().Insert("Restriction", new RestrictionDto { PortfolioId = portfolio.PortfolioId, Scheme = "Ticker", Code = "BBB" }), cancellationToken);
+            var restricted = await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Proposals.SingleOrDefault() is { IsWaiting: false, Trades.Count: 1 });
+            var trade = restricted.Proposals.Single().Trades.Single();
+            Assert.Equal(OrderSide.Buy, trade.Side);
+            var assets = await tool.ListAsync<SymbolDto>(tenantId, "Symbol", cancellationToken);
+            Assert.Equal("AAA", assets.Single(symbol => symbol.NodeId == trade.AssetId && symbol.Scheme == "Ticker").Code);
+        }
+
+        [Fact]
+        public async Task ALineWithNoWeightIsNeitherBoughtNorSold()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            await using var server = ServerFixture.With(Trading);
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            var state = ReadState();
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
+            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
+            await tool.ApplyAsync(tenantId, Joe10Account.Weights(state), cancellationToken);
+            await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Proposals.SingleOrDefault() is { IsWaiting: false, Trades.Count: 2 });
+
+            // BBB's weight taken away (model-lines-design.md): still in the model, but not bought; only AAA is.
+            var bbb = Joe10Account.AssetIdOf("BBB");
+            var weight = (await tool.ListAsync<WeightDto>(tenantId, "Weight", cancellationToken)).Single(row => row.AssetId == bbb);
+            await tool.ApplyAsync(tenantId, new LedgerScript().Update("Weight", new { weight.ModelId, weight.AssetId }, new WeightDto { ModelId = weight.ModelId, AssetId = bbb, Fraction = null, RowVersion = weight.RowVersion }), cancellationToken);
+            var proposed = await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Proposals.SingleOrDefault() is { IsWaiting: false, Trades.Count: 1 });
+            Assert.NotEqual(bbb, proposed.Proposals.Single().Trades.Single().AssetId);
+        }
+
+        [Fact]
         public async Task OrdersWrittenBeforeTheRulesSeeThemAreNotWrittenAgain()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
@@ -138,6 +184,65 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public async Task AVolatilityTargetWaitsForClosesThenInvestsTheThermostatsShare()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            await using var server = ServerFixture.With(Trading);
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            var state = ReadState();
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
+            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
+
+            // The model's weights are the whole mix (60/40); the thermostat decides how much of the account they apply to.
+            var model = await tool.GetAsync<ModelDto>(tenantId, "Model", Joe10Account.ModelId.ToString(), cancellationToken);
+            await tool.ApplyAsync(
+                tenantId,
+                new LedgerScript()
+                    .Update("Model", new { model.ModelId }, new ModelDto { ModelId = model.ModelId, Name = "AAA and BBB at 15%", ModelKind = ModelKind.FixedWeights, CashRule = CashRule.VolatilityTarget, VolatilityTarget = 0.15m, VolatilityWindow = 21, Band = 0.005m, RowVersion = model.RowVersion })
+                    .Insert("Weight", new WeightDto { ModelId = model.ModelId, AssetId = Joe10Account.AssetIdOf("AAA"), Fraction = 0.6m })
+                    .Insert("Weight", new WeightDto { ModelId = model.ModelId, AssetId = Joe10Account.AssetIdOf("BBB"), Fraction = 0.4m }),
+                cancellationToken);
+
+            // Without closes there is no volatility to measure: the account waits, and nothing is ordered.
+            await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Proposals.SingleOrDefault() is { IsWaiting: true });
+            Assert.Equal(0, (await tool.GenerateOrdersAsync(tenantId, cancellationToken)).Orders);
+            Assert.DoesNotContain(await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken), alert => alert.Rule == "ModelNotTrading");
+            var measuring = await WaitForAsync(() => tool.ListAsync<ModelThermostatDto>(tenantId, "ModelThermostat", cancellationToken), found => found.Count == 1);
+            Assert.Equal((model.ModelId, "USD", (decimal?)null), (measuring[0].ModelId, measuring[0].Currency, measuring[0].InvestedShare));
+            Assert.StartsWith("Its volatility needs 21 daily returns", measuring[0].Reason, StringComparison.Ordinal);
+
+            // Thirty closes moving 2% a day, up and down (about 32% a year), published as the market history service would:
+            // about half the account is invested.
+            var partition = server.Services.GetRequiredService<server::AtlasLedger.Model.Ledger>().GetPartition(tenantId);
+            var day = new DateOnly(2026, 9, 1);
+            foreach (var ticker in new[] { "AAA", "BBB" })
+            {
+                var price = 100m;
+                for (var index = 0; index < 30; index++)
+                {
+                    price = index == 0 ? price : Math.Round(price * (index % 2 == 1 ? 1.02m : 0.98m), 6);
+                    partition.PublishClosingPrice(new server::AtlasLedger.Model.Primary.ClosingPrice { Scheme = SymbolScheme.Ticker, Code = ticker, Currency = "USD", Date = day.AddDays(index), Close = price, AsOf = DateTimeOffset.UtcNow.AddDays(index - 60) });
+                }
+            }
+
+            await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Proposals.SingleOrDefault() is { IsWaiting: false, Trades.Count: 2 });
+
+            // The thermostat, as the website reads it: about 32% a year, so about half invested.
+            var measured = (await WaitForAsync(() => tool.ListAsync<ModelThermostatDto>(tenantId, "ModelThermostat", cancellationToken), found => found.SingleOrDefault() is { InvestedShare: not null })).Single();
+            Assert.InRange(measured.Volatility!.Value, 0.30m, 0.34m);
+            Assert.InRange(measured.InvestedShare!.Value, 0.44m, 0.50m);
+            Assert.Equal((new DateOnly(2026, 9, 30), (string?)null), (measured.Through, measured.Reason));
+            var generated = await tool.GenerateOrdersAsync(tenantId, cancellationToken);
+            Assert.Equal(2, generated.Orders);
+            await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.Count == 2 && found.Orders.All(order => order.Status == "Filled"));
+            var holdings = await WaitForAsync(() => tool.GetHoldingsAsync(tenantId, cancellationToken), found => found.Holdings.Count(holding => holding.AssetType == AssetType.Equity) == 2);
+            var invested = holdings.Holdings.Where(holding => holding.AssetType == AssetType.Equity).Sum(holding => holding.Weight!.Value);
+            Assert.InRange(invested, 0.44m, 0.50m);
+        }
+
+        [Fact]
         public async Task AnAccountWithoutAModelIsNotRebalanced()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
@@ -147,8 +252,8 @@ namespace AtlasLedger.Tests
             var tenantId = Guid.NewGuid();
             var state = ReadState();
             await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
-            var account = (await tool.ListAsync<AccountDto>(tenantId, "Account", cancellationToken)).Single();
-            await tool.ApplyAsync(tenantId, new LedgerScript().Update("Account", new { account.AccountId }, new AccountDto { AccountId = account.AccountId, AccountRole = account.AccountRole, AccountType = account.AccountType, Currency = account.Currency, InstitutionId = account.InstitutionId, ExternalAccountId = account.ExternalAccountId, ModelId = null, RowVersion = account.RowVersion }), cancellationToken);
+            var portfolio = (await tool.ListAsync<PortfolioDto>(tenantId, "Portfolio", cancellationToken)).Single();
+            await tool.ApplyAsync(tenantId, new LedgerScript().Update("Portfolio", new { portfolio.PortfolioId }, new PortfolioDto { PortfolioId = portfolio.PortfolioId, ModelId = null, RowVersion = portfolio.RowVersion }), cancellationToken);
             await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
             await tool.ApplyAsync(tenantId, Joe10Account.Weights(state), cancellationToken);
 
@@ -158,6 +263,193 @@ namespace AtlasLedger.Tests
             Assert.Empty((await tool.GetOrdersAsync(tenantId, cancellationToken)).Proposals);
             Assert.Equal(0, (await tool.GenerateOrdersAsync(tenantId, cancellationToken)).Orders);
             Assert.Equal((null, null, null), (holdings.Accounts.Single().ModelId, holdings.Accounts.Single().TargetCash, holdings.Accounts.Single().ProposedTrades));
+        }
+
+        [Fact]
+        public async Task AReadOnlyAccountCountsInThePoolAndATargetItPutsOutOfReachRaisesAnAlert()
+        {
+            // model-rules.md rules 2 and 5: a read-only account's $3,000,000 counts in the dollar pool, so the targets are far
+            // more than the Play Money account's $1,000,000 can buy.  It buys what it can, and the portfolio is alerted.
+            var cancellationToken = TestContext.Current.CancellationToken;
+            await using var server = ServerFixture.With(Trading);
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            var state = ReadState();
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
+            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
+            await tool.ApplyAsync(tenantId, Joe10Account.Weights(state), cancellationToken);
+            var ira = Guid.NewGuid();
+            await tool.ApplyAsync(
+                tenantId,
+                new LedgerScript()
+                    .Insert("Node", new NodeDto { NodeId = ira, DisplayName = "IRA", FullName = "IRA", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
+                    .Insert("Account", new AccountDto { AccountId = ira, AccountType = AccountType.Brokerage, InstitutionId = Joe10Account.InstitutionId, ExternalAccountId = "IRA-1", IsReadOnly = true })
+                    .Insert("Edge", new EdgeDto { ChildNodeId = ira, ParentNodeId = Joe10Account.PortfolioId, Position = 1, Since = new DateOnly(2026, 11, 6) }),
+                cancellationToken);
+            await tool.CommitTransactionsAsync(
+                tenantId,
+                [new TransactionMessage { TransactionId = Guid.NewGuid(), Events = [EventMessages.From(new CashMovementEvent { AccountId = ira, TradeDate = new DateOnly(2026, 11, 6), Method = CashMethod.Ach, Items = [new ActivityItem(Joe10Account.DollarId, 3_000_000m, 3_000_000m)] }, Guid.NewGuid(), EventSource.Simulator, "ira-balance", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)] }],
+                cancellationToken);
+
+            var alert = await WaitForAsync(
+                async () => (await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken)).FirstOrDefault(item => item.Rule == "ModelTargetsUnreachable"),
+                found => found is not null);
+            Assert.Equal((Joe10Account.PortfolioId, AlertSeverity.Warning, "Some of a model's targets can't be reached.", "USD: the trading account hasn't the cash to reach every target."), (alert!.NodeId, alert.Severity, alert.Message, alert.Detail));
+
+            // The Play Money account still buys what it can: nearly all its cash.
+            var proposals = await tool.GetOrdersAsync(tenantId, cancellationToken);
+            var proposal = Assert.Single(proposals.Proposals);
+            Assert.Equal((Joe10Account.AccountId, false, 2), (proposal.AccountId, proposal.IsWaiting, proposal.Trades.Count));
+            Assert.All(proposal.Trades, trade => Assert.Equal(OrderSide.Buy, trade.Side));
+        }
+
+        [Fact]
+        public async Task OneModelTradesPlayMoneyInPlayMoneyListingsBesideDollarsAtSchwab()
+        {
+            // The demo's shape (model-rules.md): the Joe 10's Play Money account holds Play Money, Schwab holds dollars, one
+            // model naming both listings.  PMD|AAA and USD|AAA are two securities; each currency is its own pool, and no rate
+            // is consulted.
+            const string PlayMoney = CurrencyCode.PlayMoney;
+            var cancellationToken = TestContext.Current.CancellationToken;
+            await using var server = ServerFixture.With([.. Trading, "--Broker:SimulateSchwab=true"]);
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            var state = ReadState();
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state, currency: PlayMoney), cancellationToken);
+            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m, PlayMoney), cancellationToken);
+            await tool.ApplyAsync(tenantId, Joe10Account.Weights(state, PlayMoney, alsoInDollars: true), cancellationToken);   // the weights name both listings: each currency is its own pool
+            var schwab = Guid.NewGuid();
+            var schwabInstitution = Guid.NewGuid();
+            var since = new DateOnly(2026, 11, 6);
+            await tool.ApplyAsync(
+                tenantId,
+                new LedgerScript()
+                    .Insert("Institution", new InstitutionDto { InstitutionId = schwabInstitution, Name = "Charles Schwab", Source = EventSource.Schwab })
+                    .Insert("Node", new NodeDto { NodeId = schwab, DisplayName = "Schwab", FullName = "Schwab individual", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
+                    .Insert("Account", new AccountDto { AccountId = schwab, AccountType = AccountType.Brokerage, InstitutionId = schwabInstitution, ExternalAccountId = "6044-5517" })
+                    .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Custodian, Code = "6044-5517", NodeId = schwab })
+                    .Insert("Edge", new EdgeDto { ChildNodeId = schwab, ParentNodeId = Joe10Account.PortfolioId, Position = 1, Since = since }),
+                cancellationToken);
+            await tool.CommitTransactionsAsync(
+                tenantId,
+                [new TransactionMessage { TransactionId = Guid.NewGuid(), Events = [EventMessages.From(new CashMovementEvent { AccountId = schwab, TradeDate = since, Method = CashMethod.Ach, Items = [new ActivityItem(Joe10Account.DollarId, 250_000m, 250_000m)] }, Guid.NewGuid(), EventSource.Schwab, "schwab-deposit", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)] }],
+                cancellationToken);
+
+            // Each pool's trades go to the one tradable account holding that currency.
+            var tickers = new[] { "AAA", "BBB" };
+            var proposals = await WaitForAsync(
+                () => tool.GetOrdersAsync(tenantId, cancellationToken),
+                found => found.Proposals.Count == 2 && found.Proposals.All(proposal => proposal is { IsWaiting: false, Trades.Count: 2 }));
+            Assert.Equal(tickers.Select(ticker => Joe10Account.AssetIdOf(ticker, PlayMoney)).Order(), proposals.Proposals.Single(proposal => proposal.AccountId == Joe10Account.AccountId).Trades.Select(trade => trade.AssetId).Order());
+            Assert.Equal(tickers.Select(Joe10Account.AssetIdOf).Order(), proposals.Proposals.Single(proposal => proposal.AccountId == schwab).Trades.Select(trade => trade.AssetId).Order());
+
+            // Four securities, four orders, each to its account's broker; all fill.
+            var generated = await tool.GenerateOrdersAsync(tenantId, cancellationToken);
+            Assert.Equal((4, 4), (generated.Orders, generated.BrokerOrders));
+            await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.Count == 4 && found.Orders.All(order => order.Status == "Filled"));
+            var holdings = await WaitForAsync(
+                () => tool.GetHoldingsAsync(tenantId, cancellationToken),
+                found => found.Holdings.Count(holding => holding.AssetType != AssetType.Cash && holding.Quantity > 0m) == 4);
+
+            // The Play Money account holds PMD|AAA and PMD|BBB and spent Play Money; Schwab holds the dollar listings and spent
+            // dollars.  Each account's figures are in the currency of its cash.
+            var play = holdings.Holdings.Where(holding => holding.AccountId == Joe10Account.AccountId).ToArray();
+            Assert.Equal(new[] { Joe10Account.CashIdOf(PlayMoney) }.Concat(tickers.Select(ticker => Joe10Account.AssetIdOf(ticker, PlayMoney))).Order(), play.Select(holding => holding.AssetId).Order());
+            Assert.All(play, holding => Assert.Equal((PlayMoney, PlayMoney), (holding.QuoteCurrency, holding.Currency)));
+            Assert.InRange(play.Single(holding => holding.AssetType == AssetType.Cash).Quantity, 0m, 999_999m);
+            var real = holdings.Holdings.Where(holding => holding.AccountId == schwab).ToArray();
+            Assert.All(real, holding => Assert.Equal((CurrencyCode.UnitedStatesDollar, CurrencyCode.UnitedStatesDollar), (holding.QuoteCurrency, holding.Currency)));
+            Assert.Equal(PlayMoney, holdings.Accounts.Single(account => account.AccountId == Joe10Account.AccountId).Currency);
+            Assert.Equal(CurrencyCode.UnitedStatesDollar, holdings.Accounts.Single(account => account.AccountId == schwab).Currency);
+
+            // Play Money is quoted at the dollar price, one for one; each pool holds the model on its own value (Schwab's is a
+            // quarter of the Play Money pool, within a share's rounding).
+            foreach (var ticker in tickers)
+            {
+                var playShares = play.Single(holding => holding.AssetId == Joe10Account.AssetIdOf(ticker, PlayMoney));
+                var realShares = real.Single(holding => holding.AssetId == Joe10Account.AssetIdOf(ticker));
+                Assert.InRange(realShares.Quantity, (playShares.Quantity / 4m) - 1m, (playShares.Quantity / 4m) + 1m);
+                Assert.NotNull(playShares.Price);
+            }
+        }
+
+        [Fact]
+        public async Task TwoAccountsInOneCurrencyTradeThroughThePrimaryAndTheOtherIsCounted()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            await using var server = ServerFixture.With([.. Trading, "--Broker:SimulateSchwab=true"]);
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            var state = ReadState();
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
+            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
+            await tool.ApplyAsync(tenantId, Joe10Account.Weights(state), cancellationToken);
+
+            // Beside the Joe 10's Play Money account: a Schwab account with $250,000 (real money, at another broker) and a
+            // read-only checking account with $25,000, all in the Joe 10 portfolio.
+            var schwab = Guid.NewGuid();
+            var schwabInstitution = Guid.NewGuid();
+            var checking = Guid.NewGuid();
+            var since = new DateOnly(2026, 11, 6);
+            await tool.ApplyAsync(
+                tenantId,
+                new LedgerScript()
+                    .Insert("Institution", new InstitutionDto { InstitutionId = schwabInstitution, Name = "Charles Schwab", Source = EventSource.Schwab })
+                    .Insert("Node", new NodeDto { NodeId = schwab, DisplayName = "Schwab", FullName = "Schwab individual", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
+                    .Insert("Account", new AccountDto { AccountId = schwab, AccountType = AccountType.Brokerage, InstitutionId = schwabInstitution, ExternalAccountId = "6044-5517" })
+                    .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Custodian, Code = "6044-5517", NodeId = schwab })
+                    .Insert("Edge", new EdgeDto { ChildNodeId = schwab, ParentNodeId = Joe10Account.PortfolioId, Position = 1, Since = since })
+                    .Insert("Node", new NodeDto { NodeId = checking, DisplayName = "Checking", FullName = "Checking", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
+                    .Insert("Account", new AccountDto { AccountId = checking, AccountType = AccountType.Deposit, InstitutionId = schwabInstitution, ExternalAccountId = "6044-0001", IsReadOnly = true })
+                    .Insert("Edge", new EdgeDto { ChildNodeId = checking, ParentNodeId = Joe10Account.PortfolioId, Position = 2, Since = since }),
+                cancellationToken);
+            TransactionMessage Deposit(Guid accountId, decimal amount, string name) => new()
+            {
+                TransactionId = Guid.NewGuid(),
+                Events = [EventMessages.From(new CashMovementEvent { AccountId = accountId, TradeDate = since, Method = CashMethod.Ach, Items = [new ActivityItem(Joe10Account.DollarId, amount, amount)] }, Guid.NewGuid(), EventSource.Schwab, name, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)],
+            };
+            await tool.CommitTransactionsAsync(tenantId, [Deposit(schwab, 250_000m, "schwab-deposit"), Deposit(checking, 25_000m, "checking-balance")], cancellationToken);
+
+            // model-rules.md rule 4: both brokerage accounts hold dollars, so the portfolio's primary brokerage account (the
+            // Joe 10's Play Money account) trades them; Schwab is counted, not traded, like the read-only account.  The pool
+            // is $1,275,000, half of it invested: within the primary's reach, so no alert.
+            var proposals = await WaitForAsync(
+                () => tool.GetOrdersAsync(tenantId, cancellationToken),
+                found => found.Proposals.Count == 2 && found.Proposals.Any(proposal => proposal is { AccountId: var id, IsWaiting: false, Trades.Count: 2 } && id == Joe10Account.AccountId));
+            Assert.Empty(proposals.Proposals.Single(proposal => proposal.AccountId == schwab).Trades);
+            Assert.DoesNotContain(await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken), alert => alert.Rule is "ModelNotTrading" or "PortfolioTree" or "ModelTargetsUnreachable");
+
+            // At the rebalance: one order per security, all of it for the primary, one market-on-close broker order each.
+            var generated = await tool.GenerateOrdersAsync(tenantId, cancellationToken);
+            Assert.Equal((2, 2), (generated.Orders, generated.BrokerOrders));
+            var orders = (await tool.GetOrdersAsync(tenantId, cancellationToken)).Orders;
+            Assert.All(orders.SelectMany(order => order.Legs.Single().Allocations), allocation => Assert.Equal(Joe10Account.AccountId, allocation.AccountId));
+            var holdings = await WaitForAsync(
+                () => tool.GetHoldingsAsync(tenantId, cancellationToken),
+                found => found.Holdings.Count(holding => holding.AccountId == Joe10Account.AccountId && holding.AssetType != AssetType.Cash && holding.Quantity > 0m) == 2);
+            Assert.All((await tool.GetOrdersAsync(tenantId, cancellationToken)).Orders, order => Assert.Equal("Filled", order.Status));
+
+            // A name taken out of the model is a weight of zero: the primary proposes to sell all of it.
+            var bbb = Joe10Account.AssetIdOf("BBB");
+            var weight = (await tool.ListAsync<WeightDto>(tenantId, "Weight", cancellationToken)).Single(item => item.AssetId == bbb);
+            await tool.ApplyAsync(tenantId, new LedgerScript().Delete("Weight", new { weight.ModelId, weight.AssetId }, weight.RowVersion), cancellationToken);
+            var held = holdings.Holdings.Single(holding => holding.AccountId == Joe10Account.AccountId && holding.AssetId == bbb).Quantity;
+            await WaitForAsync(
+                () => tool.GetOrdersAsync(tenantId, cancellationToken),
+                found => found.Proposals.Any(proposal => proposal.AccountId == Joe10Account.AccountId && proposal.Trades.Any(trade => trade.AssetId == bbb && trade.Side == OrderSide.Sell && trade.Quantity == held)));
+
+            // Without a primary, two accounts hold dollars and neither is chosen: nothing in dollars is traded, and the
+            // portfolio asks the person to choose.
+            var portfolio = (await tool.ListAsync<PortfolioDto>(tenantId, "Portfolio", cancellationToken)).Single(item => item.PortfolioId == Joe10Account.PortfolioId);
+            await tool.ApplyAsync(tenantId, new LedgerScript().Update("Portfolio", new { portfolio.PortfolioId }, new PortfolioDto { PortfolioId = portfolio.PortfolioId, ModelId = portfolio.ModelId, BaseCurrency = portfolio.BaseCurrency, PrimaryAccountId = null, RowVersion = portfolio.RowVersion }), cancellationToken);
+            var alert = await WaitForAsync(
+                async () => (await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken)).FirstOrDefault(item => item.Rule == "ModelTargetsUnreachable"),
+                found => found is not null);
+            Assert.Equal("USD: more than one brokerage account holds USD; choose a primary brokerage account to trade it.", alert!.Detail);
+            Assert.All((await tool.GetOrdersAsync(tenantId, cancellationToken)).Proposals, proposal => Assert.Empty(proposal.Trades));
         }
 
         [Fact]

@@ -26,12 +26,12 @@ namespace AtlasLedger.Server.Holdings
     /// <param name="Price">The effective price, as quoted, if the asset has one.</param>
     /// <param name="QuoteCurrency">The currency the price is in.</param>
     /// <param name="PriceSource">Where the price came from.</param>
-    /// <param name="Currency">The account's currency: the cost basis and market value are in it.</param>
-    /// <param name="MarketValue">Quantity × QuantityFactor × price × PriceFactor × the price of the quote currency in the
-    /// account's currency, if there is a price and a rate.</param>
-    /// <param name="Weight">Its share of the account's value, if every holding has a value.</param>
-    /// <param name="TargetWeight">Its weight in the account's model, if the account has a model (none for cash, which is what
-    /// the weights leave over).</param>
+    /// <param name="Currency">The currency its cost basis and market value are in: its own (an account has no currency, and
+    /// nothing here is converted).</param>
+    /// <param name="MarketValue">Quantity × QuantityFactor × price × PriceFactor, if there is a price.</param>
+    /// <param name="Weight">Its share of what the account holds in its currency, if every such holding has a value.</param>
+    /// <param name="TargetWeight">Its weight in the governing model (a fraction of its currency's pool across the portfolio),
+    /// if the account has a model (none for cash, which is what the weights leave over).</param>
     public sealed record HoldingDto(
         Guid AccountId,
         Guid AssetId,
@@ -51,14 +51,17 @@ namespace AtlasLedger.Server.Holdings
     /// An account's totals, for the dashboard.
     /// </summary>
     /// <param name="AccountId">The account.</param>
-    /// <param name="Currency">The account's currency: every amount is in it.</param>
+    /// <param name="Currency">The currency of this summary: an account has a summary for each currency it holds or has been
+    /// paid in (none, empty, for an account with nothing), and every amount is in it.</param>
     /// <param name="MarketValue">Every holding's value, cash included; null while a holding has no value.</param>
     /// <param name="Cash">The value of its cash.</param>
     /// <param name="NetContributions">Deposits less withdrawals.</param>
     /// <param name="Gain">Market value less net contributions.</param>
-    /// <param name="ModelId">The account's model; null when it is not rebalanced.</param>
+    /// <param name="ModelId">The model that governs the account (its portfolio's, or a parent portfolio's); null when none
+    /// does.</param>
     /// <param name="ModelName">The model's name.</param>
-    /// <param name="TargetCash">The share the model's weights leave in cash, if it has a model.</param>
+    /// <param name="TargetCash">The share a fixed-weights model's weights in this currency leave in cash; null for any other
+    /// model, a currency the model names nothing in, or none.</param>
     /// <param name="ProposedTrades">How many trades its model calls for now, if it has a model.</param>
     /// <param name="IsWaiting">True when a price is missing or stale, so no trade can be proposed yet.</param>
     public sealed record AccountSummaryDto(
@@ -125,25 +128,40 @@ namespace AtlasLedger.Server.Holdings
             var prices = snapshot.Prices.ToDictionary(price => price.AssetId);
             var rates = snapshot.Rates.ToDictionary(rate => (rate.FromCurrency, rate.ToCurrency), rate => rate.Rate);
             var held = snapshot.Positions.Where(position => position.Quantity != 0m).ToArray();
-            var values = held.ToDictionary(position => (position.AccountId, position.AssetId), position => HoldingFold.MarketValue(position, prices.GetValueOrDefault(position.AssetId), rates));
+
+            // An account has no currency: each holding is valued in its own currency, and an account's figures are summed in
+            // each currency it holds, never converted.
+            var values = held.ToDictionary(position => (position.AccountId, position.AssetId), position => HoldingFold.MarketValue(position, prices.GetValueOrDefault(position.AssetId), rates, position.QuoteCurrency));
             var accountIds = held.Select(position => position.AccountId)
                 .Concat(snapshot.Flows.Select(flow => flow.AccountId))
                 .Concat(snapshot.Accounts.Select(account => account.AccountId))
                 .Distinct()
                 .OrderBy(accountId => accountId)
                 .ToArray();
-            var totals = accountIds.ToDictionary(
-                accountId => accountId,
-                accountId =>
+            var books = accountIds
+                .SelectMany(accountId =>
                 {
-                    var accountValues = held.Where(position => position.AccountId == accountId).Select(position => values[(position.AccountId, position.AssetId)]).ToArray();
-                    return accountValues.Any(value => value is null) ? (decimal?)null : accountValues.Sum(value => value!.Value);
+                    var currencies = held.Where(position => position.AccountId == accountId).Select(position => position.QuoteCurrency)
+                        .Concat(snapshot.Flows.Where(flow => flow.AccountId == accountId).Select(flow => flow.Currency))
+                        .Distinct(StringComparer.Ordinal)
+                        .Order(StringComparer.Ordinal)
+                        .ToArray();
+                    return currencies.Length == 0 ? [(accountId, Currency: string.Empty)] : currencies.Select(currency => (accountId, Currency: currency));
+                })
+                .ToArray();
+            var totals = books.ToDictionary(
+                book => book,
+                book =>
+                {
+                    var bookValues = held.Where(position => position.AccountId == book.accountId && position.QuoteCurrency == book.Currency).Select(position => values[(position.AccountId, position.AssetId)]).ToArray();
+                    return bookValues.Any(value => value is null) ? (decimal?)null : bookValues.Sum(value => value!.Value);
                 });
             var accountFacts = snapshot.Accounts.ToDictionary(account => account.AccountId);
+            var governed = snapshot.Governances.Where(governance => governance.ModelId is not null).ToDictionary(governance => governance.AccountId, governance => governance.ModelId!.Value);
             var models = snapshot.Models.ToDictionary(model => model.ModelId);
             var weights = accountIds.ToDictionary(
                 accountId => accountId,
-                accountId => accountFacts.TryGetValue(accountId, out var account) && account.ModelId is { } modelId ? Rebalancing.WeightsOf(snapshot.Weights, modelId) : new Dictionary<Guid, decimal>());
+                accountId => governed.TryGetValue(accountId, out var modelId) ? Rebalancing.WeightsOf(snapshot.Weights, modelId) : new Dictionary<Guid, decimal>());
 
             var holdings = held
                 .OrderBy(position => position.AccountId)
@@ -153,7 +171,7 @@ namespace AtlasLedger.Server.Holdings
                 {
                     var price = prices.GetValueOrDefault(position.AssetId);
                     var value = values[(position.AccountId, position.AssetId)];
-                    var total = totals[position.AccountId];
+                    var total = totals[(position.AccountId, position.QuoteCurrency)];
                     var targets = weights[position.AccountId];
                     return new HoldingDto(
                         position.AccountId,
@@ -165,23 +183,24 @@ namespace AtlasLedger.Server.Holdings
                         price?.Price,
                         position.QuoteCurrency,
                         price?.Source,
-                        position.AccountCurrency,
+                        position.QuoteCurrency,
                         value,
                         value is { } worth && total is > 0m ? worth / total.Value : null,
-                        accountFacts.GetValueOrDefault(position.AccountId)?.ModelId is null || position.AssetType == AssetType.Cash ? null : targets.GetValueOrDefault(position.AssetId));
+                        !governed.ContainsKey(position.AccountId) || position.AssetType == AssetType.Cash ? null : targets.GetValueOrDefault(position.AssetId));
                 })
                 .ToArray();
 
-            var accounts = accountIds
-                .Select(accountId =>
+            var assets = snapshot.Positions.GroupBy(position => position.AssetId).ToDictionary(group => group.Key, group => group.First().QuoteCurrency);
+            var accounts = books
+                .Select(book =>
                 {
-                    var positions = held.Where(position => position.AccountId == accountId).ToArray();
-                    var currency = positions.FirstOrDefault()?.AccountCurrency ?? (accountFacts.TryGetValue(accountId, out var found) ? found.Currency : string.Empty);
+                    var (accountId, currency) = book;
+                    var positions = held.Where(position => position.AccountId == accountId && position.QuoteCurrency == currency).ToArray();
                     var cash = positions.Where(position => position.AssetType == AssetType.Cash).Sum(position => values[(position.AccountId, position.AssetId)] ?? 0m);
-                    var contributions = snapshot.Flows.FirstOrDefault(flow => flow.AccountId == accountId)?.NetContributions ?? 0m;
-                    var total = totals[accountId];
-                    var modelId = accountFacts.TryGetValue(accountId, out var account) ? account.ModelId : null;
-                    var targets = weights[accountId];
+                    var contributions = snapshot.Flows.FirstOrDefault(flow => flow.AccountId == accountId && flow.Currency == currency)?.NetContributions ?? 0m;
+                    var total = totals[book];
+                    Guid? modelId = governed.TryGetValue(accountId, out var governing) ? governing : null;
+                    var named = weights[accountId].Where(pair => assets.GetValueOrDefault(pair.Key) == currency).ToArray();
                     var proposal = snapshot.Proposals.FirstOrDefault(item => item.AccountId == accountId);
                     return new AccountSummaryDto(
                         accountId,
@@ -192,7 +211,7 @@ namespace AtlasLedger.Server.Holdings
                         total - contributions,
                         modelId,
                         modelId is { } id && models.TryGetValue(id, out var model) ? model.Name : null,
-                        modelId is null ? null : 1m - targets.Values.Sum(),
+                        modelId is { } fixedId && models.TryGetValue(fixedId, out var kind) && kind.ModelKind == ModelKind.FixedWeights && named.Length > 0 ? 1m - named.Sum(pair => pair.Value) : null,
                         proposal?.Trades.Count,
                         proposal?.IsWaiting ?? false);
                 })

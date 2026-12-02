@@ -72,6 +72,11 @@ namespace AtlasLedger.Server.Switches
         }
 
         /// <summary>
+        /// Gets a value indicating whether the service is on with no end (until it is turned off).
+        /// </summary>
+        public bool IsOnUntilTurnedOff => this.OnUntil == DateTimeOffset.MaxValue;
+
+        /// <summary>
         /// Turns the service on until a time from now, replacing any earlier time: turning on again extends or shortens it.
         /// </summary>
         /// <param name="duration">How long to stay on.</param>
@@ -85,11 +90,6 @@ namespace AtlasLedger.Server.Switches
         /// Turns the service on with no end: it stays on until it is turned off.  How a service the settings start on starts.
         /// </summary>
         public void TurnOnUntilTurnedOff() => this.Set(DateTimeOffset.MaxValue);
-
-        /// <summary>
-        /// Gets a value indicating whether the service is on with no end (until it is turned off).
-        /// </summary>
-        public bool IsOnUntilTurnedOff => this.OnUntil == DateTimeOffset.MaxValue;
 
         /// <summary>
         /// Turns the service off now.

@@ -2,10 +2,10 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias server;
-
 namespace AtlasLedger.Tests
 {
+    extern alias server;
+
     using System;
     using System.Collections.Generic;
     using System.Linq;
@@ -149,7 +149,7 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public void OnlyFixedWeightsFullyInvestedOrUnderAVolatilityTargetTradeOnEveryAccountTheyGovern()
+        public void EveryKindOfModelFullyInvestedOrUnderAVolatilityTargetTradesOnEveryAccountItGoverns()
         {
             var nodes = new[] { Node(Joe10, NodeType.Portfolio) };
             var portfolios = new[] { Portfolio(Joe10, Joe10Model) };
@@ -160,9 +160,10 @@ namespace AtlasLedger.Tests
             Assert.Null(Why(fixedWeights, One(Ira)));
             Assert.True(PortfolioRules.Trades(One(Ira), fixedWeights));
 
-            var index = Model(ModelKind.ConstantWeightIndex, CashRule.VolatilityTarget);
-            Assert.Equal("Its model, Joe 10, is a Constant Weight index, which doesn't trade yet: only fixed weights do.", Why(index, One(Ira)));
-            Assert.False(PortfolioRules.Trades(One(Ira), index));
+            // A model is a model (founder, December 2): an index trades like any other.
+            var index = Model(ModelKind.ConstantWeightIndex, CashRule.VolatilityTarget, 0.15m);
+            Assert.Null(Why(index, One(Ira)));
+            Assert.True(PortfolioRules.Trades(One(Ira), index));
 
             var noFigure = Model(ModelKind.FixedWeights, CashRule.VolatilityTarget);
             Assert.Equal("Its model, Joe 10, has a volatility target but no figure for it.", Why(noFigure, One(Ira)));
@@ -182,12 +183,6 @@ namespace AtlasLedger.Tests
             Assert.All(two, governance => Assert.True(PortfolioRules.Trades(governance, fixedWeights)));
         }
 
-        private static (Guid Portfolio, Guid Model) Governing(PortfolioTree tree, Guid accountId)
-        {
-            var governance = tree.GovernanceOf(accountId);
-            return (governance.GoverningPortfolioId!.Value, governance.ModelId!.Value);
-        }
-
         /// <summary>
         /// The restriction rules (founder, November 27): a pool honours its portfolio's restrictions and every parent's, and
         /// those of a portfolio beneath it with no model of its own (Picks, in Retirement's pool), but not those of a portfolio
@@ -200,6 +195,12 @@ namespace AtlasLedger.Tests
 
             Assert.Equal(new[] { Household, Retirement, Picks }.Order(), tree.RestrictingPortfoliosOf(tree.PoolOf(Retirement)!).Order());
             Assert.Equal(new[] { Household, Retirement, Joe10 }.Order(), tree.RestrictingPortfoliosOf(tree.PoolOf(Joe10)!).Order());
+        }
+
+        private static (Guid Portfolio, Guid Model) Governing(PortfolioTree tree, Guid accountId)
+        {
+            var governance = tree.GovernanceOf(accountId);
+            return (governance.GoverningPortfolioId!.Value, governance.ModelId!.Value);
         }
 
         private static PortfolioTree Household_(bool withModels = true, IReadOnlyCollection<Guid>? closed = null) =>

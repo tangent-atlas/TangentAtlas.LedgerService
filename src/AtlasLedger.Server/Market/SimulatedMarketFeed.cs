@@ -12,7 +12,6 @@ namespace AtlasLedger.Server.Market
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
     using AtlasLedger.Server.Events;
-    using AtlasLedger.Server.Holdings;
     using AtlasLedger.Server.Switches;
     using Microsoft.Extensions.Hosting;
     using Microsoft.Extensions.Logging;
@@ -233,7 +232,7 @@ namespace AtlasLedger.Server.Market
                     continue;
                 }
 
-                var next = moves ? Math.Max(0.01m, Math.Round(current + Move(), 2)) : current;
+                var next = moves ? Math.Max(0.01m, Math.Round(current + this.Move(), 2)) : current;
                 this.prices[key] = next;
                 var price = new Price { Scheme = key.Scheme, Code = key.Code, Currency = key.Currency, Last = isBad ? 0m : next, AsOf = now };
                 foreach (var partition in partitions.Distinct())
@@ -266,7 +265,7 @@ namespace AtlasLedger.Server.Market
         [LoggerMessage(Level = LogLevel.Information, Message = "Market feed: switched off.")]
         private partial void LogSwitchedOff();
 
-        [LoggerMessage(Level = LogLevel.Warning, Message = "Market feed: bad print for {Scheme}:{Code} (price 0); corrected on the next tick.")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Market feed: bad print for {Scheme}:{Code} (price 0); corrected on the next tick.")]
         private partial void LogBadPrint(string scheme, string code);
     }
 }

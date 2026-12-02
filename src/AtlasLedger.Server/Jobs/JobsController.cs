@@ -5,7 +5,6 @@
 namespace AtlasLedger.Server.Jobs
 {
     using System;
-    using System.Collections.Generic;
     using System.Linq;
     using System.Threading;
     using System.Threading.Tasks;
@@ -13,24 +12,6 @@ namespace AtlasLedger.Server.Jobs
     using AtlasLedger.Model.Primary;
     using Microsoft.AspNetCore.Authorization;
     using Microsoft.AspNetCore.Mvc;
-
-    /// <summary>
-    /// A job the server has, and what it is doing for the tenant, from the tenant's JobRun log.
-    /// </summary>
-    /// <param name="Job">Its key.</param>
-    /// <param name="Kind">Task or service.</param>
-    /// <param name="MarketDaysOnly">Whether its schedules skip market holidays.</param>
-    /// <param name="Running">The run in progress, if any.</param>
-    /// <param name="Last">The latest run that has ended, if any.</param>
-    public sealed record JobDto(string Job, JobKind Kind, bool MarketDaysOnly, JobRunDto? Running, JobRunDto? Last);
-
-    /// <summary>
-    /// A tenant's jobs.
-    /// </summary>
-    /// <param name="Jobs">Every job the server has, and what it is doing for the tenant.</param>
-    /// <param name="Schedules">The tenant's schedule rows as the scheduler holds them.</param>
-    /// <param name="Runs">The tenant's latest runs, newest first.</param>
-    public sealed record JobsDto(IReadOnlyList<JobDto> Jobs, IReadOnlyList<ScheduleState> Schedules, IReadOnlyList<JobRunDto> Runs);
 
     /// <summary>
     /// Serves a tenant's jobs: what each is doing, where each schedule stands, and the latest runs.  Schedules and runs are

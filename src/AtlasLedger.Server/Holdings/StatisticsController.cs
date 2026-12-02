@@ -5,27 +5,11 @@
 namespace AtlasLedger.Server.Holdings
 {
     using System;
-    using System.Collections.Generic;
     using System.Linq;
-    using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
     using Microsoft.AspNetCore.Authorization;
     using Microsoft.AspNetCore.Http;
     using Microsoft.AspNetCore.Mvc;
-
-    /// <summary>
-    /// One account's statistics, and its days if asked for.
-    /// </summary>
-    /// <param name="Statistics">The statistics.</param>
-    /// <param name="Days">Each market day's value, flow and return; null unless asked for.</param>
-    public sealed record AccountStatisticsDto(AccountStatistics Statistics, IReadOnlyList<AccountDay>? Days);
-
-    /// <summary>
-    /// A tenant's account statistics, as the rules derived them.
-    /// </summary>
-    /// <param name="AsOf">When the rules derived them.</param>
-    /// <param name="Accounts">Each account held somewhere.</param>
-    public sealed record StatisticsDto(DateTimeOffset AsOf, IReadOnlyList<AccountStatisticsDto> Accounts);
 
     /// <summary>
     /// Serves each account's performance: its value at each close, its daily returns, and the statistics measured from them

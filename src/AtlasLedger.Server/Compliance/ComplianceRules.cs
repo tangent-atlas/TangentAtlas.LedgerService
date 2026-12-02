@@ -5,14 +5,10 @@
 namespace AtlasLedger.Server.Compliance
 {
     using System;
-    using System.Collections.Generic;
-    using System.Linq;
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
-    using AtlasLedger.Server.Holdings;
     using NRules;
     using NRules.Fluent;
-    using NRules.Fluent.Dsl;
 
     /// <summary>
     /// The compliance rules, written for NRules, and the decisions they record.  These two are the first; the product's rules join them here.
@@ -80,99 +76,6 @@ namespace AtlasLedger.Server.Compliance
         {
             var (alertId, rowVersion) = (alert.AlertId, alert.RowVersion);
             actions.Add(transaction => transaction.DeleteAlert(alertId, rowVersion));
-        }
-    }
-
-    /// <summary>
-    /// Raises an alert for an account with no custodian account number.
-    /// </summary>
-    [Name("MissingCustodian.Raise")]
-    public sealed class MissingCustodianRaiseRule : Rule
-    {
-        /// <inheritdoc/>
-        public override void Define()
-        {
-            AccountFact account = default!;
-            LedgerRuleActions actions = default!;
-            this.Dependency().Resolve(() => actions);
-
-            this.When()
-                .Match(() => account)
-                .Not<SymbolFact>(symbol => symbol.NodeId == account.AccountId, symbol => symbol.Scheme == ComplianceRules.Custodian)
-                .Not<AlertFact>(alert => alert.NodeId == account.AccountId, alert => alert.Rule == ComplianceRules.MissingCustodianRule);
-            this.Then()
-                .Do(_ => ComplianceRules.RaiseAlert(actions, account.AccountId, ComplianceRules.MissingCustodianRule, AlertSeverity.Warning, "An account has no account number.", "Without the custodian's account number, the account's holdings can't be matched to the broker's."));
-        }
-    }
-
-    /// <summary>
-    /// Clears the alert once the account has a custodian account number.
-    /// </summary>
-    [Name("MissingCustodian.Clear")]
-    public sealed class MissingCustodianClearRule : Rule
-    {
-        /// <inheritdoc/>
-        public override void Define()
-        {
-            AccountFact account = default!;
-            AlertFact alert = default!;
-            LedgerRuleActions actions = default!;
-            this.Dependency().Resolve(() => actions);
-
-            this.When()
-                .Match(() => account)
-                .Exists<SymbolFact>(symbol => symbol.NodeId == account.AccountId, symbol => symbol.Scheme == ComplianceRules.Custodian)
-                .Match(() => alert, candidate => candidate.NodeId == account.AccountId, candidate => candidate.Rule == ComplianceRules.MissingCustodianRule);
-            this.Then()
-                .Do(_ => ComplianceRules.ClearAlert(actions, alert));
-        }
-    }
-
-    /// <summary>
-    /// Raises an alert for a symbol whose latest price is not positive: its price in its own currency only.  A currency's
-    /// price in another currency is an exchange rate, and 0 is a rate (Play Money and the dollar are 0 both ways).
-    /// </summary>
-    [Name("InvalidPrice.Raise")]
-    public sealed class InvalidPriceRaiseRule : Rule
-    {
-        /// <inheritdoc/>
-        public override void Define()
-        {
-            SymbolFact symbol = default!;
-            PriceFact price = default!;
-            LedgerRuleActions actions = default!;
-            this.Dependency().Resolve(() => actions);
-
-            this.When()
-                .Match(() => symbol)
-                .Match(() => price, candidate => candidate.Scheme == symbol.Scheme, candidate => candidate.Code == symbol.Code, candidate => candidate.Currency == symbol.Currency, candidate => candidate.Last <= 0m)
-                .Not<AlertFact>(alert => alert.NodeId == symbol.NodeId, alert => alert.Rule == ComplianceRules.InvalidPriceRuleFor(symbol.Scheme, symbol.Code));
-            this.Then()
-                .Do(_ => ComplianceRules.RaiseAlert(actions, symbol.NodeId, ComplianceRules.InvalidPriceRuleFor(symbol.Scheme, symbol.Code), AlertSeverity.Error, $"{symbol.Code} has no valid price.", $"The latest price received for {symbol.Code} is {price.Last}; holdings in it can't be valued or traded until a good price arrives."));
-        }
-    }
-
-    /// <summary>
-    /// Clears the alert once the symbol's latest price is positive again.
-    /// </summary>
-    [Name("InvalidPrice.Clear")]
-    public sealed class InvalidPriceClearRule : Rule
-    {
-        /// <inheritdoc/>
-        public override void Define()
-        {
-            SymbolFact symbol = default!;
-            PriceFact price = default!;
-            AlertFact alert = default!;
-            LedgerRuleActions actions = default!;
-            this.Dependency().Resolve(() => actions);
-
-            this.When()
-                .Match(() => symbol)
-                .Match(() => price, candidate => candidate.Scheme == symbol.Scheme, candidate => candidate.Code == symbol.Code, candidate => candidate.Currency == symbol.Currency, candidate => candidate.Last > 0m)
-                .Match(() => alert, candidate => candidate.NodeId == symbol.NodeId, candidate => candidate.Rule == ComplianceRules.InvalidPriceRuleFor(symbol.Scheme, symbol.Code));
-            this.Then()
-                .Do(_ => ComplianceRules.ClearAlert(actions, alert));
         }
     }
 }

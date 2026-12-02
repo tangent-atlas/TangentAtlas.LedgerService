@@ -13,12 +13,6 @@ namespace AtlasLedger.Server.People
     using Microsoft.AspNetCore.Mvc;
 
     /// <summary>
-    /// Who the caller is in a tenant.
-    /// </summary>
-    /// <param name="UserId">The caller's user row's key: what their own rows (their favorites) are keyed by.</param>
-    public sealed record MeDto(Guid UserId);
-
-    /// <summary>
     /// Tells a person their own user key in a tenant, and nothing about anyone else, so a client can find the rows that are
     /// theirs (favorites) without reading the tenant's users.  The ledger already matches the caller to their user row by
     /// their identity (issuer and object ID) for membership; this returns that row's key.

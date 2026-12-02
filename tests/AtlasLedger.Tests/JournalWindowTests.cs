@@ -2,10 +2,10 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias server;
-
 namespace AtlasLedger.Tests
 {
+    extern alias server;
+
     using System;
     using System.Collections.Generic;
     using server::AtlasLedger.Server.Compliance;

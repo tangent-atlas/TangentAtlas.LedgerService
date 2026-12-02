@@ -11,7 +11,6 @@ namespace AtlasLedger.Server.Brokers
     using System.Threading;
     using System.Threading.Tasks;
     using AtlasLedger.Model;
-    using AtlasLedger.Model.Primary;
     using AtlasLedger.Server.Jobs;
     using Microsoft.Extensions.Options;
 
@@ -84,7 +83,7 @@ namespace AtlasLedger.Server.Brokers
                 }
 
                 this.TryFill(known);
-                return Task.FromResult(known.Snapshot());
+                return Task.FromResult<IReadOnlyList<BrokerReport>>(known.Snapshot());
             }
         }
 
@@ -105,7 +104,7 @@ namespace AtlasLedger.Server.Brokers
                     known.Add(ExecutionReportType.Cancelled, null, null, null, this.timeProvider.GetUtcNow(), null);
                 }
 
-                return Task.FromResult(known.Snapshot());
+                return Task.FromResult<IReadOnlyList<BrokerReport>>(known.Snapshot());
             }
         }
 
@@ -121,7 +120,7 @@ namespace AtlasLedger.Server.Brokers
             lock (known)
             {
                 this.TryFill(known);
-                return Task.FromResult(known.Snapshot());
+                return Task.FromResult<IReadOnlyList<BrokerReport>>(known.Snapshot());
             }
         }
 
@@ -179,6 +178,7 @@ namespace AtlasLedger.Server.Brokers
 
             public BrokerOrderRequest Order { get; }
 
+            [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1859:Use concrete types when possible for improved performance", Justification = "A read-only view of the reports; the list itself stays private.")]
             public IReadOnlyList<BrokerReport> Reports => this.reports;
 
             public bool IsDone => this.reports.Any(report => report.ReportType is ExecutionReportType.Fill or ExecutionReportType.Cancelled or ExecutionReportType.Rejected or ExecutionReportType.Expired);
@@ -186,7 +186,7 @@ namespace AtlasLedger.Server.Brokers
             public void Add(ExecutionReportType type, decimal? quantity, decimal? price, decimal? fees, DateTimeOffset time, string? text, int legId = 1) =>
                 this.reports.Add(new BrokerReport($"sim-{this.Order.ClientOrderId:N}-{this.reports.Count}", type, quantity, price, fees, time, text, legId));
 
-            public IReadOnlyList<BrokerReport> Snapshot() => this.reports.ToArray();
+            public BrokerReport[] Snapshot() => this.reports.ToArray();
         }
     }
 }

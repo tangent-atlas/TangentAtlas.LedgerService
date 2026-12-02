@@ -15,7 +15,6 @@ namespace AtlasLedger.Server.Events
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
     using Microsoft.AspNetCore.Authorization;
-    using Microsoft.AspNetCore.Http;
     using Microsoft.AspNetCore.Mvc;
 
     /// <summary>
@@ -157,6 +156,28 @@ namespace AtlasLedger.Server.Events
             return outcome;
         }
 
+        private static async Task AnswerAsync(LedgerPartition partition, StreamWriter writer, List<TransactionResult> pending, CancellationToken cancellationToken)
+        {
+            if (pending.Count == 0)
+            {
+                return;
+            }
+
+            if (pending.Max(result => result.Sequence) is { } sequence)
+            {
+                await partition.WaitUntilDurableAsync(sequence, cancellationToken).ConfigureAwait(false);
+            }
+
+            foreach (var result in pending)
+            {
+                await writer.WriteAsync(JsonSerializer.Serialize(result, EventMessages.Options).AsMemory(), cancellationToken).ConfigureAwait(false);
+                await writer.WriteAsync("\n".AsMemory(), cancellationToken).ConfigureAwait(false);
+            }
+
+            await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+            pending.Clear();
+        }
+
         private async Task PostStreamAsync(LedgerPartition partition, CancellationToken cancellationToken)
         {
             // Lines are committed as they arrive; their answers go out in batches, each once its commits are durable, so a
@@ -194,28 +215,6 @@ namespace AtlasLedger.Server.Events
 
                 await AnswerAsync(partition, writer, pending, cancellationToken).ConfigureAwait(false);
             }
-        }
-
-        private static async Task AnswerAsync(LedgerPartition partition, StreamWriter writer, List<TransactionResult> pending, CancellationToken cancellationToken)
-        {
-            if (pending.Count == 0)
-            {
-                return;
-            }
-
-            if (pending.Max(result => result.Sequence) is { } sequence)
-            {
-                await partition.WaitUntilDurableAsync(sequence, cancellationToken).ConfigureAwait(false);
-            }
-
-            foreach (var result in pending)
-            {
-                await writer.WriteAsync(JsonSerializer.Serialize(result, EventMessages.Options).AsMemory(), cancellationToken).ConfigureAwait(false);
-                await writer.WriteAsync("\n".AsMemory(), cancellationToken).ConfigureAwait(false);
-            }
-
-            await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
-            pending.Clear();
         }
     }
 }

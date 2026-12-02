@@ -13,65 +13,12 @@ namespace AtlasLedger.Server.Jobs
     using System.Threading.Tasks;
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
-    using Microsoft.Extensions.DependencyInjection;
     using Microsoft.Extensions.Hosting;
     using Microsoft.Extensions.Logging;
     using Microsoft.Extensions.Options;
     using Quartz;
-    using Quartz.Impl;
     using Quartz.Impl.Calendar;
-    using Quartz.Extensibility;
     using JobRunStatus = AtlasLedger.Model.JobRunStatus;
-
-    /// <summary>
-    /// Settings for jobs.
-    /// </summary>
-    public sealed class JobOptions
-    {
-        /// <summary>
-        /// The settings section.
-        /// </summary>
-        public const string SectionName = "Jobs";
-
-        /// <summary>
-        /// Gets or sets a value indicating whether jobs marked for market days skip the NYSE's holidays (tests turn it off,
-        /// so they run on any day).
-        /// </summary>
-        public bool MarketHolidays { get; set; } = true;
-
-        /// <summary>
-        /// Gets or sets how long a service that ended or failed while it should be on waits before it is started again.
-        /// </summary>
-        public TimeSpan RestartDelay { get; set; } = TimeSpan.FromSeconds(30);
-    }
-
-    /// <summary>
-    /// A schedule row as the scheduler holds it: what it asks for, whether it can be acted on, and when it next starts and
-    /// stops.  In memory only.
-    /// </summary>
-    /// <param name="JobScheduleId">The schedule.</param>
-    /// <param name="Job">The job's key.</param>
-    /// <param name="Kind">Task or service, if the job is known.</param>
-    /// <param name="Status">What the row asks for.</param>
-    /// <param name="CronSchedule">When a task runs, or a service starts.</param>
-    /// <param name="StopSchedule">When a service stops.</param>
-    /// <param name="TimeZone">The zone the cron expressions are read in.</param>
-    /// <param name="Description">The row's description.</param>
-    /// <param name="Problem">Why the row can't be acted on, or null.</param>
-    /// <param name="NextStart">When a task next runs, or a service next starts.</param>
-    /// <param name="NextStop">When a service next stops.</param>
-    public sealed record ScheduleState(
-        Guid JobScheduleId,
-        string Job,
-        JobKind? Kind,
-        JobStatus Status,
-        string? CronSchedule,
-        string? StopSchedule,
-        string? TimeZone,
-        string? Description,
-        string? Problem,
-        DateTimeOffset? NextStart,
-        DateTimeOffset? NextStop);
 
     /// <summary>
     /// Acts on every tenant's JobSchedule rows.  It starts after the tenants are recovered and watches each tenant's commits
@@ -475,7 +422,11 @@ namespace AtlasLedger.Server.Jobs
             {
                 var start = await this.ScheduleAsync(quartz, tenantId, id, job, ScheduleFire.Start, row.CronSchedule!, zone!, StartKey(tenantId, id), cancellationToken).ConfigureAwait(false);
                 await this.ScheduleAsync(quartz, tenantId, id, job, ScheduleFire.Stop, row.StopSchedule!, zone!, StopKey(tenantId, id), cancellationToken).ConfigureAwait(false);
-                this.LogScheduled(tenantId, row.Job, $"{row.CronSchedule} to {row.StopSchedule}", row.TimeZone!, start);
+                if (this.logger.IsEnabled(LogLevel.Debug))
+                {
+                    var schedule = $"{row.CronSchedule} to {row.StopSchedule}";
+                    this.LogScheduled(tenantId, row.Job, schedule, row.TimeZone!, start);
+                }
             }
             else
             {
@@ -536,7 +487,7 @@ namespace AtlasLedger.Server.Jobs
             }
         }
 
-        private ICalendar? CalendarFor(JobDescriptor job) => job.MarketDaysOnly && this.options.MarketHolidays ? MarketHolidays() : null;
+        private Quartz.Impl.Calendar.HolidayCalendar? CalendarFor(JobDescriptor job) => job.MarketDaysOnly && this.options.MarketHolidays ? MarketHolidays() : null;
 
         private async Task<DateTimeOffset> ScheduleAsync(IScheduler quartz, Guid tenantId, Guid id, JobDescriptor job, string action, string cron, TimeZoneInfo zone, JobKey key, CancellationToken cancellationToken)
         {
@@ -565,114 +516,24 @@ namespace AtlasLedger.Server.Jobs
         [LoggerMessage(Level = LogLevel.Warning, Message = "Jobs: the market holidays run only through {LastYear}; add the next years to MarketCalendar.")]
         private partial void LogCalendarEnding(int lastYear);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Jobs, tenant {TenantId}: {Job} scheduled ({Schedule}, {TimeZone}); next {NextRun}.")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Jobs, tenant {TenantId}: {Job} scheduled ({Schedule}, {TimeZone}); next {NextRun}.")]
         private partial void LogScheduled(Guid tenantId, string job, string schedule, string timeZone, DateTimeOffset nextRun);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Jobs, tenant {TenantId}: {Job} turned on (schedule {JobScheduleId}).")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Jobs, tenant {TenantId}: {Job} turned on (schedule {JobScheduleId}).")]
         private partial void LogOn(Guid tenantId, string job, Guid jobScheduleId);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Jobs, tenant {TenantId}: {Job} turned off (schedule {JobScheduleId}).")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Jobs, tenant {TenantId}: {Job} turned off (schedule {JobScheduleId}).")]
         private partial void LogOff(Guid tenantId, string job, Guid jobScheduleId);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Jobs, tenant {TenantId}: schedule {JobScheduleId} ({Job}) can't be acted on: {Problem}")]
         private partial void LogProblem(Guid tenantId, Guid jobScheduleId, string job, string problem);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Jobs, tenant {TenantId}: schedule {JobScheduleId} removed.")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Jobs, tenant {TenantId}: schedule {JobScheduleId} removed.")]
         private partial void LogRemoved(Guid tenantId, Guid jobScheduleId);
 
         [LoggerMessage(Level = LogLevel.Error, Message = "Jobs, tenant {TenantId}: the scheduler stopped watching this tenant's schedules.")]
         private partial void LogWatcherFailed(Exception exception, Guid tenantId);
 
         private sealed record Row(Guid JobScheduleId, string Job, JobStatus Status, string? CronSchedule, string? StopSchedule, string? TimeZone, string? Description);
-    }
-
-    /// <summary>
-    /// Makes Quartz's jobs from the server's services.
-    /// </summary>
-    internal sealed class ServiceJobFactory(IServiceProvider services) : IJobFactory
-    {
-        /// <inheritdoc/>
-        public ValueTask<JobScope> CreateJob(TriggerFiredBundle bundle, IScheduler scheduler, CancellationToken cancellationToken)
-        {
-            ArgumentNullException.ThrowIfNull(bundle);
-            return ValueTask.FromResult(new JobScope((IJob)ActivatorUtilities.CreateInstance(services, bundle.JobDetail.JobType.Type), null));
-        }
-
-        /// <inheritdoc/>
-        public ValueTask ReturnJob(JobScope scope, CancellationToken cancellationToken)
-        {
-            (scope.Job as IDisposable)?.Dispose();
-            return ValueTask.CompletedTask;
-        }
-    }
-
-    /// <summary>
-    /// The one Quartz job: a schedule's time has come.  It hands the work to the <see cref="JobRunner"/> and returns at
-    /// once, so a long run never holds one of Quartz's threads.
-    /// </summary>
-    public sealed class ScheduleFire : IJob
-    {
-        /// <summary>The job data key of the tenant.</summary>
-        public const string TenantIdKey = "TenantId";
-
-        /// <summary>The job data key of the schedule.</summary>
-        public const string JobScheduleIdKey = "JobScheduleId";
-
-        /// <summary>The job data key of the job's key.</summary>
-        public const string JobKey = "Job";
-
-        /// <summary>The job data key of what to do.</summary>
-        public const string ActionKey = "Action";
-
-        /// <summary>Run a task.</summary>
-        public const string Run = "Run";
-
-        /// <summary>Start a service.</summary>
-        public const string Start = "Start";
-
-        /// <summary>Stop a service.</summary>
-        public const string Stop = "Stop";
-
-        private readonly JobRegistry registry;
-
-        private readonly JobRunner runner;
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="ScheduleFire"/> class.
-        /// </summary>
-        /// <param name="registry">The jobs.</param>
-        /// <param name="runner">Runs them.</param>
-        public ScheduleFire(JobRegistry registry, JobRunner runner)
-        {
-            this.registry = registry;
-            this.runner = runner;
-        }
-
-        /// <inheritdoc/>
-        public ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken)
-        {
-            ArgumentNullException.ThrowIfNull(context);
-            var data = context.MergedJobDataMap;
-            var tenantId = Guid.Parse(data.GetString(TenantIdKey)!);
-            var scheduleId = Guid.Parse(data.GetString(JobScheduleIdKey)!);
-            var key = data.GetString(JobKey)!;
-            if (this.registry.Find(key) is { } job)
-            {
-                switch (data.GetString(ActionKey))
-                {
-                    case Run:
-                        this.runner.StartTask(tenantId, job, scheduleId);
-                        break;
-                    case Start:
-                        this.runner.StartService(tenantId, job, scheduleId, JobRunReason.Window);
-                        break;
-                    case Stop:
-                        this.runner.Stop(tenantId, key, scheduleId);
-                        break;
-                }
-            }
-
-            return ValueTask.CompletedTask;
-        }
     }
 }

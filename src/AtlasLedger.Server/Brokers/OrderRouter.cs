@@ -14,6 +14,7 @@ namespace AtlasLedger.Server.Brokers
     using System.Threading.Tasks;
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
+    using AtlasLedger.Server.Diagnostics;
     using AtlasLedger.Server.Events;
     using AtlasLedger.Server.Orders;
     using AtlasLedger.Server.Switches;
@@ -42,7 +43,7 @@ namespace AtlasLedger.Server.Brokers
     {
         private readonly Ledger ledger;
 
-        private readonly IReadOnlyDictionary<EventSource, IBroker> brokers;
+        private readonly Dictionary<EventSource, IBroker> brokers;
 
         private readonly ServiceSwitch serviceSwitch;
 
@@ -51,6 +52,9 @@ namespace AtlasLedger.Server.Brokers
         private readonly TimeProvider timeProvider;
 
         private readonly ILogger<OrderRouter> logger;
+
+        /// <summary>A broker that keeps failing is logged once, then once an hour, not for every order on every pass.</summary>
+        private readonly RepeatedProblems problems;
 
         private readonly HashSet<EventSource> unknownBrokers = new HashSet<EventSource>();
 
@@ -74,6 +78,7 @@ namespace AtlasLedger.Server.Brokers
             this.options = options.Value;
             this.timeProvider = timeProvider;
             this.logger = logger;
+            this.problems = new RepeatedProblems(timeProvider);
         }
 
         /// <summary>
@@ -126,6 +131,31 @@ namespace AtlasLedger.Server.Brokers
             }
         }
 
+        /// <summary>
+        /// Whether an order is one of a one-cancels-other group in which another order has filled (any of it).
+        /// </summary>
+        private static bool OneCancelsOther(OrderPlacedEvent order, IReadOnlyDictionary<Guid, OrderPlacedEvent> orders, IReadOnlyDictionary<Guid, OrderState> states)
+        {
+            var group = new HashSet<Guid>();
+            if (order.Link is { Type: OrderLinkType.OneCancelsOther } link)
+            {
+                group.UnionWith(link.OrderIds);
+            }
+
+            foreach (var other in orders.Values.Where(other => other.Link is { Type: OrderLinkType.OneCancelsOther } otherLink && otherLink.OrderIds.Contains(order.OrderId)))
+            {
+                group.Add(other.OrderId);
+                group.UnionWith(other.Link!.OrderIds);
+            }
+
+            group.Remove(order.OrderId);
+            return group.Any(id => states.GetValueOrDefault(id)?.Legs.Any(leg => leg.Filled > 0m) == true);
+        }
+
+        private static bool IsDone(IReadOnlyList<BrokerReport> reports, BrokerOrderRequest request) =>
+            reports.Any(report => report.ReportType is ExecutionReportType.Cancelled or ExecutionReportType.Rejected or ExecutionReportType.Expired)
+            || request.Legs.All(leg => reports.Where(report => report.ReportType == ExecutionReportType.Fill && report.LegId == leg.LegId).Sum(report => report.Quantity ?? 0m) >= leg.Quantity);
+
         private async Task RouteAsync(LedgerPartition partition, CancellationToken cancellationToken)
         {
             foreach (var work in this.OpenOrders(partition))
@@ -147,7 +177,11 @@ namespace AtlasLedger.Server.Brokers
                     if (reports.Count == 0 && work.IsPending && !work.IsCancelRequested)
                     {
                         reports = await broker.PlaceAsync(work.Request, cancellationToken).ConfigureAwait(false);
-                        this.LogSent(partition.TenantId, work.Request.BrokerOrderId, string.Join(", ", work.Request.Legs.Select(leg => $"{leg.Instruction} {leg.Quantity} {leg.Ticker}")));
+                        if (this.logger.IsEnabled(LogLevel.Debug))
+                        {
+                            var legs = string.Join(", ", work.Request.Legs.Select(leg => $"{leg.Instruction} {leg.Quantity} {leg.Ticker}"));
+                            this.LogSent(partition.TenantId, work.Request.BrokerOrderId, legs);
+                        }
                     }
 
                     if (work.IsCancelRequested && reports.Count > 0 && !IsDone(reports, work.Request))
@@ -156,12 +190,19 @@ namespace AtlasLedger.Server.Brokers
                     }
 
                     this.Record(partition, work, broker.Source, reports);
+                    if (this.problems.Cleared($"broker:{broker.Source}"))
+                    {
+                        this.LogBrokerBack(broker.Source);
+                    }
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
                     // The broker didn't answer, or answered badly: ask again next pass.  Nothing is lost, since the broker's
-                    // account of the order is complete every time.
-                    this.LogBrokerFailed(exception, partition.TenantId, work.Request.BrokerOrderId);
+                    // account of the order is complete every time.  One outage fails every order, so it is logged once.
+                    if (this.problems.ShouldLog($"broker:{work.Broker}"))
+                    {
+                        this.LogBrokerFailed(exception, work.Broker, partition.TenantId, work.Request.BrokerOrderId);
+                    }
                 }
             }
         }
@@ -250,9 +291,7 @@ namespace AtlasLedger.Server.Brokers
                     // The broker is the institution's; the account at the broker is the account's own identifier there.
                     var account = partition.FindAccount(sent.AccountId)!;
                     var institution = account.InstitutionId is { } institutionId ? partition.FindInstitution(institutionId) : null;
-                    problem ??= institution is null ? "The account isn't held at an institution, so there is no broker to send it to."
-                        : account.ExternalAccountId is null ? $"The account has no identifier at {institution.Name}."
-                        : null;
+                    problem ??= institution is null ? "The account isn't held at an institution, so there is no broker to send it to." : account.ExternalAccountId is null ? $"The account has no identifier at {institution.Name}." : null;
                     if (problem is not null)
                     {
                         if (answers.Length == 0)
@@ -292,27 +331,6 @@ namespace AtlasLedger.Server.Brokers
             return work;
         }
 
-        /// <summary>
-        /// Whether an order is one of a one-cancels-other group in which another order has filled (any of it).
-        /// </summary>
-        private static bool OneCancelsOther(OrderPlacedEvent order, IReadOnlyDictionary<Guid, OrderPlacedEvent> orders, IReadOnlyDictionary<Guid, OrderState> states)
-        {
-            var group = new HashSet<Guid>();
-            if (order.Link is { Type: OrderLinkType.OneCancelsOther } link)
-            {
-                group.UnionWith(link.OrderIds);
-            }
-
-            foreach (var other in orders.Values.Where(other => other.Link is { Type: OrderLinkType.OneCancelsOther } otherLink && otherLink.OrderIds.Contains(order.OrderId)))
-            {
-                group.Add(other.OrderId);
-                group.UnionWith(other.Link!.OrderIds);
-            }
-
-            group.Remove(order.OrderId);
-            return group.Any(id => states.GetValueOrDefault(id)?.Legs.Any(leg => leg.Filled > 0m) == true);
-        }
-
         private LedgerEvent Read(Guid tenantId, Event row) =>
             this.decoded.GetOrAdd((tenantId, row.EventId), _ => EventRows.Read(row));
 
@@ -344,24 +362,23 @@ namespace AtlasLedger.Server.Brokers
             transaction.Commit();
         }
 
-        private static bool IsDone(IReadOnlyList<BrokerReport> reports, BrokerOrderRequest request) =>
-            reports.Any(report => report.ReportType is ExecutionReportType.Cancelled or ExecutionReportType.Rejected or ExecutionReportType.Expired)
-            || request.Legs.All(leg => reports.Where(report => report.ReportType == ExecutionReportType.Fill && report.LegId == leg.LegId).Sum(report => report.Quantity ?? 0m) >= leg.Quantity);
-
         [LoggerMessage(Level = LogLevel.Information, Message = "Order router: switched on, with {BrokerCount} broker(s).")]
         private partial void LogSwitchedOn(int brokerCount);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Order router: switched off; nothing more is sent.")]
         private partial void LogSwitchedOff();
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Order router, tenant {TenantId}: sent broker order {BrokerOrderId}: {Legs}.")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Order router, tenant {TenantId}: sent broker order {BrokerOrderId}: {Legs}.")]
         private partial void LogSent(Guid tenantId, Guid brokerOrderId, string legs);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Order router: broker orders name {Broker}, which has no connection here; they wait.")]
         private partial void LogNoBroker(EventSource broker);
 
-        [LoggerMessage(Level = LogLevel.Warning, Message = "Order router, tenant {TenantId}: the broker failed on broker order {BrokerOrderId}; asking again next pass.")]
-        private partial void LogBrokerFailed(Exception exception, Guid tenantId, Guid brokerOrderId);
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Order router: {Broker} failed (first on broker order {BrokerOrderId}, tenant {TenantId}); its orders are asked about again each pass. Logged again in an hour if it goes on.")]
+        private partial void LogBrokerFailed(Exception exception, EventSource broker, Guid tenantId, Guid brokerOrderId);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Order router: {Broker} answers again.")]
+        private partial void LogBrokerBack(EventSource broker);
 
         private sealed record Work(BrokerOrderRequest Request, Guid OrderId, EventSource Broker, long Sequence, bool IsPending, bool IsCancelRequested, IReadOnlySet<(EventSource, string)> Recorded);
     }

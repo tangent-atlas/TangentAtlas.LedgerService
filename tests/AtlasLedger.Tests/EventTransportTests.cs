@@ -2,10 +2,10 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias client;
-
 namespace AtlasLedger.Tests
 {
+    extern alias client;
+
     using System;
     using System.Collections.Generic;
     using System.IO;
@@ -90,15 +90,17 @@ namespace AtlasLedger.Tests
             var unknownAccount = Guid.NewGuid();
             var unknownAsset = Guid.NewGuid();
             var good = Deposit(1_000m, "good").Events[0];
-            var unbalanced = Message(new TradeEvent
-            {
-                AccountId = Joe10Account.AccountId,
-                TradeDate = new DateOnly(2026, 11, 10),
-                Items = [new ActivityItem(Joe10Account.AssetIdOf("AAPL"), 1m, 100m), new ActivityItem(Joe10Account.DollarId, -90m, -90m)],
-            }, "unbalanced");
+            var unbalanced = Message(
+                new TradeEvent
+                {
+                    AccountId = Joe10Account.AccountId,
+                    TradeDate = new DateOnly(2026, 11, 10),
+                    Items = [new ActivityItem(Joe10Account.AssetIdOf("AAPL"), 1m, 100m), new ActivityItem(Joe10Account.DollarId, -90m, -90m)],
+                },
+                "unbalanced");
             var stranger = Message(new CashMovementEvent { AccountId = unknownAccount, TradeDate = new DateOnly(2026, 11, 10), Method = CashMethod.Ach, Items = [new ActivityItem(unknownAsset, 1m, 1m)] }, "stranger");
             var correction = Message(new CorrectionEvent { AccountId = Joe10Account.AccountId, TradeDate = new DateOnly(2026, 11, 10), Corrects = Guid.NewGuid(), Items = [] }, "correction");
-            var unreadable = good with { EventId = Guid.NewGuid(), SourceId = "unreadable", Payload = System.Text.Json.JsonDocument.Parse("""{ "accountId": "not a guid" }""").RootElement.Clone() };
+            var unreadable = good with { EventId = Guid.NewGuid(), SourceId = "unreadable", Payload = System.Text.Json.JsonElement.Parse("""{ "accountId": "not a guid" }""") };
             var transaction = new TransactionMessage { TransactionId = Guid.NewGuid(), Events = [good, unbalanced, stranger, correction] };
 
             var result = await tool.SendTransactionAsync(tenantId, transaction, cancellationToken);

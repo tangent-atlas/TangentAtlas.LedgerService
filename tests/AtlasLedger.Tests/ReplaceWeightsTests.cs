@@ -2,10 +2,10 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias client;
-
 namespace AtlasLedger.Tests
 {
+    extern alias client;
+
     using System;
     using System.Linq;
     using client::AtlasLedger.Client;

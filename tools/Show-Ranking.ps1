@@ -1,0 +1,99 @@
+<#
+.SYNOPSIS
+    Prints rankings the ledger builds from EODHD (TA500 rules), to check them against what is known, and with -Store keeps
+    them in the ledger's database for the portfolio page.
+
+.DESCRIPTION
+    Runs the server's rank command (src\AtlasLedger.Server\Ranking\RankingCommand.cs) with the EODHD token: from the
+    EODHD_API_TOKEN environment variable if it is set, otherwise the one Start-LocalLedger.ps1 keeps encrypted for you in
+    %APPDATA%\TangentAtlas\eodhd-token.xml.  The token is given to that process only.
+
+    A ranking examines the 1,000 listings most traded by value that day, plus every company in the previous ranking of the
+    run, and asks EODHD for each one's company data once (about 15 requests' worth of credits each: the fundamentals, the
+    first close, the splits and the closes around each split; kept in memory for the run): the first day takes a few
+    minutes, later days in the same run reuse most of it.
+
+.PARAMETER Date
+    The day to rank (default: the latest ranking day, the second Friday of March, June, September or December).
+
+.PARAMETER Since
+    Rank every ranking day from this year (or date) on, and print each one's largest companies on one line.
+
+.PARAMETER Audit
+    With -Since: after the rankings, check the corporate actions of every company that reached the top 150 in any of them:
+    each split against the closes around it, each jump in the share count with no split behind it, and the company's
+    value (shares × close) every day for an overnight move of more than half.  Findings are marked "!".
+
+.PARAMETER Edgar
+    With -Since: after the rankings, compare the shares each ranking used for the companies in its top 150 with what
+    each company told the SEC on the cover of its 10-Q or 10-K (SEC EDGAR; free, no key, about a minute).  A company
+    that differs by more than 5% on any ranking day is marked "≠".  A cross-check only: no ranking uses it.
+
+.PARAMETER Store
+    Keep each ranking's top 150 in the ledger's database (market.Ranking), replacing what was kept for the same day: the
+    portfolio page's tiles and Five Year History read them.  Start-LocalLedger.ps1 applies the table's migration.
+
+.PARAMETER Connection
+    The ledger's database, for -Store (the same default as Start-LocalLedger.ps1).
+
+.PARAMETER Top
+    How many companies to print (default 25; 10 with -Since).
+
+.EXAMPLE
+    .\tools\Show-Ranking.ps1 -Date 2026-09-11
+    The September ranking: compare with the Joe 10's holdings.
+
+.EXAMPLE
+    .\tools\Show-Ranking.ps1 -Since 2021 -Store
+    Every ranking since 2021, kept for the portfolio page's dial and Five Year History.
+
+.EXAMPLE
+    .\tools\Show-Ranking.ps1 -Since 2021 -Store -Audit -Edgar
+    Every ranking since 2021, kept, then the corporate-action audit and the cross-check against the SEC's counts.
+
+.EXAMPLE
+    .\tools\Show-Ranking.ps1 -Since 2021 -Audit
+    Every ranking since 2021, then the corporate-action audit (about an hour and 30,000 credits the first time).
+#>
+[CmdletBinding()]
+param(
+    [string]$Date,
+    [string]$Since,
+    [switch]$Audit,
+    [switch]$Store,
+    [switch]$Edgar,
+    [string]$Connection = 'Server=localhost;Database=AtlasLedger;Trusted_Connection=True;TrustServerCertificate=True',
+    [ValidateRange(1, 300)][int]$Top = 0
+)
+$ErrorActionPreference = 'Stop'
+$repository = Split-Path $PSScriptRoot -Parent
+$tokenPath = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'TangentAtlas\eodhd-token.xml'
+if ($env:EODHD_API_TOKEN) {
+    $plain = $env:EODHD_API_TOKEN
+} elseif (Test-Path $tokenPath) {
+    $plain = [Net.NetworkCredential]::new('', (Import-Clixml -Path $tokenPath)).Password
+} else {
+    throw "No EODHD token: set EODHD_API_TOKEN, or run .\tools\Start-LocalLedger.ps1 -MarketHistory once to keep it."
+}
+
+$arguments = @('rank')
+if ($Date) { $arguments += '--date', $Date }
+if ($Since) { $arguments += '--since', $Since }
+if ($Store) { $arguments += '--store', 'true', "--ConnectionStrings:Ledger=$Connection" }
+if ($Audit) {
+    if (-not $Since) { throw '-Audit goes with -Since (the audit covers the companies of every ranking printed).' }
+    $arguments += '--audit', 'true'
+}
+if ($Edgar) {
+    if (-not $Since) { throw '-Edgar goes with -Since (it checks the companies of every ranking printed).' }
+    $arguments += '--edgar', 'true'
+}
+if ($Top -gt 0) { $arguments += '--top', $Top } elseif ($Since) { $arguments += '--top', 10 }
+
+$saved = $env:MarketHistory__EodhdApiToken
+$env:MarketHistory__EodhdApiToken = $plain
+try {
+    dotnet run --project (Join-Path $repository 'src/AtlasLedger.Server') --no-launch-profile -- @arguments
+} finally {
+    if ($null -eq $saved) { Remove-Item Env:\MarketHistory__EodhdApiToken -ErrorAction SilentlyContinue } else { $env:MarketHistory__EodhdApiToken = $saved }
+}

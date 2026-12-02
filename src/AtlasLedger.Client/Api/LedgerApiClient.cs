@@ -8,12 +8,12 @@ namespace AtlasLedger.Client.Api
     using System.Collections.Generic;
     using System.Globalization;
     using System.IO;
-    using System.Runtime.CompilerServices;
     using System.Linq;
     using System.Net;
     using System.Net.Http;
     using System.Net.Http.Headers;
     using System.Net.Http.Json;
+    using System.Runtime.CompilerServices;
     using System.Text;
     using System.Text.Json;
     using System.Text.Json.Serialization;
@@ -436,32 +436,6 @@ namespace AtlasLedger.Client.Api
             }
         }
 
-        private static string EventsPath(Guid tenantId) => $"v1/tenants/{tenantId}/events";
-
-        private static string TablePath(Guid tenantId, string table) => $"v1/tenants/{tenantId}/{RouteSegment(table)}";
-
-        /// <summary>
-        /// Converts a table name to its route segment, as the generated controllers do: <c>OrderIntent</c> to <c>order-intent</c>.
-        /// </summary>
-        private static string RouteSegment(string table)
-        {
-            var builder = new StringBuilder(table.Length + 4);
-            for (var index = 0; index < table.Length; index++)
-            {
-                if (index > 0 && char.IsUpper(table[index]))
-                {
-                    builder.Append('-');
-                }
-
-                builder.Append(char.ToLowerInvariant(table[index]));
-            }
-
-            return builder.ToString();
-        }
-
-        private static string RowPath(Guid tenantId, string table, object[] key) =>
-            $"{TablePath(tenantId, table)}/{string.Join("/", key.Select(column => Uri.EscapeDataString(Convert.ToString(column, CultureInfo.InvariantCulture) ?? string.Empty)))}";
-
         /// <summary>
         /// Signs a request in as this client's caller: the development caller's header, or a bearer token.  The generated sync
         /// client calls it for each of its requests.
@@ -493,6 +467,45 @@ namespace AtlasLedger.Client.Api
         /// <returns>The sync client.</returns>
         public AtlasLedger.Model.Replica.LedgerSyncClient Sync(Ledger ledger, Guid tenantId, IEnumerable<string>? tables = null) =>
             new AtlasLedger.Model.Replica.LedgerSyncClient(this.httpClient, ledger, tenantId, tables, this.AuthorizeAsync, SerializerOptions);
+
+        private static string EventsPath(Guid tenantId) => $"v1/tenants/{tenantId}/events";
+
+        private static string TablePath(Guid tenantId, string table) => $"v1/tenants/{tenantId}/{RouteSegment(table)}";
+
+        /// <summary>
+        /// Converts a table name to its route segment, as the generated controllers do: <c>OrderIntent</c> to <c>order-intent</c>.
+        /// </summary>
+        private static string RouteSegment(string table)
+        {
+            var builder = new StringBuilder(table.Length + 4);
+            for (var index = 0; index < table.Length; index++)
+            {
+                if (index > 0 && char.IsUpper(table[index]))
+                {
+                    builder.Append('-');
+                }
+
+                builder.Append(char.ToLowerInvariant(table[index]));
+            }
+
+            return builder.ToString();
+        }
+
+        private static string RowPath(Guid tenantId, string table, object[] key) =>
+            $"{TablePath(tenantId, table)}/{string.Join("/", key.Select(column => Uri.EscapeDataString(Convert.ToString(column, CultureInfo.InvariantCulture) ?? string.Empty)))}";
+
+        private static string Describe(HttpMethod method, string path, HttpResponseMessage response, string text)
+        {
+            if (response.StatusCode == HttpStatusCode.UpgradeRequired)
+            {
+                var version = response.Headers.TryGetValues(Ledger.VersionHeader, out var versions) ? versions.FirstOrDefault() : "unknown";
+                var fingerprint = response.Headers.TryGetValues(Ledger.FingerprintHeader, out var fingerprints) ? fingerprints.FirstOrDefault() : "unknown";
+                return $"The server runs model {version} ({fingerprint}), but this client was built from model {Ledger.Version} ({Ledger.Fingerprint}). Rebuild the client from the server's model.";
+            }
+
+            var reason = text.Length == 0 ? string.Empty : $": {text}";
+            return $"{method} {path} answered {(int)response.StatusCode} {response.StatusCode}{reason}";
+        }
 
         private async Task<HttpRequestMessage> CreateRequestAsync(HttpMethod method, string path, CancellationToken cancellationToken)
         {
@@ -527,19 +540,6 @@ namespace AtlasLedger.Client.Api
             }
 
             return text.Length == 0 ? default : JsonSerializer.Deserialize<T>(text, SerializerOptions);
-        }
-
-        private static string Describe(HttpMethod method, string path, HttpResponseMessage response, string text)
-        {
-            if (response.StatusCode == HttpStatusCode.UpgradeRequired)
-            {
-                var version = response.Headers.TryGetValues(Ledger.VersionHeader, out var versions) ? versions.FirstOrDefault() : "unknown";
-                var fingerprint = response.Headers.TryGetValues(Ledger.FingerprintHeader, out var fingerprints) ? fingerprints.FirstOrDefault() : "unknown";
-                return $"The server runs model {version} ({fingerprint}), but this client was built from model {Ledger.Version} ({Ledger.Fingerprint}). Rebuild the client from the server's model.";
-            }
-
-            var reason = text.Length == 0 ? string.Empty : $": {text}";
-            return $"{method} {path} answered {(int)response.StatusCode} {response.StatusCode}{reason}";
         }
     }
 }

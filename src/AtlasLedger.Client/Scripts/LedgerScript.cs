@@ -4,30 +4,12 @@
 // <author>Donald Airey</author>
 namespace AtlasLedger.Client.Scripts
 {
-    using System;
     using System.Collections.Generic;
     using System.IO;
     using System.Text.Json;
-    using System.Text.Json.Serialization;
     using System.Threading;
     using System.Threading.Tasks;
     using AtlasLedger.Client.Api;
-
-    /// <summary>
-    /// What a script operation does to its row.
-    /// </summary>
-    [JsonConverter(typeof(JsonStringEnumConverter))]
-    public enum ScriptAction
-    {
-        /// <summary>Inserts a row.</summary>
-        Insert,
-
-        /// <summary>Updates the row with the given key, at the version in the row.</summary>
-        Update,
-
-        /// <summary>Deletes the row with the given key, at the given version.</summary>
-        Delete,
-    }
 
     /// <summary>
     /// A JSON script of ledger operations: the format for loading and exporting a tenant's data.  The server applies a
@@ -43,6 +25,8 @@ namespace AtlasLedger.Client.Scripts
         /// Gets the operations, in order: parents before children.
         /// </summary>
         public List<ScriptOperation> Operations { get; init; } = new List<ScriptOperation>();
+
+        private static JsonSerializerOptions IndentedOptions { get; } = new JsonSerializerOptions(LedgerApiClient.SerializerOptions) { WriteIndented = true };
 
         /// <summary>
         /// Reads a script from a file.
@@ -64,7 +48,7 @@ namespace AtlasLedger.Client.Scripts
         /// <param name="cancellationToken">Cancels the write.</param>
         /// <returns>A task that completes when the script is written.</returns>
         public Task WriteAsync(Stream stream, CancellationToken cancellationToken) =>
-            JsonSerializer.SerializeAsync(stream, this, new JsonSerializerOptions(LedgerApiClient.SerializerOptions) { WriteIndented = true }, cancellationToken);
+            JsonSerializer.SerializeAsync(stream, this, IndentedOptions, cancellationToken);
 
         /// <summary>
         /// Adds an insert.
@@ -113,39 +97,5 @@ namespace AtlasLedger.Client.Scripts
             this.Operations.Add(new ScriptOperation { Action = ScriptAction.Delete, Table = table, Key = JsonSerializer.SerializeToElement(key, LedgerApiClient.SerializerOptions), RowVersion = rowVersion });
             return this;
         }
-    }
-
-    /// <summary>
-    /// One operation in a script.
-    /// </summary>
-    public sealed class ScriptOperation
-    {
-        /// <summary>
-        /// Gets or sets what the operation does.
-        /// </summary>
-        public ScriptAction Action { get; set; }
-
-        /// <summary>
-        /// Gets or sets the table.
-        /// </summary>
-        public string Table { get; set; } = string.Empty;
-
-        /// <summary>
-        /// Gets or sets the key of the row to update or delete, as an object naming the key columns.
-        /// </summary>
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public JsonElement? Key { get; set; }
-
-        /// <summary>
-        /// Gets or sets the row to insert, or the new values of the row to update.
-        /// </summary>
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public JsonElement? Row { get; set; }
-
-        /// <summary>
-        /// Gets or sets the version of the row to delete.
-        /// </summary>
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-        public long RowVersion { get; set; }
     }
 }

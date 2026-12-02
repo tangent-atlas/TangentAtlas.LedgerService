@@ -2,10 +2,10 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias server;
-
 namespace AtlasLedger.Tests
 {
+    extern alias server;
+
     using System;
     using System.Collections.Generic;
     using System.Linq;
@@ -13,9 +13,9 @@ namespace AtlasLedger.Tests
     using server::AtlasLedger.Model;
     using server::AtlasLedger.Model.Primary;
     using server::AtlasLedger.Server.Holdings;
-    using EffectivePrice = server::AtlasLedger.Server.Holdings.EffectivePrice;
     using server::AtlasLedger.Server.Orders;
     using Xunit;
+    using EffectivePrice = server::AtlasLedger.Server.Holdings.EffectivePrice;
 
     /// <summary>
     /// The model rules (<c>model-rules.md</c>): a weight is a fraction of its security's currency across the portfolio,
@@ -113,7 +113,7 @@ namespace AtlasLedger.Tests
         {
             // The model is SPY 50%, MSFT 30%; MSFT is restricted.  Schwab holds 100 MSFT ($40k) and $460k: the pool is $500k.
             // MSFT's 30% is left to cash, not spread: SPY's target stays $250k (500 shares), and the 100 MSFT are sold.
-            var symbols = new[] { (Msft.AssetId, ("Ticker", "MSFT")), (Spy.AssetId, ("Ticker", "SPY")) }.ToLookup(item => item.Item1, item => item.Item2);
+            var symbols = new[] { (Msft.AssetId, ("Ticker", "MSFT")), (Spy.AssetId, ("Ticker", "SPY")) }.ToLookup(item => item.AssetId, item => item.Item2);
             var weights = Rebalancing.WithoutRestricted(Weights((Spy, 0.5m), (Msft, 0.3m)), new HashSet<string> { Rebalancing.RestrictionKey("Ticker", "msft") }, symbols);
             var plan = Plan(weights, [Position(Schwab, Msft, 100m), Position(Schwab, Dollar, 460_000m)]);
 

@@ -86,7 +86,13 @@ namespace AtlasLedger.Server.Compliance
                         this.host.FindEngine(partition.TenantId) is not { CycleCount: > 0 });
                     if (waiting == 0)
                     {
-                        this.LogReady(this.ledger.Partitions.Count(), this.time.GetElapsedTime(started).TotalMilliseconds);
+                        if (this.logger.IsEnabled(LogLevel.Information))
+                        {
+                            var tenants = this.ledger.Partitions.Count();
+                            var milliseconds = this.time.GetElapsedTime(started).TotalMilliseconds;
+                            this.LogReady(tenants, milliseconds);
+                        }
+
                         return;
                     }
 

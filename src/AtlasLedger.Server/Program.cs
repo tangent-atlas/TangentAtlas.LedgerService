@@ -8,7 +8,7 @@ namespace AtlasLedger.Server
     using System.Threading;
     using System.Threading.Tasks;
     using AtlasLedger.Server.Persistence;
-    using Microsoft.AspNetCore.Builder;
+    using AtlasLedger.Server.Ranking;
     using Microsoft.Extensions.Configuration;
 
     /// <summary>
@@ -22,7 +22,7 @@ namespace AtlasLedger.Server
         private const string PrepareDatabaseCommand = "prepare-database";
 
         /// <summary>
-        /// Runs the server until it is stopped (Ctrl+C), or, given <c>prepare-database</c>, prepares the database and exits.
+        /// Runs the server until it is stopped (Ctrl+C); given <c>prepare-database</c>, prepares the database and exits; given <c>rank</c>, prints rankings built from the vendor (<see cref="RankingCommand"/>).
         /// </summary>
         /// <param name="args">Command-line arguments, which override the settings files.</param>
         /// <returns>A task that completes when the server stops.</returns>
@@ -31,6 +31,12 @@ namespace AtlasLedger.Server
             if (args.Length > 0 && args[0] == PrepareDatabaseCommand)
             {
                 await PrepareDatabaseAsync(args[1..]).ConfigureAwait(false);
+                return;
+            }
+
+            if (args.Length > 0 && args[0] == RankingCommand.Name)
+            {
+                await RankingCommand.RunAsync(args[1..], CancellationToken.None).ConfigureAwait(false);
                 return;
             }
 

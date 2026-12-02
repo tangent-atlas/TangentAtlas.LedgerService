@@ -27,6 +27,14 @@ namespace AtlasLedger.Client.Api
         public const string PathVariable = "ATLAS_LEDGER_CLIENT_SETTINGS";
 
         /// <summary>
+        /// Gets the settings file's path.
+        /// </summary>
+        public static string DefaultPath =>
+            Environment.GetEnvironmentVariable(PathVariable) is { Length: > 0 } path
+                ? path
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TangentAtlas", "ledger-client.json");
+
+        /// <summary>
         /// Gets or sets the server's address.
         /// </summary>
         public string? Server { get; set; }
@@ -64,14 +72,6 @@ namespace AtlasLedger.Client.Api
         /// Gets or sets access-test's client ID.
         /// </summary>
         public string? AccessTestClientId { get; set; }
-
-        /// <summary>
-        /// Gets the settings file's path.
-        /// </summary>
-        public static string DefaultPath =>
-            Environment.GetEnvironmentVariable(PathVariable) is { Length: > 0 } path
-                ? path
-                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TangentAtlas", "ledger-client.json");
 
         /// <summary>
         /// Reads the settings file, if there is one.

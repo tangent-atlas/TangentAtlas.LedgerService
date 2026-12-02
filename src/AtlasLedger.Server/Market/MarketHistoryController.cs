@@ -19,27 +19,6 @@ namespace AtlasLedger.Server.Market
     using Microsoft.AspNetCore.Mvc;
     using Microsoft.Extensions.Options;
 
-    /// <summary>A close: the price as traded that day.</summary>
-    public sealed record MarketCloseDto(DateOnly Date, decimal Close);
-
-    /// <summary>A cash dividend per share, by ex-date.</summary>
-    public sealed record MarketDividendDto(DateOnly ExDate, decimal Amount);
-
-    /// <summary>A split, by the date it takes effect.</summary>
-    public sealed record MarketSplitDto(DateOnly Date, decimal Ratio);
-
-    /// <summary>A rate a year, by day.</summary>
-    public sealed record MarketRateDto(DateOnly Date, decimal Rate);
-
-    /// <summary>One ticker's history.</summary>
-    public sealed record MarketTickerDto(string Ticker, IReadOnlyList<MarketCloseDto> Closes, IReadOnlyList<MarketDividendDto> Dividends, IReadOnlyList<MarketSplitDto> Splits);
-
-    /// <summary>
-    /// Market history for a preview: the tickers asked for, from a day through the last close, and the risk-free rate; any
-    /// ticker that couldn't be had is listed in Missing with why.
-    /// </summary>
-    public sealed record MarketHistoryDto(DateOnly From, DateOnly Through, IReadOnlyList<MarketTickerDto> Tickers, IReadOnlyList<MarketRateDto> RiskFreeRates, IReadOnlyDictionary<string, string> Missing);
-
     /// <summary>
     /// Market history for a member of a tenant, for what-if previews: daily closes, dividends and splits of any US tickers,
     /// and the risk-free rate, from our database (the vendor asked only for what it doesn't hold yet, once).  Public data

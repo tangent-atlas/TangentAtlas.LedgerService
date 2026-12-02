@@ -98,6 +98,14 @@ namespace AtlasLedger.Server.Persistence
             await Task.WhenAll(this.loops.Values.ToArray()).ConfigureAwait(false);
         }
 
+        private static long RowsIn(LedgerCut cut) =>
+            CutLists.Sum(list => list.GetValue(cut) switch
+            {
+                ICollection rows => rows.Count,
+                IEnumerable rows => rows.Cast<object>().LongCount(),
+                _ => 0L,
+            });
+
         private void OnPartitionCreated(object? sender, LedgerPartition partition) => this.Start(partition);
 
         private void Start(LedgerPartition partition)
@@ -132,14 +140,6 @@ namespace AtlasLedger.Server.Persistence
                 RowsWritten.Add(RowsIn(cut));
             }
         }
-
-        private static long RowsIn(LedgerCut cut) =>
-            CutLists.Sum(list => list.GetValue(cut) switch
-            {
-                ICollection rows => rows.Count,
-                IEnumerable rows => rows.Cast<object>().LongCount(),
-                _ => 0L,
-            });
 
         /// <summary>
         /// Writes a cut, retrying with backoff; stops the tenant if every attempt fails.

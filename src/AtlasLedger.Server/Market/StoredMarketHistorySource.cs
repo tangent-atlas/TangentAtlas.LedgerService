@@ -10,6 +10,7 @@ namespace AtlasLedger.Server.Market
     using System.Net.Http;
     using System.Threading;
     using System.Threading.Tasks;
+    using AtlasLedger.Server.Diagnostics;
     using AtlasLedger.Server.Jobs;
     using Microsoft.Extensions.Logging;
 
@@ -22,11 +23,11 @@ namespace AtlasLedger.Server.Market
     /// </summary>
     public sealed partial class StoredMarketHistorySource : IMarketHistorySource
     {
-        /// <summary>How often a whole series is fetched again, for the vendor's corrections.</summary>
-        public static readonly TimeSpan VerifyInterval = TimeSpan.FromDays(7);
-
         /// <summary>How far back the daily check of dividends, splits and the rate looks (late announcements, corrections).</summary>
         public const int RecentDays = 45;
+
+        /// <summary>How often a whole series is fetched again, for the vendor's corrections.</summary>
+        public static readonly TimeSpan VerifyInterval = TimeSpan.FromDays(7);
 
         private readonly IMarketHistorySource vendor;
 
@@ -35,6 +36,9 @@ namespace AtlasLedger.Server.Market
         private readonly TimeProvider timeProvider;
 
         private readonly ILogger<StoredMarketHistorySource> logger;
+
+        /// <summary>One vendor outage fails every series, so it is logged once, then once an hour.</summary>
+        private readonly RepeatedProblems problems;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="StoredMarketHistorySource"/> class.
@@ -48,6 +52,7 @@ namespace AtlasLedger.Server.Market
             this.vendor = vendor;
             this.store = store;
             this.timeProvider = timeProvider;
+            this.problems = new RepeatedProblems(timeProvider);
             this.logger = logger;
         }
 
@@ -94,7 +99,10 @@ namespace AtlasLedger.Server.Market
             }
             catch (Exception exception) when (IsVendorFailure(exception, cancellationToken) && coverage is not null)
             {
-                this.LogUsingStored(ticker, "closes", exception.Message);
+                if (this.problems.ShouldLog("vendor"))
+                {
+                    this.LogUsingStored(ticker, "closes", exception.Message);
+                }
             }
 
             return await this.store.ReadClosesAsync(ticker, from, through, cancellationToken).ConfigureAwait(false);
@@ -174,20 +182,37 @@ namespace AtlasLedger.Server.Market
             }
             catch (Exception exception) when (IsVendorFailure(exception, cancellationToken) && coverage is not null)
             {
-                this.LogUsingStored(code, kind.ToString().ToLowerInvariant(), exception.Message);
+                if (this.problems.ShouldLog("vendor"))
+                {
+                    this.LogUsingStored(code, kind.ToString().ToLowerInvariant(), exception.Message);
+                }
             }
         }
 
         private Task SaveAsync(MarketSeriesKind kind, string code, MarketRows rows, SeriesCoverage coverage, (DateOnly From, DateOnly Through)? replace, CancellationToken cancellationToken)
         {
-            this.LogSaved(code, kind.ToString().ToLowerInvariant(), MarketRowDates.Of(rows).Count(), coverage.From, coverage.Through);
+            if (this.logger.IsEnabled(LogLevel.Debug))
+            {
+                var what = kind.ToString().ToLowerInvariant();
+                var count = MarketRowDates.Of(rows).Count();
+                this.LogSaved(code, what, count, coverage.From, coverage.Through);
+            }
+
+            if (this.problems.Cleared("vendor"))
+            {
+                this.LogVendorBack();
+            }
+
             return this.store.SaveAsync(kind, code, rows, coverage, replace, cancellationToken);
         }
 
         [LoggerMessage(Level = LogLevel.Debug, Message = "Market history: stored {Count} {What} of {Code}; held from {From} through {Through}.")]
         private partial void LogSaved(string code, string what, int count, DateOnly from, DateOnly through);
 
-        [LoggerMessage(Level = LogLevel.Warning, Message = "Market history: the vendor couldn't be reached for {What} of {Code} ({Reason}); using what is stored.")]
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Market history: the vendor couldn't be reached (first for {What} of {Code}: {Reason}); using what is stored. Logged again in an hour if it goes on.")]
         private partial void LogUsingStored(string code, string what, string reason);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Market history: the vendor answers again.")]
+        private partial void LogVendorBack();
     }
 }

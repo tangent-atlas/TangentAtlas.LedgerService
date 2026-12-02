@@ -11,90 +11,6 @@ namespace AtlasLedger.Model
     using System.Text.Json.Serialization;
 
     /// <summary>
-    /// An event as it travels: the Event table's columns, and its payload as nested JSON (in the table, the payload is
-    /// text).  The same shape in scripts, in requests, in streams and in exports.
-    /// </summary>
-    public sealed record EventMessage
-    {
-        /// <summary>Gets its key, supplied by its source.</summary>
-        public required Guid EventId { get; init; }
-
-        /// <summary>Gets its kind.</summary>
-        public required EventType EventType { get; init; }
-
-        /// <summary>Gets its payload's version.</summary>
-        public int SchemaVersion { get; init; } = EventCodec.CurrentVersion;
-
-        /// <summary>Gets where it came from.</summary>
-        public required EventSource Source { get; init; }
-
-        /// <summary>Gets its identity there: with <see cref="Source"/>, recorded once however often it is sent.</summary>
-        public required string SourceId { get; init; }
-
-        /// <summary>Gets its order at its source, among events at the same time.</summary>
-        public long? SourceSequence { get; init; }
-
-        /// <summary>Gets when it happened.</summary>
-        public required DateTimeOffset EffectiveTime { get; init; }
-
-        /// <summary>Gets when it was recorded at its source; when it happened, if not given.</summary>
-        public DateTimeOffset? EnteredTime { get; init; }
-
-        /// <summary>Gets what it belongs to (an order: the first of its replace chain).</summary>
-        public Guid? CorrelationId { get; init; }
-
-        /// <summary>Gets what caused it.</summary>
-        public Guid? CausationId { get; init; }
-
-        /// <summary>Gets its place in the log, when read from it (never sent).</summary>
-        public long? Sequence { get; init; }
-
-        /// <summary>Gets its kind's own fields.</summary>
-        public required JsonElement Payload { get; init; }
-    }
-
-    /// <summary>
-    /// A transaction: one or more events, committed or refused as a unit.  Its key is supplied by the client; sending it
-    /// again is a no-op.
-    /// </summary>
-    public sealed record TransactionMessage
-    {
-        /// <summary>Gets its key.</summary>
-        public required Guid TransactionId { get; init; }
-
-        /// <summary>Gets its events, in order.</summary>
-        public required IReadOnlyList<EventMessage> Events { get; init; }
-
-        /// <summary>Gets its place in the log (its last event's), when read from it (never sent).</summary>
-        public long? Sequence { get; init; }
-    }
-
-    /// <summary>
-    /// What became of a transaction sent to the ledger.
-    /// </summary>
-    public enum TransactionStatus
-    {
-        /// <summary>Committed, and durable.</summary>
-        Committed,
-
-        /// <summary>Already committed: sent before, nothing changed.</summary>
-        AlreadyCommitted,
-
-        /// <summary>Refused: nothing was written.  The problems say why.</summary>
-        Refused,
-    }
-
-    /// <summary>
-    /// The ledger's answer to a transaction.
-    /// </summary>
-    /// <param name="TransactionId">The transaction, if it could be read.</param>
-    /// <param name="Status">What became of it.</param>
-    /// <param name="Sequence">Its place in the log, if committed.</param>
-    /// <param name="Problems">Every reason it was refused.</param>
-    /// <param name="Line">Its line, in a stream.</param>
-    public sealed record TransactionResult(Guid? TransactionId, TransactionStatus Status, long? Sequence, IReadOnlyList<string> Problems, int? Line = null);
-
-    /// <summary>
     /// Writes and reads the travelling shapes: events, transactions, scripts (a JSON array of transactions) and streams (JSON
     /// Lines: one transaction per line).
     /// </summary>
@@ -115,6 +31,9 @@ namespace AtlasLedger.Model
         /// out.
         /// </summary>
         public static JsonSerializerOptions Options { get; } = CreateOptions();
+
+        /// <summary>Gets the same options, writing indented JSON (a script a person reads).</summary>
+        private static JsonSerializerOptions IndentedOptions { get; } = new JsonSerializerOptions(Options) { WriteIndented = true };
 
         /// <summary>
         /// Makes the travelling form of an event.
@@ -196,7 +115,7 @@ namespace AtlasLedger.Model
         /// <param name="transactions">The transactions.</param>
         /// <returns>The script.</returns>
         public static string WriteScript(IEnumerable<TransactionMessage> transactions) =>
-            JsonSerializer.Serialize(transactions.ToList(), new JsonSerializerOptions(Options) { WriteIndented = true });
+            JsonSerializer.Serialize(transactions.ToList(), IndentedOptions);
 
         /// <summary>
         /// Writes one line of a stream: a transaction on one line.

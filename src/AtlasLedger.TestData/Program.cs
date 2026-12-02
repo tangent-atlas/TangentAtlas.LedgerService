@@ -135,10 +135,12 @@ namespace AtlasLedger.TestData
             var openingPath = Path.Combine(folder, "joe10-opening.json");
             var weightsPath = Path.Combine(folder, "joe10-weights.json");
             var jobsPath = Path.Combine(folder, "joe10-jobs.json");
+
             // Both models hold a 15% risk setting (founder, November 28): relative weights, the ledger's thermostat setting the
             // cash each close, as the forward test's own thermostat does.
             const decimal RiskSetting = 0.15m;
             await WriteAsync(Joe10Account.Reference(state, currency: PlayMoney, volatilityTarget: RiskSetting), referencePath).ConfigureAwait(false);
+
             // The generic Joe 10 has no real prices to buy at: it starts in cash, and the model buys at the first rebalance.
             var isInvested = statePath is not null;
             await WriteAsync(isInvested ? Joe10Account.History(state, deposit, PlayMoney) : Joe10Account.Opening(state, deposit, PlayMoney), historyPath).ConfigureAwait(false);

@@ -2,17 +2,15 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias client;
-extern alias server;
-
 namespace AtlasLedger.Persistence.Tests
 {
+    extern alias client;
+    extern alias server;
+
     using System;
-    using System.Collections.Generic;
     using System.Diagnostics;
     using System.Linq;
     using System.Net.Http;
-    using System.Text.Json;
     using System.Threading;
     using System.Threading.Tasks;
     using AtlasLedger.Model;
@@ -21,7 +19,6 @@ namespace AtlasLedger.Persistence.Tests
     using client::AtlasLedger.Client.Scripts;
     using Microsoft.Data.SqlClient;
     using server::AtlasLedger.Model.Primary;
-    using server::AtlasLedger.Server;
     using Xunit;
     using Ledger = server::AtlasLedger.Model.Ledger;
     using SymbolDto = client::AtlasLedger.Model.SymbolDto;
@@ -47,7 +44,7 @@ namespace AtlasLedger.Persistence.Tests
             await database.PrepareAsync(Token);
             await database.PrepareAsync(Token);
 
-            var types = Convert.ToInt32(await test.ExecuteAsync("SELECT COUNT(*) FROM sys.table_types WHERE schema_id = SCHEMA_ID(N'bellerophon');", Token));
+            var types = Convert.ToInt32(await test.ExecuteAsync("SELECT COUNT(*) FROM sys.table_types WHERE schema_id = SCHEMA_ID(N'bellerophon');", Token), System.Globalization.CultureInfo.InvariantCulture);
             Assert.Equal(LedgerSqlDatabase.TableTypes.Count, types);
         }
 
@@ -204,7 +201,7 @@ namespace AtlasLedger.Persistence.Tests
                 for (var index = 0; index < 5_000; index++)
                 {
                     var node = transaction.InsertNode(Model.NewNode("N" + index));
-                    transaction.InsertAccount(new Account { AccountId = node.NodeId, AccountType = AccountType.Brokerage});
+                    transaction.InsertAccount(new Account { AccountId = node.NodeId, AccountType = AccountType.Brokerage });
                 }
 
                 transaction.Commit();
@@ -267,7 +264,7 @@ namespace AtlasLedger.Persistence.Tests
                 await first.StopAsync(Token);
             }
 
-            Assert.True(Convert.ToInt64(await test.ExecuteAsync($"SELECT [DurableSequence] FROM [bellerophon].[Watermark] WHERE [TenantId] = '{tenant}';", Token)) > 0);
+            Assert.True(Convert.ToInt64(await test.ExecuteAsync($"SELECT [DurableSequence] FROM [bellerophon].[Watermark] WHERE [TenantId] = '{tenant}';", Token), System.Globalization.CultureInfo.InvariantCulture) > 0);
             await using var second = server::AtlasLedger.Server.AtlasLedgerServer.Build(settings);
             await second.StartAsync(Token);
             Assert.Equal(before, Rows(await Commands.ExportAsync(Tool(second), tenant, Token)));

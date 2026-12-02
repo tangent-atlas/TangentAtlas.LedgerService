@@ -6,11 +6,10 @@ namespace AtlasLedger.Schema.Market
 {
     using System;
     using Microsoft.EntityFrameworkCore;
-    using Microsoft.EntityFrameworkCore.Design;
 
     /// <summary>
     /// The market history kept in our own database, in the <c>market</c> schema: the vendor's daily closes, cash dividends
-    /// and splits by ticker, and the risk-free rate, as fetched.  Public data licensed to Tangent Atlas, the same for every
+    /// and splits by ticker, and the risk-free rate, as fetched; and the rankings built from them.  Public data licensed to Tangent Atlas, the same for every
     /// tenant, so these tables have no <c>TenantId</c>.  Only daily and historical values are kept; live prices and anything
     /// derived from them never are.  Entity Framework creates and evolves the tables; the server reads and writes them with its
     /// own SQL.
@@ -43,6 +42,9 @@ namespace AtlasLedger.Schema.Market
 
         /// <summary>Gets what has been fetched of each series.</summary>
         public DbSet<MarketSeries> Series => this.Set<MarketSeries>();
+
+        /// <summary>Gets the rankings.</summary>
+        public DbSet<MarketRanking> Rankings => this.Set<MarketRanking>();
 
         /// <inheritdoc/>
         protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -89,117 +91,18 @@ namespace AtlasLedger.Schema.Market
                 table.HasKey(row => new { row.Kind, row.Code });
                 table.Property(row => row.Code).HasMaxLength(32);
             });
+
+            modelBuilder.Entity<MarketRanking>(table =>
+            {
+                table.ToTable("Ranking");
+                table.HasKey(row => new { row.IndexCode, row.RankingDay, row.Rank });
+                table.Property(row => row.IndexCode).HasMaxLength(16);
+                table.Property(row => row.Code).HasMaxLength(32);
+                table.Property(row => row.Cik).HasMaxLength(16);
+                table.Property(row => row.Name).HasMaxLength(200);
+                table.Property(row => row.Exchange).HasMaxLength(16);
+                table.Property(row => row.MarketValue).HasPrecision(24, 2);
+            });
         }
-    }
-
-    /// <summary>A ticker's official close on a market day, as traded that day (not adjusted).</summary>
-    public sealed class MarketClose
-    {
-        /// <summary>Gets or sets the ticker (SPY).</summary>
-        public string Ticker { get; set; } = string.Empty;
-
-        /// <summary>Gets or sets the market day.</summary>
-        public DateOnly Date { get; set; }
-
-        /// <summary>Gets or sets the close, in US dollars.</summary>
-        public decimal Close { get; set; }
-    }
-
-    /// <summary>A cash dividend per share, to holders at the close before its ex-date.</summary>
-    public sealed class MarketDividend
-    {
-        /// <summary>Gets or sets the ticker.</summary>
-        public string Ticker { get; set; } = string.Empty;
-
-        /// <summary>Gets or sets the ex-date.</summary>
-        public DateOnly ExDate { get; set; }
-
-        /// <summary>Gets or sets the payment date, when known.</summary>
-        public DateOnly? PaymentDate { get; set; }
-
-        /// <summary>Gets or sets the amount per share.</summary>
-        public decimal Amount { get; set; }
-
-        /// <summary>Gets or sets the currency (ISO 4217).</summary>
-        public string Currency { get; set; } = string.Empty;
-    }
-
-    /// <summary>A split effective at the open of its date: each share becomes Ratio shares.</summary>
-    public sealed class MarketSplit
-    {
-        /// <summary>Gets or sets the ticker.</summary>
-        public string Ticker { get; set; } = string.Empty;
-
-        /// <summary>Gets or sets the date.</summary>
-        public DateOnly Date { get; set; }
-
-        /// <summary>Gets or sets the ratio (2 for 2-for-1).</summary>
-        public decimal Ratio { get; set; }
-    }
-
-    /// <summary>A published interest rate for a day, a fraction a year (the 13-week Treasury bill, TBILL-13W).</summary>
-    public sealed class MarketRate
-    {
-        /// <summary>Gets or sets the rate's code.</summary>
-        public string Code { get; set; } = string.Empty;
-
-        /// <summary>Gets or sets the day.</summary>
-        public DateOnly Date { get; set; }
-
-        /// <summary>Gets or sets the rate.</summary>
-        public decimal Rate { get; set; }
-    }
-
-    /// <summary>
-    /// What has been fetched of one series (a ticker's closes, dividends or splits, or a rate): every day from From through
-    /// Through has been asked of the vendor, and what it had is stored.  FetchedAt is the last fetch; VerifiedAt the last
-    /// time the whole series was fetched again to catch the vendor's corrections.
-    /// </summary>
-    public sealed class MarketSeries
-    {
-        /// <summary>Gets or sets the kind of series: 0 closes, 1 dividends, 2 splits, 3 rates (a number, as every enum is stored).</summary>
-        public int Kind { get; set; }
-
-        /// <summary>Gets or sets the ticker or rate code.</summary>
-        public string Code { get; set; } = string.Empty;
-
-        /// <summary>Gets or sets the first day asked for.</summary>
-        public DateOnly From { get; set; }
-
-        /// <summary>Gets or sets the last day the vendor had (closes), or the day it was last asked (the rest).</summary>
-        public DateOnly Through { get; set; }
-
-        /// <summary>Gets or sets when it was last fetched.</summary>
-        public DateTimeOffset FetchedAt { get; set; }
-
-        /// <summary>Gets or sets when the whole series was last fetched again.</summary>
-        public DateTimeOffset VerifiedAt { get; set; }
-    }
-
-    /// <summary>
-    /// Creates the market context for the Entity Framework tools (<c>dotnet ef ... --context MarketDbContext</c>), from the
-    /// same connection as the ledger's schema.
-    /// </summary>
-    public sealed class MarketDbContextFactory : IDesignTimeDbContextFactory<MarketDbContext>
-    {
-        /// <summary>
-        /// Creates a context for a database.
-        /// </summary>
-        /// <param name="connectionString">The database's connection string.</param>
-        /// <returns>The context.</returns>
-        public static MarketDbContext Create(string connectionString)
-        {
-            ArgumentException.ThrowIfNullOrEmpty(connectionString);
-            var options = new DbContextOptionsBuilder<MarketDbContext>()
-                .UseSqlServer(connectionString, sql => sql
-                    .MigrationsAssembly(typeof(MarketDbContextFactory).Assembly.GetName().Name)
-                    .MigrationsHistoryTable("__EFMigrationsHistory", MarketDbContext.Schema))
-                .Options;
-            return new MarketDbContext(options);
-        }
-
-        /// <inheritdoc/>
-        public MarketDbContext CreateDbContext(string[] args) =>
-            Create(Environment.GetEnvironmentVariable(LedgerDbContextFactory.ConnectionVariable) is { Length: > 0 } connection ? connection : LedgerDbContextFactory.DevelopmentConnection);
     }
 }

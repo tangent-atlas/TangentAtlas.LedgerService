@@ -2,16 +2,14 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias client;
-extern alias server;
-
 namespace AtlasLedger.Tests
 {
+    extern alias client;
+    extern alias server;
+
     using System;
     using System.Linq;
     using System.Net;
-    using System.Net.Http;
-    using System.Net.Http.Json;
     using System.Threading.Tasks;
     using AtlasLedger.Model;
     using client::AtlasLedger.Client.Api;
@@ -139,7 +137,7 @@ namespace AtlasLedger.Tests
             var nodeId = Guid.NewGuid();
             var accountWithoutCustodian = new LedgerScript()
                 .Insert("Node", new NodeDto { NodeId = nodeId, DisplayName = "Jones IRA", FullName = "Jones IRA", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
-                .Insert("Account", new AccountDto { AccountId = nodeId, AccountType = AccountType.Brokerage});
+                .Insert("Account", new AccountDto { AccountId = nodeId, AccountType = AccountType.Brokerage });
             await tool.ApplyAsync(tenant, accountWithoutCustodian, cancellationToken);
 
             await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);

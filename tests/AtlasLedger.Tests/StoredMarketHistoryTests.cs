@@ -2,10 +2,10 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias server;
-
 namespace AtlasLedger.Tests
 {
+    extern alias server;
+
     using System;
     using System.Collections.Generic;
     using System.Linq;
@@ -26,6 +26,8 @@ namespace AtlasLedger.Tests
         private static readonly DateOnly Start = new(2021, 11, 1);
 
         private static readonly DateTimeOffset Monday = new(2026, 11, 23, 23, 0, 0, TimeSpan.Zero);   // 6 pm New York, after the close
+
+        private static CancellationToken Cancel => TestContext.Current.CancellationToken;
 
         [Fact]
         public async Task ASeriesIsFetchedOnceAndARestartReadsTheDatabase()
@@ -119,8 +121,6 @@ namespace AtlasLedger.Tests
             // A series never stored has nothing to fall back on: the failure goes to the history service, which tries again.
             await Assert.ThrowsAsync<HttpRequestException>(() => Source(vendor, store, clock).GetClosesAsync("QQQ", Start, Day(clock.Now), Cancel));
         }
-
-        private static CancellationToken Cancel => TestContext.Current.CancellationToken;
 
         private static DateOnly Day(DateTimeOffset time) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(time, TimeZoneInfo.FindSystemTimeZoneById("America/New_York")).DateTime);
 

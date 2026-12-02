@@ -2,10 +2,10 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias server;
-
 namespace AtlasLedger.Tests
 {
+    extern alias server;
+
     using System;
     using System.Linq;
     using System.Net.Http;
@@ -40,15 +40,6 @@ namespace AtlasLedger.Tests
         }
 
         /// <summary>
-        /// Makes a server with more settings and services than the test settings (a fixture for a class has one constructor).
-        /// </summary>
-        /// <param name="extraArgs">Settings that override the test settings (for example <c>--Services:StartOn=rules,broker</c>).</param>
-        /// <param name="configureServices">Changes to the services, after the server's own.</param>
-        /// <returns>The server, not started yet (call <see cref="InitializeAsync"/>).</returns>
-        public static ServerFixture With(string[] extraArgs, Action<Microsoft.Extensions.DependencyInjection.IServiceCollection>? configureServices = null) =>
-            new ServerFixture(extraArgs, configureServices);
-
-        /// <summary>
         /// Gets an HTTP client addressed to the server.
         /// </summary>
         public HttpClient HttpClient { get; private set; } = new HttpClient();
@@ -58,21 +49,32 @@ namespace AtlasLedger.Tests
         /// </summary>
         public IServiceProvider Services => this.application?.Services ?? throw new InvalidOperationException("The server isn't running.");
 
+        /// <summary>
+        /// Makes a server with more settings and services than the test settings (a fixture for a class has one constructor).
+        /// </summary>
+        /// <param name="extraArgs">Settings that override the test settings (for example <c>--Services:StartOn=rules,broker</c>).</param>
+        /// <param name="configureServices">Changes to the services, after the server's own.</param>
+        /// <returns>The server, not started yet (call <see cref="InitializeAsync"/>).</returns>
+        public static ServerFixture With(string[] extraArgs, Action<Microsoft.Extensions.DependencyInjection.IServiceCollection>? configureServices = null) =>
+            new ServerFixture(extraArgs, configureServices);
+
         /// <inheritdoc/>
         public async ValueTask InitializeAsync()
         {
-            this.application = AtlasLedgerServer.Build(new[]
-            {
-                "--environment", "Development",
-                "--urls", "http://127.0.0.1:0",
-                "--MarketFeed:TickInterval=00:00:00.300",
-                "--MarketFeed:BadPrintInterval=00:00:01",
-                "--Services:StartOn=",   // every test starts with every service off, and turns on what it needs
-                "--Logging:LogLevel:Default=None",
-                "--Logging:LogLevel:Bellerophon.Runtime=None",   // appsettings.json raises it; tests stay quiet
-                "--Logging:LogLevel:Microsoft.Hosting.Lifetime=None",
-                "--Logging:LogLevel:AtlasLedger=None",
-            }.Concat(this.extraArgs).ToArray(), this.configureServices);
+            this.application = AtlasLedgerServer.Build(
+                new[]
+                {
+                    "--environment", "Development",
+                    "--urls", "http://127.0.0.1:0",
+                    "--MarketFeed:TickInterval=00:00:00.300",
+                    "--MarketFeed:BadPrintInterval=00:00:01",
+                    "--Services:StartOn=",   // every test starts with every service off, and turns on what it needs
+                    "--Logging:LogLevel:Default=None",
+                    "--Logging:LogLevel:Bellerophon.Runtime=None",   // appsettings.json raises it; tests stay quiet
+                    "--Logging:LogLevel:Microsoft.Hosting.Lifetime=None",
+                    "--Logging:LogLevel:AtlasLedger=None",
+                }.Concat(this.extraArgs).ToArray(),
+                this.configureServices);
             await this.application.StartAsync().ConfigureAwait(false);
             this.HttpClient = new HttpClient { BaseAddress = new Uri(this.application.Urls.First() + "/") };
         }

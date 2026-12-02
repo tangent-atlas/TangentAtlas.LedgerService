@@ -122,7 +122,7 @@ namespace AtlasLedger.Server.Persistence
             }
         }
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Loaded tenant {TenantId} through sequence {Watermark}.")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Loaded tenant {TenantId} through sequence {Watermark}.")]
         private partial void LogTenantLoaded(Guid tenantId, long watermark);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Loading the tenants failed (attempt {Attempt}); every tenant loaded so far was discarded, and loading starts over in {Delay}.")]

@@ -16,7 +16,7 @@ partial class MarketDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261122174303_MarketHistory";
+    public override string LastMigrationId => "20261201225606_MarketRanking";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -70,6 +70,50 @@ partial class MarketDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Ticker", "ExDate");
 
                 b.ToTable("Dividend", "market");
+            });
+
+        modelBuilder.Entity("AtlasLedger.Schema.Market.MarketRanking", b =>
+            {
+                b.Property<string>("IndexCode")
+                    .HasMaxLength(16)
+                    .HasColumnType("nvarchar(16)");
+
+                b.Property<DateOnly>("RankingDay")
+                    .HasColumnType("date");
+
+                b.Property<int>("Rank")
+                    .HasColumnType("int");
+
+                b.Property<string>("Cik")
+                    .IsRequired()
+                    .HasMaxLength(16)
+                    .HasColumnType("nvarchar(16)");
+
+                b.Property<string>("Code")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("nvarchar(32)");
+
+                b.Property<string>("Exchange")
+                    .IsRequired()
+                    .HasMaxLength(16)
+                    .HasColumnType("nvarchar(16)");
+
+                b.Property<decimal>("MarketValue")
+                    .HasPrecision(24, 2)
+                    .HasColumnType("decimal(24,2)");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
+                b.Property<DateOnly>("TradingDay")
+                    .HasColumnType("date");
+
+                b.HasKey("IndexCode", "RankingDay", "Rank");
+
+                b.ToTable("Ranking", "market");
             });
 
         modelBuilder.Entity("AtlasLedger.Schema.Market.MarketRate", b =>

@@ -10,18 +10,18 @@ namespace AtlasLedger.Server
     using System.Text.Json.Serialization;
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
+    using AtlasLedger.Server.Brokers;
     using AtlasLedger.Server.Compliance;
     using AtlasLedger.Server.Holdings;
     using AtlasLedger.Server.Jobs;
     using AtlasLedger.Server.Market;
+    using AtlasLedger.Server.Orders;
     using AtlasLedger.Server.Persistence;
     using AtlasLedger.Server.Security;
-    using AtlasLedger.Server.Brokers;
-    using AtlasLedger.Server.Orders;
     using AtlasLedger.Server.Switches;
     using Bellerophon.Rules;
-    using Bellerophon.Runtime;
     using Bellerophon.Rules.NRules;
+    using Bellerophon.Runtime;
     using Microsoft.AspNetCore.Authentication;
     using Microsoft.AspNetCore.Authentication.JwtBearer;
     using Microsoft.AspNetCore.Builder;
@@ -40,7 +40,7 @@ namespace AtlasLedger.Server
     /// <remarks>
     /// Kept apart from <c>Main</c> so tests can host the same server in their own process, with their own settings.
     /// </remarks>
-    public static class AtlasLedgerServer
+    public static partial class AtlasLedgerServer
     {
         /// <summary>
         /// The environment variable that, when set, overrides the commit the server reports (a container image built by the
@@ -162,10 +162,12 @@ namespace AtlasLedger.Server
             if (configuration.GetConnectionString(PersistenceOptions.ConnectionName) is { Length: > 0 } marketConnection)
             {
                 builder.Services.AddSingleton<IMarketHistoryStore>(new SqlMarketHistoryStore(marketConnection));
+                builder.Services.AddSingleton<Ranking.IRankingStore>(new Ranking.SqlRankingStore(marketConnection));
             }
             else
             {
                 builder.Services.AddSingleton<IMarketHistoryStore, InMemoryMarketHistoryStore>();
+                builder.Services.AddSingleton<Ranking.IRankingStore, Ranking.InMemoryRankingStore>();
             }
 
             builder.Services.AddSingleton<IMarketHistorySource>(services => new StoredMarketHistorySource(
@@ -263,7 +265,7 @@ namespace AtlasLedger.Server
             var application = builder.Build();
             foreach (var clientId in application.Services.GetRequiredService<IOptions<ToolAccessOptions>>().Value.ClientIds.Where(ToolAccessOptions.IsPlaceholder))
             {
-                application.Logger.LogWarning("Tools:ClientIds still holds the placeholder '{Placeholder}'; no application can use it. Replace it with the app registration's client ID.", clientId);
+                LogPlaceholder(application.Logger, clientId);
             }
 
             application.MapHealthChecks("/health");
@@ -278,5 +280,8 @@ namespace AtlasLedger.Server
             application.MapControllers();
             return application;
         }
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Tools:ClientIds still holds the placeholder '{Placeholder}'; no application can use it. Replace it with the app registration's client ID.")]
+        private static partial void LogPlaceholder(ILogger logger, string placeholder);
     }
 }

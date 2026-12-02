@@ -12,143 +12,6 @@ namespace AtlasLedger.Server.Orders
     using AtlasLedger.Server.Holdings;
 
     /// <summary>
-    /// Where a broker order stands, from the broker's answers.
-    /// </summary>
-    public enum BrokerOrderStatus
-    {
-        /// <summary>Sent (or about to be), with no answer yet.</summary>
-        Pending,
-
-        /// <summary>Accepted, nothing filled.</summary>
-        Working,
-
-        /// <summary>Some filled, the rest still working.</summary>
-        PartiallyFilled,
-
-        /// <summary>Every leg filled.</summary>
-        Filled,
-
-        /// <summary>Cancelled: what filled stands.</summary>
-        Cancelled,
-
-        /// <summary>Refused by the broker or the router.</summary>
-        Rejected,
-
-        /// <summary>Expired.</summary>
-        Expired,
-    }
-
-    /// <summary>
-    /// Where an order stands.
-    /// </summary>
-    public enum OrderStatus
-    {
-        /// <summary>Nothing working at a broker, nothing filled.</summary>
-        New,
-
-        /// <summary>Working at a broker, nothing filled.</summary>
-        Working,
-
-        /// <summary>Some filled.</summary>
-        PartiallyFilled,
-
-        /// <summary>Every leg filled.</summary>
-        Filled,
-
-        /// <summary>Replaced by another order: what it filled stands, the rest is the replacement's.</summary>
-        Replaced,
-
-        /// <summary>Cancelled, with nothing left working: what it filled stands.</summary>
-        Cancelled,
-    }
-
-    /// <summary>One leg of a broker order.</summary>
-    /// <param name="LegId">The order's leg.</param>
-    /// <param name="Quantity">How much this broker order carries.</param>
-    /// <param name="Filled">How much has filled.</param>
-    /// <param name="AveragePrice">The average fill price, if any filled.</param>
-    /// <param name="Open">How much is still working.</param>
-    public sealed record BrokerLegState(int LegId, decimal Quantity, decimal Filled, decimal? AveragePrice, decimal Open);
-
-    /// <summary>A broker order's state.</summary>
-    /// <param name="BrokerOrderId">The broker order.</param>
-    /// <param name="AccountId">The account it trades.</param>
-    /// <param name="Status">Where it stands.</param>
-    /// <param name="Legs">Its legs.</param>
-    /// <param name="Fees">The fees reported, as one amount.</param>
-    public sealed record BrokerOrderState(Guid BrokerOrderId, Guid AccountId, BrokerOrderStatus Status, IReadOnlyList<BrokerLegState> Legs, decimal Fees)
-    {
-        /// <summary>Gets a value indicating whether it is still working.</summary>
-        public bool IsOpen => this.Status is BrokerOrderStatus.Pending or BrokerOrderStatus.Working or BrokerOrderStatus.PartiallyFilled;
-    }
-
-    /// <summary>One account's share of a leg.</summary>
-    /// <param name="AccountId">The account.</param>
-    /// <param name="Quantity">Its share.</param>
-    /// <param name="Filled">How much of it has filled.</param>
-    /// <param name="Remaining">How much hasn't.</param>
-    /// <param name="Fees">Its share of the fees.</param>
-    public sealed record AllocationState(Guid AccountId, decimal Quantity, decimal Filled, decimal Remaining, decimal Fees);
-
-    /// <summary>One leg of an order.</summary>
-    /// <param name="LegId">Its number.</param>
-    /// <param name="AssetId">The asset.</param>
-    /// <param name="Instruction">What it does.</param>
-    /// <param name="Side">Buy or sell.</param>
-    /// <param name="Quantity">The sum of its allocations.</param>
-    /// <param name="Placed">How much is working or filled at brokers.</param>
-    /// <param name="Unplaced">How much isn't.</param>
-    /// <param name="Filled">How much has filled.</param>
-    /// <param name="Unallocated">Fills beyond what the allocations need.</param>
-    /// <param name="Fees">Its fees.</param>
-    /// <param name="Allocations">Each account's share.</param>
-    public sealed record LegState(int LegId, Guid AssetId, Instruction Instruction, OrderSide Side, decimal Quantity, decimal Placed, decimal Unplaced, decimal Filled, decimal Unallocated, decimal Fees, IReadOnlyList<AllocationState> Allocations);
-
-    /// <summary>An order's state, derived from its events.</summary>
-    /// <param name="OrderId">The order.</param>
-    /// <param name="ChainId">The first order of its replace chain.</param>
-    /// <param name="Replaces">The order it replaced, if any.</param>
-    /// <param name="ReplacedBy">The order that replaced it, if any.</param>
-    /// <param name="Origin">What created it.</param>
-    /// <param name="Link">How it is linked to other orders.</param>
-    /// <param name="Status">Where it stands.</param>
-    /// <param name="IsCancelRequested">Whether a cancel of it was asked for.</param>
-    /// <param name="Fees">Its fees.</param>
-    /// <param name="Legs">Its legs.</param>
-    /// <param name="BrokerOrders">Its broker orders.</param>
-    public sealed record OrderState(
-        Guid OrderId,
-        Guid ChainId,
-        Guid? Replaces,
-        Guid? ReplacedBy,
-        OrderOrigin Origin,
-        OrderLink? Link,
-        OrderStatus Status,
-        bool IsCancelRequested,
-        decimal Fees,
-        IReadOnlyList<LegState> Legs,
-        IReadOnlyList<BrokerOrderState> BrokerOrders)
-    {
-        /// <summary>Gets a value indicating whether anything of it is working at a broker.</summary>
-        public bool IsWorking => this.BrokerOrders.Any(brokerOrder => brokerOrder.IsOpen);
-
-        /// <summary>Gets a value indicating whether it is finished: filled, replaced or cancelled.</summary>
-        public bool IsFinished => this.Status is OrderStatus.Filled or OrderStatus.Replaced or OrderStatus.Cancelled;
-    }
-
-    /// <summary>One account's share of one fill.</summary>
-    /// <param name="AccountId">The account.</param>
-    /// <param name="Quantity">Its quantity.</param>
-    /// <param name="Fees">Its fees.</param>
-    public sealed record FillShare(Guid AccountId, decimal Quantity, decimal Fees);
-
-    /// <summary>A fill divided among a leg's allocations.</summary>
-    /// <param name="Fill">The fill.</param>
-    /// <param name="Shares">Each account's share.</param>
-    /// <param name="Unallocated">What no allocation needed.</param>
-    public sealed record AllocatedFill(ExecutionReportedEvent Fill, IReadOnlyList<FillShare> Shares, decimal Unallocated);
-
-    /// <summary>
     /// The order system's arithmetic: an order's state from its events, and how fills divide among accounts and post to
     /// their holdings.  Pure functions of the events, so the same events always give the same answer.
     /// </summary>
@@ -258,12 +121,7 @@ namespace AtlasLedger.Server.Orders
             var anyFilled = legs.Any(leg => leg.Filled > 0m);
             var allFilled = legs.Length > 0 && legs.All(leg => leg.Quantity > 0m && leg.Filled >= leg.Quantity);
             var isWorking = brokerStates.Any(state => state.IsOpen);
-            var status = replacedBy is not null ? OrderStatus.Replaced
-                : allFilled ? OrderStatus.Filled
-                : isCancelRequested && !isWorking ? OrderStatus.Cancelled
-                : anyFilled ? OrderStatus.PartiallyFilled
-                : isWorking ? OrderStatus.Working
-                : OrderStatus.New;
+            var status = replacedBy is not null ? OrderStatus.Replaced : allFilled ? OrderStatus.Filled : isCancelRequested && !isWorking ? OrderStatus.Cancelled : anyFilled ? OrderStatus.PartiallyFilled : isWorking ? OrderStatus.Working : OrderStatus.New;
             return new OrderState(
                 order.OrderId,
                 order.Envelope.CorrelationId ?? order.OrderId,
@@ -413,7 +271,7 @@ namespace AtlasLedger.Server.Orders
             return shares.Where(item => item.Value > 0m).OrderBy(item => item.Key).Select(item => (item.Key, item.Value)).ToList();
         }
 
-        private static IReadOnlyList<FillShare> SplitFees(decimal fees, IReadOnlyList<(Guid AccountId, decimal Quantity)> split)
+        private static FillShare[] SplitFees(decimal fees, IReadOnlyList<(Guid AccountId, decimal Quantity)> split)
         {
             var total = split.Sum(item => item.Quantity);
             if (total <= 0m)

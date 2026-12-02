@@ -2,13 +2,12 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias server;
-
 namespace AtlasLedger.Persistence.Tests
 {
+    extern alias server;
+
     using System;
     using System.Threading.Tasks;
-    using server::AtlasLedger.Model.Primary;
     using server::AtlasLedger.Server.Persistence;
     using Xunit;
     using Ledger = server::AtlasLedger.Model.Ledger;
@@ -27,7 +26,7 @@ namespace AtlasLedger.Persistence.Tests
         public async Task RecoveryDrillsLoadEveryTenantAsItWas()
         {
             var token = TestContext.Current.CancellationToken;
-            ILedgerDatabase database = new InMemoryLedgerDatabase();
+            var database = new InMemoryLedgerDatabase();
             var ledger = new Ledger { UsesWriteBehind = true };
             for (var seed = 1; seed <= 6; seed++)
             {

@@ -40,16 +40,4 @@ namespace AtlasLedger.Server.Brokers
         /// </summary>
         public bool SimulateSchwab { get; set; }
     }
-
-    /// <summary>
-    /// When the simulated broker fills an order.
-    /// </summary>
-    public enum SimulatedFills
-    {
-        /// <summary>At once, at the latest price.</summary>
-        Immediately,
-
-        /// <summary>At the next close after the order was placed.</summary>
-        AtNextClose,
-    }
 }

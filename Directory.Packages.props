@@ -34,6 +34,8 @@
     -->
     <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="11.0.0" />
     <PackageVersion Include="Quartz" Version="4.7.3" />
+    <!-- Code analysis, in every project (Directory.Build.props). -->
+    <GlobalPackageReference Include="StyleCop.Analyzers" Version="1.3.180" />
     <!-- Tests: xunit.v3 on Microsoft Testing Platform v2, opted into by global.json. -->
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
   </ItemGroup>

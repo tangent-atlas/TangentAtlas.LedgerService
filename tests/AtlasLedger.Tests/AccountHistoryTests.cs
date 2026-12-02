@@ -2,11 +2,11 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias client;
-extern alias server;
-
 namespace AtlasLedger.Tests
 {
+    extern alias client;
+    extern alias server;
+
     using System;
     using System.Collections.Concurrent;
     using System.Collections.Generic;
@@ -20,7 +20,6 @@ namespace AtlasLedger.Tests
     using server::AtlasLedger.Model.Primary;
     using server::AtlasLedger.Server.Brokers;
     using server::AtlasLedger.Server.Holdings;
-    using EffectivePrice = server::AtlasLedger.Server.Holdings.EffectivePrice;
     using server::AtlasLedger.Server.Jobs;
     using server::AtlasLedger.Server.Market;
     using Xunit;

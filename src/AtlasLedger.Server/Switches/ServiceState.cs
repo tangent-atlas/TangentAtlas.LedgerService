@@ -39,6 +39,7 @@ namespace AtlasLedger.Server.Switches
         public static ServiceState From(ServiceSwitch serviceSwitch)
         {
             ArgumentNullException.ThrowIfNull(serviceSwitch);
+
             // On with no end reads as on, with no time to turn off.
             var onUntil = serviceSwitch.OnUntil;
             return new ServiceState { Name = serviceSwitch.Name, Description = serviceSwitch.Description, IsOn = onUntil is not null, OnUntil = onUntil == DateTimeOffset.MaxValue ? null : onUntil };

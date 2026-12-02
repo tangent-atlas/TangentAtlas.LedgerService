@@ -8,28 +8,6 @@ namespace AtlasLedger.Client.Api
     using System.Net.Http;
 
     /// <summary>
-    /// Which program is connecting: each has its own registration and signs in its own way.
-    /// </summary>
-    public enum ClientProgram
-    {
-        /// <summary>
-        /// The script loader: a tool, write-only, signing in as itself with the certificate.
-        /// </summary>
-        ScriptLoader,
-
-        /// <summary>
-        /// The operator console: a tool that reads, exports and switches services, signing in as itself with the
-        /// certificate.
-        /// </summary>
-        Operator,
-
-        /// <summary>
-        /// access-test: a person, signing in through the browser.
-        /// </summary>
-        AccessTest,
-    }
-
-    /// <summary>
     /// A program's connection to a server: the address, and an API client signed in the program's way.  For the settings
     /// file's server, real sign-in; for any other server, such as one on this computer, development sign-in.
     /// </summary>

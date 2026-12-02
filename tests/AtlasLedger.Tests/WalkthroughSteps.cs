@@ -2,10 +2,10 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias client;
-
 namespace AtlasLedger.Tests
 {
+    extern alias client;
+
     using System;
     using System.IO;
     using System.Linq;
@@ -40,6 +40,7 @@ namespace AtlasLedger.Tests
             using var output = new StringWriter();
             var passed = true;
             var (firmA, firmB, firmC) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+
             // Turn on only what is off, and turn off afterwards only what was turned on here: a service the server started on
             // (the rules engine, by default) stays on.
             var wereOff = (await operatorApi.GetServicesAsync(cancellationToken)).Where(service => !service.IsOn).Select(service => service.Name).ToList();

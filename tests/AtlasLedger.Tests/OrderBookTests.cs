@@ -2,18 +2,16 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias server;
-
 namespace AtlasLedger.Tests
 {
+    extern alias server;
+
     using System;
     using System.Collections.Generic;
     using System.Linq;
     using AtlasLedger.Model;
     using server::AtlasLedger.Model;
     using server::AtlasLedger.Model.Primary;
-    using server::AtlasLedger.Server.Holdings;
-    using EffectivePrice = server::AtlasLedger.Server.Holdings.EffectivePrice;
     using server::AtlasLedger.Server.Orders;
     using Xunit;
 
@@ -125,8 +123,8 @@ namespace AtlasLedger.Tests
 
             // The rest of the first filled at another price: nothing is working.
             var done = OrderBook.State(order, [first, second, Accepted(first), partFill, Fill(order.OrderId, first.BrokerOrderId, 35m, price: 12m), Rejected(second)], null);
-            var leg = done.BrokerOrders.First().Legs.Single();
-            Assert.Equal((BrokerOrderStatus.Filled, 60m, 0m), (done.BrokerOrders.First().Status, leg.Filled, leg.Open));
+            var leg = done.BrokerOrders[0].Legs.Single();
+            Assert.Equal((BrokerOrderStatus.Filled, 60m, 0m), (done.BrokerOrders[0].Status, leg.Filled, leg.Open));
             Assert.Equal(((25m * 10m) + (35m * 12m)) / 60m, leg.AveragePrice);
             Assert.False(done.IsWorking);
 
@@ -140,13 +138,15 @@ namespace AtlasLedger.Tests
         public void AReplacedOrderIsDoneAndItsReplacementCarriesTheChain()
         {
             var original = Order(Instruction.Buy, (AccountA, 100m));
-            var replacement = Stamp(new OrderReplacedEvent
-            {
-                OrderId = Guid.NewGuid(),
-                Replaces = original.OrderId,
-                Origin = OrderOrigin.Manual,
-                Legs = [new OrderLeg(1, Stock, Instruction.Buy, [new AllocationItem(AccountA, 80m)])],
-            }, correlationId: original.OrderId);
+            var replacement = Stamp(
+                new OrderReplacedEvent
+                {
+                    OrderId = Guid.NewGuid(),
+                    Replaces = original.OrderId,
+                    Origin = OrderOrigin.Manual,
+                    Legs = [new OrderLeg(1, Stock, Instruction.Buy, [new AllocationItem(AccountA, 80m)])],
+                },
+                correlationId: original.OrderId);
 
             var old = OrderBook.State(original, [], replacement);
             Assert.Equal((OrderStatus.Replaced, replacement.OrderId, true), (old.Status, old.ReplacedBy!.Value, old.IsFinished));

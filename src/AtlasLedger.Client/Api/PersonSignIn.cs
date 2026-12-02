@@ -50,6 +50,39 @@ namespace AtlasLedger.Client.Api
         }
 
         /// <summary>
+        /// Gets the file that remembers the sign-in between runs.
+        /// </summary>
+        public string CachePath => Path.Combine(this.cacheDirectory, this.cacheName);
+
+        /// <summary>
+        /// Reads the issuer and object ID from an access token's claims.  The token is not validated here: the server
+        /// validates every token it receives.
+        /// </summary>
+        /// <param name="token">The token.</param>
+        /// <returns>The issuer and the subject.</returns>
+        public static (string Issuer, string Subject) ReadIdentity(string token)
+        {
+            ArgumentNullException.ThrowIfNull(token);
+            var parts = token.Split('.');
+            if (parts.Length < 2)
+            {
+                throw new FormatException("The access token is not a JSON web token.");
+            }
+
+            var payload = parts[1].Replace('-', '+').Replace('_', '/');
+            payload = payload.PadRight(payload.Length + ((4 - (payload.Length % 4)) % 4), '=');
+            using var claims = JsonDocument.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(payload)));
+            var issuer = claims.RootElement.TryGetProperty("iss", out var iss) ? iss.GetString() : null;
+            var subject = claims.RootElement.TryGetProperty("oid", out var oid) ? oid.GetString() : null;
+            if (string.IsNullOrEmpty(issuer) || string.IsNullOrEmpty(subject))
+            {
+                throw new FormatException("The access token has no issuer (iss) or object ID (oid).");
+            }
+
+            return (issuer, subject);
+        }
+
+        /// <summary>
         /// Gets an access token: silently from the remembered sign-in when there is one, otherwise by opening the browser.
         /// </summary>
         /// <param name="cancellationToken">Cancels the sign-in.</param>
@@ -90,11 +123,6 @@ namespace AtlasLedger.Client.Api
         }
 
         /// <summary>
-        /// Gets the file that remembers the sign-in between runs.
-        /// </summary>
-        public string CachePath => Path.Combine(this.cacheDirectory, this.cacheName);
-
-        /// <summary>
         /// Forgets the remembered sign-in completely: every account and its tokens, and then the cache file itself, so the
         /// next run opens the browser.
         /// </summary>
@@ -115,34 +143,6 @@ namespace AtlasLedger.Client.Api
             }
 
             return forgotten;
-        }
-
-        /// <summary>
-        /// Reads the issuer and object ID from an access token's claims.  The token is not validated here: the server
-        /// validates every token it receives.
-        /// </summary>
-        /// <param name="token">The token.</param>
-        /// <returns>The issuer and the subject.</returns>
-        public static (string Issuer, string Subject) ReadIdentity(string token)
-        {
-            ArgumentNullException.ThrowIfNull(token);
-            var parts = token.Split('.');
-            if (parts.Length < 2)
-            {
-                throw new FormatException("The access token is not a JSON web token.");
-            }
-
-            var payload = parts[1].Replace('-', '+').Replace('_', '/');
-            payload = payload.PadRight(payload.Length + ((4 - (payload.Length % 4)) % 4), '=');
-            using var claims = JsonDocument.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(payload)));
-            var issuer = claims.RootElement.TryGetProperty("iss", out var iss) ? iss.GetString() : null;
-            var subject = claims.RootElement.TryGetProperty("oid", out var oid) ? oid.GetString() : null;
-            if (string.IsNullOrEmpty(issuer) || string.IsNullOrEmpty(subject))
-            {
-                throw new FormatException("The access token has no issuer (iss) or object ID (oid).");
-            }
-
-            return (issuer, subject);
         }
 
         /// <summary>

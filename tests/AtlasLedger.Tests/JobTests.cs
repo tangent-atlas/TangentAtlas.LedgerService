@@ -2,11 +2,11 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias client;
-extern alias server;
-
 namespace AtlasLedger.Tests
 {
+    extern alias client;
+    extern alias server;
+
     using System;
     using System.IO;
     using System.Linq;
@@ -19,12 +19,12 @@ namespace AtlasLedger.Tests
     using client::AtlasLedger.Model;
     using Microsoft.Extensions.DependencyInjection;
     using Quartz;
-    using JobRunStatus = AtlasLedger.Model.JobRunStatus;
     using server::AtlasLedger.Server;
     using server::AtlasLedger.Server.Jobs;
     using server::AtlasLedger.Server.Persistence;
     using Xunit;
     using Commands = client::AtlasLedger.Client.Commands;
+    using JobRunStatus = AtlasLedger.Model.JobRunStatus;
 
     /// <summary>
     /// Jobs: tasks and services, found by their keys; each tenant's schedules turn them off, on, or on a schedule, and act

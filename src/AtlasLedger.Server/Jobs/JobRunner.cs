@@ -11,6 +11,7 @@ namespace AtlasLedger.Server.Jobs
     using System.Threading.Tasks;
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
+    using AtlasLedger.Server.Diagnostics;
     using Microsoft.Extensions.DependencyInjection;
     using Microsoft.Extensions.Logging;
     using Microsoft.Extensions.Options;
@@ -40,6 +41,9 @@ namespace AtlasLedger.Server.Jobs
 
         private readonly ILogger<JobRunner> logger;
 
+        /// <summary>A job that keeps failing is logged once, then once an hour; each run is recorded as a JobRun row anyway.</summary>
+        private readonly RepeatedProblems problems;
+
         private readonly CancellationTokenSource stopping = new CancellationTokenSource();
 
         private readonly Lock gate = new Lock();
@@ -64,6 +68,7 @@ namespace AtlasLedger.Server.Jobs
             this.options = options.Value;
             this.timeProvider = timeProvider;
             this.logger = logger;
+            this.problems = new RepeatedProblems(timeProvider);
         }
 
         /// <summary>
@@ -275,6 +280,11 @@ namespace AtlasLedger.Server.Jobs
                 var task = (ITenantJob)ActivatorUtilities.CreateInstance(this.services, job.Type);
                 var outcome = await task.RunAsync(tenantId, cancellationToken).ConfigureAwait(false);
                 this.LogRan(tenantId, job.Key, outcome);
+                if (this.problems.Cleared($"job:{tenantId}:{job.Key}"))
+                {
+                    this.LogSucceedsAgain(tenantId, job.Key);
+                }
+
                 return (JobRunStatus.Succeeded, outcome);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -284,7 +294,11 @@ namespace AtlasLedger.Server.Jobs
             }
             catch (Exception exception)
             {
-                this.LogFailed(exception, tenantId, job.Key);
+                if (this.problems.ShouldLog($"job:{tenantId}:{job.Key}"))
+                {
+                    this.LogFailed(exception, tenantId, job.Key);
+                }
+
                 return (JobRunStatus.Failed, $"Failed: {exception.Message}");
             }
         }
@@ -313,7 +327,10 @@ namespace AtlasLedger.Server.Jobs
                 catch (Exception exception)
                 {
                     failure = exception.Message;
-                    this.LogServiceFailed(exception, tenantId, job.Key);
+                    if (this.problems.ShouldLog($"service:{tenantId}:{job.Key}"))
+                    {
+                        this.LogServiceFailed(exception, tenantId, job.Key);
+                    }
                 }
 
                 if (failure is null)
@@ -420,25 +437,28 @@ namespace AtlasLedger.Server.Jobs
             }
         }
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Jobs, tenant {TenantId}: {Job} ran: {Outcome}")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Jobs, tenant {TenantId}: {Job} ran: {Outcome}")]
         private partial void LogRan(Guid tenantId, string job, string outcome);
 
-        [LoggerMessage(Level = LogLevel.Warning, Message = "Jobs, tenant {TenantId}: {Job} cancelled.")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Jobs, tenant {TenantId}: {Job} cancelled.")]
         private partial void LogCancelled(Guid tenantId, string job);
 
-        [LoggerMessage(Level = LogLevel.Error, Message = "Jobs, tenant {TenantId}: {Job} failed.")]
+        [LoggerMessage(Level = LogLevel.Error, Message = "Jobs, tenant {TenantId}: {Job} failed. Logged again in an hour if it goes on; every run is in JobRun.")]
         private partial void LogFailed(Exception exception, Guid tenantId, string job);
 
-        [LoggerMessage(Level = LogLevel.Warning, Message = "Jobs, tenant {TenantId}: {Job} skipped: it is still running.")]
+        [LoggerMessage(Level = LogLevel.Information, Message = "Jobs, tenant {TenantId}: {Job} succeeds again.")]
+        private partial void LogSucceedsAgain(Guid tenantId, string job);
+
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Jobs, tenant {TenantId}: {Job} skipped: it is still running.")]
         private partial void LogSkipped(Guid tenantId, string job);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Jobs, tenant {TenantId}: service {Job} started.")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Jobs, tenant {TenantId}: service {Job} started.")]
         private partial void LogServiceStarted(Guid tenantId, string job);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Jobs, tenant {TenantId}: service {Job} stopped.")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Jobs, tenant {TenantId}: service {Job} stopped.")]
         private partial void LogServiceStopped(Guid tenantId, string job);
 
-        [LoggerMessage(Level = LogLevel.Error, Message = "Jobs, tenant {TenantId}: service {Job} failed; it will be started again.")]
+        [LoggerMessage(Level = LogLevel.Error, Message = "Jobs, tenant {TenantId}: service {Job} failed; it is started again. Logged again in an hour if it goes on.")]
         private partial void LogServiceFailed(Exception exception, Guid tenantId, string job);
 
         [LoggerMessage(Level = LogLevel.Error, Message = "Jobs, tenant {TenantId}: a run could not be recorded.")]

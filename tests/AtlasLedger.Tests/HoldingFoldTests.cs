@@ -2,10 +2,10 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias server;
-
 namespace AtlasLedger.Tests
 {
+    extern alias server;
+
     using System;
     using System.Collections.Generic;
     using System.Linq;
@@ -13,8 +13,8 @@ namespace AtlasLedger.Tests
     using server::AtlasLedger.Model;
     using server::AtlasLedger.Model.Primary;
     using server::AtlasLedger.Server.Holdings;
-    using EffectivePrice = server::AtlasLedger.Server.Holdings.EffectivePrice;
     using Xunit;
+    using EffectivePrice = server::AtlasLedger.Server.Holdings.EffectivePrice;
 
     /// <summary>
     /// The fold that turns a holding's transaction lines into its state, prices, market value with both factors, and the
@@ -24,7 +24,7 @@ namespace AtlasLedger.Tests
     {
         private static readonly Guid Account = Guid.Parse("00000000-0000-0000-0000-00000000000a");
 
-        private static readonly AccountFact Holder = new AccountFact(new AccountDto { AccountId = Account, AccountType = AccountType.Brokerage});
+        private static readonly AccountFact Holder = new AccountFact(new AccountDto { AccountId = Account, AccountType = AccountType.Brokerage });
 
         private static readonly AssetFact Stock = AssetOf(Guid.Parse("00000000-0000-0000-0000-00000000000b"), AssetType.Equity, ValueFactor.One, ValueFactor.One);
 

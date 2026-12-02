@@ -2,11 +2,11 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias client;
-extern alias server;
-
 namespace AtlasLedger.Tests
 {
+    extern alias client;
+    extern alias server;
+
     using System;
     using System.Collections.Generic;
     using System.Linq;
@@ -14,7 +14,6 @@ namespace AtlasLedger.Tests
     using System.Net.Http;
     using System.Net.Http.Headers;
     using System.Security.Cryptography;
-    using System.Threading;
     using System.Threading.Tasks;
     using AtlasLedger.Model;
     using client::AtlasLedger.Client.Api;
@@ -47,13 +46,13 @@ namespace AtlasLedger.Tests
 
         private const string OperatorClientId = "00000000-0000-0000-0000-0000000000b4";
 
-        private static readonly string[] LoaderPermissions = { "Ledger.Write", "Users.Write", "Dossier.Write" };
-
-        private static readonly string[] OperatorPermissions = { "Ledger.Read", "Users.Read", "Services.Manage" };
-
         private const string DevelopmentCallerToolClientId = "22222222-2222-2222-2222-222222222222";
 
         private const string MemberObjectId = "00000000-0000-0000-0000-0000000000c3";
+
+        private static readonly string[] LoaderPermissions = { "Ledger.Write", "Users.Write", "Dossier.Write" };
+
+        private static readonly string[] OperatorPermissions = { "Ledger.Read", "Users.Read", "Services.Manage" };
 
         private readonly Server server;
 
@@ -215,8 +214,8 @@ namespace AtlasLedger.Tests
         private static LedgerScript Firm() => new LedgerScript()
             .Insert("Node", new NodeDto { NodeId = Guid.Parse("5a000000-0000-0000-0000-000000000001"), DisplayName = "Smith Trust", FullName = "Smith Family Trust", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
             .Insert("Node", new NodeDto { NodeId = Guid.Parse("5a000000-0000-0000-0000-000000000002"), DisplayName = "Lee 401k", FullName = "Lee Family 401(k) Plan", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
-            .Insert("Account", new AccountDto { AccountId = Guid.Parse("5a000000-0000-0000-0000-000000000001"), AccountType = AccountType.Brokerage})
-            .Insert("Account", new AccountDto { AccountId = Guid.Parse("5a000000-0000-0000-0000-000000000002"), AccountType = AccountType.Brokerage})
+            .Insert("Account", new AccountDto { AccountId = Guid.Parse("5a000000-0000-0000-0000-000000000001"), AccountType = AccountType.Brokerage })
+            .Insert("Account", new AccountDto { AccountId = Guid.Parse("5a000000-0000-0000-0000-000000000002"), AccountType = AccountType.Brokerage })
             .Insert("User", new UserDto { UserId = Guid.Parse("5a000000-0000-0000-0000-0000000000a1"), IdentityIssuer = Authority, IdentitySubject = MemberObjectId });
 
         private static async Task<HttpStatusCode> StatusOf(Func<Task> call)

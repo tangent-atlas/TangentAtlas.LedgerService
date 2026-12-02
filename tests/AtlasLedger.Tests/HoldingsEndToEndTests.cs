@@ -2,10 +2,10 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias client;
-
 namespace AtlasLedger.Tests
 {
+    extern alias client;
+
     using System;
     using System.Collections.Generic;
     using System.IO;
@@ -397,6 +397,7 @@ namespace AtlasLedger.Tests
 
             Assert.Equal(2, sync.Partition.Edges.Count);
             Assert.Equal(Joe10Account.ModelId, sync.Partition.Portfolios.Single().ModelId);
+
             // Its books in the one currency its account holds (dollars, its base): the same as the account's.
             var account = sync.Partition.AccountStatistics.Single();
             var portfolio = sync.Partition.PortfolioStatistics.Single();

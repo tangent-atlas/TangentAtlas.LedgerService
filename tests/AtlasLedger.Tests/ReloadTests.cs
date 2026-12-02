@@ -2,10 +2,10 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias client;
-
 namespace AtlasLedger.Tests
 {
+    extern alias client;
+
     using System;
     using System.IO;
     using System.Linq;
@@ -117,7 +117,7 @@ namespace AtlasLedger.Tests
             var partition = replica.FindPartition(tenantId) ?? throw new InvalidOperationException("The Replica has no copy of the tenant.");
             lock (partition.SyncRoot)
             {
-                return partition.Accounts.Count();
+                return partition.Accounts.Count;
             }
         }
     }

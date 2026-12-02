@@ -9,20 +9,10 @@ namespace AtlasLedger.Server.Orders
     using System.Collections.Generic;
     using System.Linq;
     using AtlasLedger.Model;
-    using AtlasLedger.Model.Primary;
     using AtlasLedger.Server.Events;
     using AtlasLedger.Server.Holdings;
     using Bellerophon.Rules;
     using Microsoft.Extensions.Logging;
-
-    /// <summary>
-    /// What one run of the order generator did for a tenant.
-    /// </summary>
-    /// <param name="Orders">Orders written: one per asset and side, aggregating every account that wants it.</param>
-    /// <param name="BrokerOrders">Broker orders written: one per account in each order.</param>
-    /// <param name="Waiting">Accounts left out because a price was missing or stale.</param>
-    /// <param name="Reason">Why nothing was written, when nothing could be.</param>
-    public sealed record GeneratedOrders(int Orders, int BrokerOrders, int Waiting, string? Reason);
 
     /// <summary>
     /// Turns the rules' proposed allocations into orders: when a tenant's GenerateOrders job runs (its schedule, while the
@@ -150,8 +140,7 @@ namespace AtlasLedger.Server.Orders
             }
         }
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Order generator, tenant {TenantId}: {Orders} order(s), {BrokerOrders} broker order(s); {Waiting} account(s) waiting for prices.")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Order generator, tenant {TenantId}: {Orders} order(s), {BrokerOrders} broker order(s); {Waiting} account(s) waiting for prices.")]
         private partial void LogGenerated(Guid tenantId, int orders, int brokerOrders, int waiting);
-
     }
 }

@@ -25,7 +25,7 @@ namespace AtlasLedger.Client.Scripts
         /// <param name="sourceSequence">Its order at its source, among events at the same time.</param>
         /// <param name="correlationId">What it belongs to (an order).</param>
         /// <param name="causationId">What caused it.</param>
-        /// <returns>The script.</returns>
+        /// <returns>The same script, for chaining.</returns>
         public static LedgerScript AppendEvent(
             this LedgerScript script,
             LedgerEvent value,

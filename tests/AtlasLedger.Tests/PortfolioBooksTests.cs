@@ -2,10 +2,10 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias server;
-
 namespace AtlasLedger.Tests
 {
+    extern alias server;
+
     using System;
     using System.Collections.Generic;
     using System.Linq;
@@ -152,7 +152,7 @@ namespace AtlasLedger.Tests
             new EdgeFact(new EdgeDto { ChildNodeId = child, ParentNodeId = parent, Position = 0, Since = Monday });
 
         private static IEnumerable<AccountFact> Accounts(params Guid[] ids) =>
-            ids.Select(id => new AccountFact(new AccountDto { AccountId = id, AccountType = AccountType.Brokerage}));
+            ids.Select(id => new AccountFact(new AccountDto { AccountId = id, AccountType = AccountType.Brokerage }));
 
         /// <summary>An account's days from (date, value, flow), with returns measured as the account history does.</summary>
         private static AccountHistory History(Guid accountId, params (DateOnly Date, decimal Value, decimal Flow)[] days)

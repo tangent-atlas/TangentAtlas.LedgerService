@@ -84,6 +84,7 @@ namespace AtlasLedger.Client
             }
 
             var script = await LedgerScript.ReadAsync(path, cancellationToken).ConfigureAwait(false);
+
             // Large scripts load in several batches, since the server limits a batch's size.
             await api.ApplyInBatchesAsync(tenantId, script, cancellationToken: cancellationToken).ConfigureAwait(false);
             output.WriteLine($"Loaded {script.Operations.Count} operation(s) from {path} into {tenantId}.");
@@ -189,9 +190,7 @@ namespace AtlasLedger.Client
             ArgumentNullException.ThrowIfNull(output);
             static string Short(Guid? id) => id is { } value ? value.ToString()[..8] : "-";
             TransactionMessage? Select(TransactionMessage transaction) =>
-                correlationId is null ? transaction
-                : transaction.Events.Where(item => item.CorrelationId == correlationId).ToArray() is { Length: > 0 } events ? transaction with { Events = events }
-                : null;
+                correlationId is null ? transaction : transaction.Events.Where(item => item.CorrelationId == correlationId).ToArray() is { Length: > 0 } events ? transaction with { Events = events } : null;
             void Write(TransactionMessage transaction)
             {
                 if (json)

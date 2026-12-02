@@ -13,56 +13,6 @@ namespace AtlasLedger.Server.Orders
     using EffectivePrice = AtlasLedger.Server.Holdings.EffectivePrice;
 
     /// <summary>
-    /// One trade an account's model calls for now: whole units of one asset, bought or sold.
-    /// </summary>
-    /// <param name="AssetId">The asset.</param>
-    /// <param name="Side">Buy or sell.</param>
-    /// <param name="Quantity">How many units.</param>
-    public sealed record PlannedTrade(Guid AssetId, OrderSide Side, decimal Quantity);
-
-    /// <summary>
-    /// An account's proposed allocations: its share of the trades its portfolio's model calls for now.  Derived from the
-    /// model, the holdings, the prices and the open orders, and kept current by the rules; never saved.  The order generator
-    /// turns them into orders.
-    /// </summary>
-    /// <param name="AccountId">The account.</param>
-    /// <param name="ModelId">Its model.</param>
-    /// <param name="Trades">The trades, none when the portfolio is where its model wants it.</param>
-    /// <param name="IsWaiting">True when a price (or the thermostat's share) is missing or stale in a currency the model
-    /// names, so that currency's trades can't be proposed yet.</param>
-    public sealed record ProposedAllocations(Guid AccountId, Guid ModelId, IReadOnlyList<PlannedTrade> Trades, bool IsWaiting);
-
-    /// <summary>
-    /// The accounts a portfolio's model governs (<c>model-rules.md</c> rule 2): every active account whose nearest portfolio
-    /// with a model is this one.  All of them are counted; only the tradable ones are traded.
-    /// </summary>
-    /// <param name="PortfolioId">The portfolio.</param>
-    /// <param name="ModelId">Its model.</param>
-    /// <param name="Members">Every account it governs, read-only included, in order of ID.</param>
-    /// <param name="Tradable">The ones it may trade (brokerage accounts that aren't read-only), in order of ID.</param>
-    /// <param name="PrimaryAccountId">The portfolio's primary brokerage account: it trades a currency more than one tradable
-    /// account holds (rule 4); null for none.</param>
-    /// <param name="Restricted">The symbols the pool's restrictions name ("Ticker|AAPL", "Currency|BTC"): never bought, and
-    /// sold where held.</param>
-    public sealed record ModelPool(Guid PortfolioId, Guid ModelId, IReadOnlyList<Guid> Members, IReadOnlyList<Guid> Tradable, Guid? PrimaryAccountId = null, IReadOnlySet<string>? Restricted = null);
-
-    /// <summary>
-    /// What a portfolio's model calls for now: each tradable account's trades, and what can't be done.
-    /// </summary>
-    /// <param name="PortfolioId">The portfolio.</param>
-    /// <param name="ModelId">Its model.</param>
-    /// <param name="Accounts">Each tradable account's trades.</param>
-    /// <param name="Flags">The targets that can't be reached, in words, in a fixed order; none when every target can be.</param>
-    public sealed record PoolPlan(Guid PortfolioId, Guid ModelId, IReadOnlyList<ProposedAllocations> Accounts, IReadOnlyList<string> Flags)
-    {
-        /// <summary>An account's share of the plan.</summary>
-        /// <param name="accountId">The account.</param>
-        /// <returns>Its trades; none (not waiting) for an account the plan doesn't trade.</returns>
-        public ProposedAllocations For(Guid accountId) =>
-            this.Accounts.FirstOrDefault(account => account.AccountId == accountId) ?? new ProposedAllocations(accountId, this.ModelId, Array.Empty<PlannedTrade>(), false);
-    }
-
-    /// <summary>
     /// The arithmetic of a rebalance, as plain functions: the rule calls them, the tests call them directly.
     /// </summary>
     /// <remarks>
@@ -403,6 +353,7 @@ namespace AtlasLedger.Server.Orders
                         : fractions.ToDictionary(pair => pair.Key, pair => Math.Round(pair.Value * room / total, 6, MidpointRounding.ToZero));
                 }
             }
+
             var units = new Dictionary<Guid, decimal>();
             foreach (var assetId in securities)
             {

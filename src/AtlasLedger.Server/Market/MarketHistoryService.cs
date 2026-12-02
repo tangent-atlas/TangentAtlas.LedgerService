@@ -13,45 +13,12 @@ namespace AtlasLedger.Server.Market
     using System.Threading.Tasks;
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
+    using AtlasLedger.Server.Diagnostics;
     using AtlasLedger.Server.Jobs;
     using AtlasLedger.Server.Switches;
     using Microsoft.Extensions.Hosting;
     using Microsoft.Extensions.Logging;
     using Microsoft.Extensions.Options;
-
-    /// <summary>
-    /// The market history service's settings.
-    /// </summary>
-    public sealed class MarketHistoryOptions
-    {
-        /// <summary>The configuration section.</summary>
-        public const string SectionName = "MarketHistory";
-
-        /// <summary>The code of the risk-free rate: the 13-week Treasury bill's coupon equivalent (investment yield).</summary>
-        public const string RiskFreeRate = Holdings.AccountHistoryFold.RiskFreeRate;
-
-        /// <summary>Gets or sets the EODHD API token (a secret: user secrets or Key Vault, never in a file).</summary>
-        public string? EodhdApiToken { get; set; }
-
-        /// <summary>Gets or sets EODHD's API address.</summary>
-        public Uri EodhdAddress { get; set; } = new Uri("https://eodhd.com/api/");
-
-        /// <summary>Gets or sets the Treasury's address (its daily bill rates).</summary>
-        public Uri TreasuryAddress { get; set; } = new Uri("https://home.treasury.gov/");
-
-        /// <summary>Gets or sets the time of day in New York after which a day's closes are expected from the vendor.</summary>
-        public TimeOnly ClosesPublishedAfter { get; set; } = new TimeOnly(16, 30);
-
-        /// <summary>Gets or sets how often the service looks for what's missing (the vendor is asked only for what is).</summary>
-        public TimeSpan RefreshInterval { get; set; } = TimeSpan.FromMinutes(1);
-
-        /// <summary>
-        /// Gets or sets how many days before a tenant's first event its history starts: enough for the thermostat's 21
-        /// daily returns (about 30 calendar days) with room for holidays, so a model under a volatility target can trade
-        /// from its first day.
-        /// </summary>
-        public int DaysBeforeFirstEvent { get; set; } = 45;
-    }
 
     /// <summary>
     /// Loads market history into every tenant: for each US ticker it knows, the closes from 45 days before its first event (DaysBeforeFirstEvent),
@@ -75,6 +42,9 @@ namespace AtlasLedger.Server.Market
 
         private readonly ILogger<MarketHistoryService> logger;
 
+        /// <summary>A source or a pass that keeps failing is logged once, then once an hour, not for every ticker on every pass.</summary>
+        private readonly RepeatedProblems problems;
+
         private readonly ConcurrentDictionary<string, Series<DailyClose>> closes = new ConcurrentDictionary<string, Series<DailyClose>>(StringComparer.OrdinalIgnoreCase);
 
         private readonly ConcurrentDictionary<string, Series<CashDividend>> dividends = new ConcurrentDictionary<string, Series<CashDividend>>(StringComparer.OrdinalIgnoreCase);
@@ -85,6 +55,9 @@ namespace AtlasLedger.Server.Market
 
         private readonly SemaphoreSlim partitionCreated = new SemaphoreSlim(0);
 
+        /// <summary>Whether a series failed to load in the pass under way.</summary>
+        private bool loadFailed;
+
         public MarketHistoryService(Ledger ledger, IMarketHistorySource source, IOptions<MarketHistoryOptions> options, ServiceSwitchboard switchboard, TimeProvider timeProvider, ILogger<MarketHistoryService> logger)
         {
             this.ledger = ledger;
@@ -92,6 +65,7 @@ namespace AtlasLedger.Server.Market
             this.options = options.Value;
             this.serviceSwitch = switchboard[ServiceSwitchboard.MarketHistory];
             this.timeProvider = timeProvider;
+            this.problems = new RepeatedProblems(timeProvider);
             this.logger = logger;
         }
 
@@ -108,6 +82,7 @@ namespace AtlasLedger.Server.Market
         /// <returns>A task that completes when the pass is done.</returns>
         public async Task RefreshAsync(CancellationToken cancellationToken)
         {
+            this.loadFailed = false;
             var now = this.timeProvider.GetUtcNow();
             var latest = MarketCalendar.LatestClosedDay(now, this.options.ClosesPublishedAfter);
             var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, MarketCalendar.Zone).DateTime);
@@ -147,6 +122,11 @@ namespace AtlasLedger.Server.Market
             {
                 this.LogPublished(published, needs.Count, from, latest);
             }
+
+            if (!this.loadFailed && this.problems.Cleared("load"))
+            {
+                this.LogLoadsSucceed();
+            }
         }
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -165,10 +145,17 @@ namespace AtlasLedger.Server.Market
                     try
                     {
                         await this.RefreshAsync(stoppingToken).ConfigureAwait(false);
+                        if (this.problems.Cleared("pass"))
+                        {
+                            this.LogPassesSucceed();
+                        }
                     }
                     catch (Exception exception) when (exception is not OperationCanceledException)
                     {
-                        this.LogPassFailed(exception);
+                        if (this.problems.ShouldLog("pass"))
+                        {
+                            this.LogPassFailed(exception);
+                        }
                     }
 
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -207,6 +194,19 @@ namespace AtlasLedger.Server.Market
                     .Distinct()
                     .ToArray();
                 return (partition, from, tickers);
+            }
+        }
+
+        private static T[] Items<T>(ConcurrentDictionary<string, Series<T>> cache, string key)
+        {
+            if (!cache.TryGetValue(key, out var series))
+            {
+                return [];
+            }
+
+            lock (series)
+            {
+                return series.Items.ToArray();
             }
         }
 
@@ -254,7 +254,11 @@ namespace AtlasLedger.Server.Market
             }
             catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
             {
-                this.LogLoadFailed(ticker, "closes", exception.Message);
+                this.loadFailed = true;
+                if (this.problems.ShouldLog("load"))
+                {
+                    this.LogLoadFailed(ticker, "closes", exception.Message);
+                }
             }
         }
 
@@ -285,7 +289,11 @@ namespace AtlasLedger.Server.Market
             }
             catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException or TaskCanceledException)
             {
-                this.LogLoadFailed(key, typeof(T).Name, exception.Message);
+                this.loadFailed = true;
+                if (this.problems.ShouldLog("load"))
+                {
+                    this.LogLoadFailed(key, typeof(T).Name, exception.Message);
+                }
             }
         }
 
@@ -320,7 +328,7 @@ namespace AtlasLedger.Server.Market
                 }
 
                 // The latest close is the ticker's price, unless something fresher (a live feed) has priced it since.
-                if (last is not null && (partition.FindPrice(SymbolScheme.Ticker, ticker, currency) is not { } price || price.AsOf < MarketCalendar.CloseTime(last.Date) || partition.FindSymbol(SymbolScheme.Ticker, ticker, CurrencyCode.PlayMoney) is not null && partition.FindPrice(SymbolScheme.Ticker, ticker, CurrencyCode.PlayMoney) is null))
+                if (last is not null && (partition.FindPrice(SymbolScheme.Ticker, ticker, currency) is not { } price || price.AsOf < MarketCalendar.CloseTime(last.Date) || (partition.FindSymbol(SymbolScheme.Ticker, ticker, CurrencyCode.PlayMoney) is not null && partition.FindPrice(SymbolScheme.Ticker, ticker, CurrencyCode.PlayMoney) is null)))
                 {
                     PlayMoneyPrices.Publish(partition, new Price { Scheme = SymbolScheme.Ticker, Code = ticker, Currency = currency, Last = last.Close, AsOf = MarketCalendar.CloseTime(last.Date) });
                 }
@@ -347,29 +355,22 @@ namespace AtlasLedger.Server.Market
             return count;
         }
 
-        private static IReadOnlyList<T> Items<T>(ConcurrentDictionary<string, Series<T>> cache, string key)
-        {
-            if (!cache.TryGetValue(key, out var series))
-            {
-                return [];
-            }
-
-            lock (series)
-            {
-                return series.Items.ToArray();
-            }
-        }
-
         private void OnPartitionCreated(object? sender, LedgerPartition partition) => this.partitionCreated.Release();
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Market history: published {Count} new value(s) to {Tenants} tenant(s), from {From} through the close of {Latest}.")]
         private partial void LogPublished(int count, int tenants, DateOnly from, DateOnly latest);
 
-        [LoggerMessage(Level = LogLevel.Warning, Message = "Market history: loading {What} for {Key} failed ({Reason}); tried again on the next pass.")]
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Market history: loading failed (first {What} for {Key}: {Reason}); tried again each pass. Logged again in an hour if it goes on.")]
         private partial void LogLoadFailed(string key, string what, string reason);
 
-        [LoggerMessage(Level = LogLevel.Error, Message = "Market history: a pass failed; tried again on the next.")]
+        [LoggerMessage(Level = LogLevel.Information, Message = "Market history: every series loads again.")]
+        private partial void LogLoadsSucceed();
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "Market history: a pass failed; tried again on the next. Logged again in an hour if it goes on.")]
         private partial void LogPassFailed(Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Market history: passes succeed again.")]
+        private partial void LogPassesSucceed();
 
         private sealed class Series<T>
         {

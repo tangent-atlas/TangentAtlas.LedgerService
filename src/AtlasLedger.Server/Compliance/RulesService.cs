@@ -10,6 +10,7 @@ namespace AtlasLedger.Server.Compliance
     using System.Threading.Tasks;
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
+    using AtlasLedger.Server.Diagnostics;
     using AtlasLedger.Server.Holdings;
     using AtlasLedger.Server.Switches;
     using Bellerophon.Rules;
@@ -47,9 +48,12 @@ namespace AtlasLedger.Server.Compliance
 
         private readonly TimeProvider time;
 
-        private bool isRunning;
-
         private readonly ILogger<RulesService> logger;
+
+        /// <summary>A tenant whose cycles keep failing is logged once, then once an hour, not on every cycle.</summary>
+        private readonly RepeatedProblems problems;
+
+        private bool isRunning;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="RulesService"/> class.
@@ -69,6 +73,7 @@ namespace AtlasLedger.Server.Compliance
             this.time = time;
             this.journalWindow = new JournalWindow(this.options.JournalWindow);
             this.logger = logger;
+            this.problems = new RepeatedProblems(time);
         }
 
         /// <inheritdoc/>
@@ -211,6 +216,12 @@ namespace AtlasLedger.Server.Compliance
         private void OnCycleCompleted(object? sender, RulesCycleEventArgs eventArgs)
         {
             var result = eventArgs.Result;
+            if (this.problems.Cleared($"rules:{result.TenantId}"))
+            {
+                this.LogRecovered(result.TenantId);
+            }
+
+            // Each cycle's outcome is routine and can be looked up (the ledger's tables, the event log): debug only.
             if (result.RejectedActions is { } rejected)
             {
                 this.LogRejected(result.TenantId, rejected.Message);
@@ -227,7 +238,13 @@ namespace AtlasLedger.Server.Compliance
             }
         }
 
-        private void OnCycleFailed(object? sender, RulesCycleFailedEventArgs eventArgs) => this.LogFailed(eventArgs.Exception, eventArgs.TenantId);
+        private void OnCycleFailed(object? sender, RulesCycleFailedEventArgs eventArgs)
+        {
+            if (this.problems.ShouldLog($"rules:{eventArgs.TenantId}"))
+            {
+                this.LogFailed(eventArgs.Exception, eventArgs.TenantId);
+            }
+        }
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Rules: switched on until {OnUntil}; {TenantCount} tenant engine(s) running.")]
         private partial void LogSwitchedOn(DateTimeOffset? onUntil, int tenantCount);
@@ -235,16 +252,19 @@ namespace AtlasLedger.Server.Compliance
         [LoggerMessage(Level = LogLevel.Information, Message = "Rules: switched off; {TenantCount} tenant engine(s) stopped.")]
         private partial void LogSwitchedOff(int tenantCount);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Rules for tenant {TenantId}: committed at sequence {Sequence} ({RulesFired} rule firing(s) from {FactChanges} fact change(s)).")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Rules for tenant {TenantId}: committed at sequence {Sequence} ({RulesFired} rule firing(s) from {FactChanges} fact change(s)).")]
         private partial void LogCommitted(Guid tenantId, long sequence, int rulesFired, int factChanges);
 
         [LoggerMessage(Level = LogLevel.Debug, Message = "Rules for tenant {TenantId}: {RulesFired} rule firing(s) from {FactChanges} fact change(s); nothing to commit.")]
         private partial void LogRecomputed(Guid tenantId, int rulesFired, int factChanges);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Rules for tenant {TenantId}: decisions refused ({Reason}); the rules decide again with newer data.")]
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Rules for tenant {TenantId}: decisions refused ({Reason}); the rules decide again with newer data.")]
         private partial void LogRejected(Guid tenantId, string reason);
 
-        [LoggerMessage(Level = LogLevel.Error, Message = "Rules for tenant {TenantId}: a rules cycle failed; the session is rebuilt from a snapshot.")]
+        [LoggerMessage(Level = LogLevel.Error, Message = "Rules for tenant {TenantId}: a rules cycle failed; the session is rebuilt from a snapshot. Logged again in an hour if it goes on.")]
         private partial void LogFailed(Exception exception, Guid tenantId);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Rules for tenant {TenantId}: cycles succeed again.")]
+        private partial void LogRecovered(Guid tenantId);
     }
 }

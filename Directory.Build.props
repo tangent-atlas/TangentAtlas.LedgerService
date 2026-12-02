@@ -14,4 +14,19 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
+  <!--
+    Code analysis for every project in the repository (December 1, 2026): .NET's recommended analyzers and StyleCop
+    Analyzers (a global package reference in Directory.Packages.props), with the naming and style rules in .editorconfig,
+    all reported as errors so the build passes only when the code does.  StyleCop's settings are in stylecop.json.
+  -->
+  <PropertyGroup>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)stylecop.json" Link="stylecop.json" />
+  </ItemGroup>
+
 </Project>

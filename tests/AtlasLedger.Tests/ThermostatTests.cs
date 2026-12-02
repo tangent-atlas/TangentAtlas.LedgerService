@@ -2,10 +2,10 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias server;
-
 namespace AtlasLedger.Tests
 {
+    extern alias server;
+
     using System;
     using System.Collections.Generic;
     using System.Linq;
@@ -55,12 +55,22 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public void TooFewClosesMeansWaiting()
+        public void FewerReturnsThanTheWindowAreMeasuredAsTheyAre()
         {
             var share = Measure(Model(0.15m), [Weight(Spy, 1m)], Closes("SPY", Zigzag(100m, 0.02m, 10)));
 
+            Assert.Null(share.Reason);
+            Assert.InRange(share.Share!.Value, 0.01m, 0.99m);
+            Assert.Equal(Start.AddDays(9), share.Through);
+        }
+
+        [Fact]
+        public void OneReturnIsTooFewToMeasure()
+        {
+            var share = Measure(Model(0.15m), [Weight(Spy, 1m)], Closes("SPY", Zigzag(100m, 0.02m, 2)));
+
             Assert.Null(share.Share);
-            Assert.Contains("needs 21 daily returns", share.Reason, StringComparison.Ordinal);
+            Assert.Contains("needs 2 daily returns", share.Reason, StringComparison.Ordinal);
         }
 
         [Fact]

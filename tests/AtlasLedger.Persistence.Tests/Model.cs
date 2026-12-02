@@ -2,10 +2,10 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias server;
-
 namespace AtlasLedger.Persistence.Tests
 {
+    extern alias server;
+
     using System;
     using System.Collections.Generic;
     using System.Globalization;
@@ -88,11 +88,19 @@ namespace AtlasLedger.Persistence.Tests
         {
             using var transaction = partition.BeginTransaction();
             var described = partition.FindNode(keys.Accounts[1])!;
-            transaction.UpdateNode(Changed(described, dto => { dto.DisplayName = "Renamed"; dto.Description = null; }));
+            transaction.UpdateNode(Changed(described, dto =>
+            {
+                dto.DisplayName = "Renamed";
+                dto.Description = null;
+            }));
             var plain = partition.FindNode(keys.Accounts[0])!;
             transaction.UpdateNode(Changed(plain, dto => dto.Description = "Now described"));
             var member = partition.FindMember(keys.Users[1])!;
-            transaction.UpdateMember(Changed(member, dto => { dto.PersonId = keys.Persons[1]; dto.UserType = UserType.Group; }));
+            transaction.UpdateMember(Changed(member, dto =>
+            {
+                dto.PersonId = keys.Persons[1];
+                dto.UserType = UserType.Group;
+            }));
 
             var alert = partition.Alerts.Single();
             transaction.DeleteAlert(alert.AlertId, alert.RowVersion);
@@ -149,13 +157,21 @@ namespace AtlasLedger.Persistence.Tests
                 case 3:
                     var current = partition.FindNode(node)!;
                     var described = random.Next(2) == 0;
-                    partition.UpdateNode(Changed(current, dto => { dto.DisplayName = "S" + step.ToString(CultureInfo.InvariantCulture); dto.Description = described ? "D" + step.ToString(CultureInfo.InvariantCulture) : null; }));
+                    partition.UpdateNode(Changed(current, dto =>
+                    {
+                        dto.DisplayName = "S" + step.ToString(CultureInfo.InvariantCulture);
+                        dto.Description = described ? "D" + step.ToString(CultureInfo.InvariantCulture) : null;
+                    }));
                     break;
                 case 4:
                     var member = partition.FindMember(keys.Users[random.Next(keys.Users.Count)])!;
                     var person = random.Next(2) == 0 ? (Guid?)null : keys.Persons[random.Next(keys.Persons.Count)];
                     var type = (UserType)random.Next(3);
-                    partition.UpdateMember(Changed(member, dto => { dto.PersonId = person; dto.UserType = type; }));
+                    partition.UpdateMember(Changed(member, dto =>
+                    {
+                        dto.PersonId = person;
+                        dto.UserType = type;
+                    }));
                     break;
                 default:
                     using (var transaction = partition.BeginTransaction())

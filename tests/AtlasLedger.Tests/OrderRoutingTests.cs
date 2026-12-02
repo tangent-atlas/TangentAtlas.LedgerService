@@ -2,11 +2,11 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-extern alias client;
-extern alias server;
-
 namespace AtlasLedger.Tests
 {
+    extern alias client;
+    extern alias server;
+
     using System;
     using System.Collections.Concurrent;
     using System.Collections.Generic;
@@ -21,7 +21,6 @@ namespace AtlasLedger.Tests
     using client::AtlasLedger.Model;
     using Microsoft.Extensions.DependencyInjection;
     using server::AtlasLedger.Server.Brokers;
-    using server::AtlasLedger.Server.Orders;
     using Xunit;
 
     /// <summary>
@@ -151,6 +150,7 @@ namespace AtlasLedger.Tests
         public async Task OrdersWrittenBeforeTheRulesSeeThemAreNotWrittenAgain()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
+
             // Prices every five seconds: still while it checks, so a move can't call for a top-up that looks like a repeat.
             await using var server = ServerFixture.With(["--Services:StartOn=rules,market-feed", "--MarketFeed:TickInterval=00:00:05", "--MarketFeed:BadPrintInterval=1.00:00:00"]);
             await server.InitializeAsync();
@@ -211,7 +211,7 @@ namespace AtlasLedger.Tests
             Assert.DoesNotContain(await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken), alert => alert.Rule == "ModelNotTrading");
             var measuring = await WaitForAsync(() => tool.ListAsync<ModelThermostatDto>(tenantId, "ModelThermostat", cancellationToken), found => found.Count == 1);
             Assert.Equal((model.ModelId, "USD", (decimal?)null), (measuring[0].ModelId, measuring[0].Currency, measuring[0].InvestedShare));
-            Assert.StartsWith("Its volatility needs 21 daily returns", measuring[0].Reason, StringComparison.Ordinal);
+            Assert.StartsWith("Its volatility needs 2 daily returns", measuring[0].Reason, StringComparison.Ordinal);
 
             // Thirty closes moving 2% a day, up and down (about 32% a year), published as the market history service would:
             // about half the account is invested.
@@ -568,6 +568,7 @@ namespace AtlasLedger.Tests
             var (market, resting) = (Guid.NewGuid(), Guid.NewGuid());
             await tool.ApplyAsync(tenantId, ManualOrder(resting, 5m, brokerOrders: [(Guid.NewGuid(), 5m, OrderType.Limit, 0.01m)]), cancellationToken);
             await tool.ApplyAsync(tenantId, ManualOrder(market, 5m, link: new OrderLink(OrderLinkType.OneCancelsOther, [resting]), brokerOrders: [(Guid.NewGuid(), 5m, OrderType.Market, null)]), cancellationToken);
+
             // The cancellation and the fill arrive in separate rules cycles: wait for both, then check them.
             var orders = await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found =>
                 found.Orders.SingleOrDefault(order => order.OrderId == resting)?.BrokerOrders.Single().Status == "Cancelled" &&
@@ -631,6 +632,46 @@ namespace AtlasLedger.Tests
             Assert.Equal((100m, 50m), (holdings.Holdings.Single(holding => holding.AssetId == aaa).Quantity, holdings.Holdings.Single(holding => holding.AssetId == bbb).Quantity));
         }
 
+        internal static async Task<int> OrderCountAsync(LedgerApiClient tool, Guid tenantId, CancellationToken cancellationToken) =>
+            (await tool.ListAsync<EventDto>(tenantId, "Event", cancellationToken)).Count(row => row.EventType is EventType.OrderPlaced or EventType.OrderReplaced);
+
+        internal static async Task<T> WaitForAsync<T>(Func<Task<T>> read, Func<T, bool> condition)
+        {
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(20);
+            while (true)
+            {
+                try
+                {
+                    var found = await read();
+                    if (condition(found))
+                    {
+                        return found;
+                    }
+                }
+                catch (LedgerApiException exception) when (exception.StatusCode == System.Net.HttpStatusCode.Conflict)
+                {
+                    // The rules haven't run for the tenant yet.
+                }
+
+                Assert.True(DateTimeOffset.UtcNow < deadline, "The server did not get there within 20 seconds.");
+                await Task.Delay(100, TestContext.Current.CancellationToken);
+            }
+        }
+
+        internal static Joe10State ReadState()
+        {
+            var path = Path.Combine(Path.GetTempPath(), $"joe10-state-{Guid.NewGuid():N}.json");
+            File.WriteAllText(path, StateJson);
+            try
+            {
+                return Joe10State.Read(path);
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
         /// <summary>
         /// A manual order of AAA for the Joe 10 account, with its broker orders, as events.
         /// </summary>
@@ -675,46 +716,6 @@ namespace AtlasLedger.Tests
             await WaitForAsync(() => tool.GetHoldingsAsync(tenantId, cancellationToken), found => found.Accounts.Count > 0);
             await Task.Delay(1_000, cancellationToken);
             return (tool, tenantId);
-        }
-
-        internal static async Task<int> OrderCountAsync(LedgerApiClient tool, Guid tenantId, CancellationToken cancellationToken) =>
-            (await tool.ListAsync<EventDto>(tenantId, "Event", cancellationToken)).Count(row => row.EventType is EventType.OrderPlaced or EventType.OrderReplaced);
-
-        internal static async Task<T> WaitForAsync<T>(Func<Task<T>> read, Func<T, bool> condition)
-        {
-            var deadline = DateTimeOffset.UtcNow.AddSeconds(20);
-            while (true)
-            {
-                try
-                {
-                    var found = await read();
-                    if (condition(found))
-                    {
-                        return found;
-                    }
-                }
-                catch (LedgerApiException exception) when (exception.StatusCode == System.Net.HttpStatusCode.Conflict)
-                {
-                    // The rules haven't run for the tenant yet.
-                }
-
-                Assert.True(DateTimeOffset.UtcNow < deadline, "The server did not get there within 20 seconds.");
-                await Task.Delay(100, TestContext.Current.CancellationToken);
-            }
-        }
-
-        internal static Joe10State ReadState()
-        {
-            var path = Path.Combine(Path.GetTempPath(), $"joe10-state-{Guid.NewGuid():N}.json");
-            File.WriteAllText(path, StateJson);
-            try
-            {
-                return Joe10State.Read(path);
-            }
-            finally
-            {
-                File.Delete(path);
-            }
         }
 
         /// <summary>

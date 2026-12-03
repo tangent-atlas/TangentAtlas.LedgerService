@@ -305,11 +305,11 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public async Task OneModelTradesPlayMoneyInPlayMoneyListingsBesideDollarsAtSchwab()
+        public async Task ThePrimaryBrokerTradesAndASwitchLeavesTheOldBrokersHoldingsAlone()
         {
-            // The demo's shape (model-rules.md): the Joe 10's Play Money account holds Play Money, Schwab holds dollars, one
-            // model naming both listings.  PMD|AAA and USD|AAA are two securities; each currency is its own pool, and no rate
-            // is consulted.
+            // The demo's shape: the Joe 10's Play Money account holds Play Money, Schwab holds dollars, one model naming both
+            // listings (PMD|AAA and USD|AAA are two securities).  Founder, December 2: the model trades through the portfolio's
+            // primary broker, and every other account is left alone.
             const string PlayMoney = CurrencyCode.PlayMoney;
             var cancellationToken = TestContext.Current.CancellationToken;
             await using var server = ServerFixture.With([.. Trading, "--Broker:SimulateSchwab=true"]);
@@ -337,42 +337,45 @@ namespace AtlasLedger.Tests
                 [new TransactionMessage { TransactionId = Guid.NewGuid(), Events = [EventMessages.From(new CashMovementEvent { AccountId = schwab, TradeDate = since, Method = CashMethod.Ach, Items = [new ActivityItem(Joe10Account.DollarId, 250_000m, 250_000m)] }, Guid.NewGuid(), EventSource.Schwab, "schwab-deposit", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)] }],
                 cancellationToken);
 
-            // Each pool's trades go to the one tradable account holding that currency.
+            // The Play Money account is the primary: it buys the Play Money listings; Schwab is left alone, and the dollar
+            // listings are flagged, not traded.
             var tickers = new[] { "AAA", "BBB" };
             var proposals = await WaitForAsync(
                 () => tool.GetOrdersAsync(tenantId, cancellationToken),
-                found => found.Proposals.Count == 2 && found.Proposals.All(proposal => proposal is { IsWaiting: false, Trades.Count: 2 }));
+                found => found.Proposals.Any(proposal => proposal is { IsWaiting: false, Trades.Count: 2 } && proposal.AccountId == Joe10Account.AccountId));
             Assert.Equal(tickers.Select(ticker => Joe10Account.AssetIdOf(ticker, PlayMoney)).Order(), proposals.Proposals.Single(proposal => proposal.AccountId == Joe10Account.AccountId).Trades.Select(trade => trade.AssetId).Order());
-            Assert.Equal(tickers.Select(Joe10Account.AssetIdOf).Order(), proposals.Proposals.Single(proposal => proposal.AccountId == schwab).Trades.Select(trade => trade.AssetId).Order());
+            Assert.Empty(proposals.Proposals.Single(proposal => proposal.AccountId == schwab).Trades);
+            var alert = await WaitForAsync(
+                async () => (await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken)).FirstOrDefault(item => item.Rule == "ModelTargetsUnreachable"),
+                found => found is not null);
+            Assert.Equal("USD: the primary broker holds no USD, so the model's USD securities aren't traded.", alert!.Detail);
 
-            // Four securities, four orders, each to its account's broker; all fill.
             var generated = await tool.GenerateOrdersAsync(tenantId, cancellationToken);
-            Assert.Equal((4, 4), (generated.Orders, generated.BrokerOrders));
-            await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.Count == 4 && found.Orders.All(order => order.Status == "Filled"));
+            Assert.Equal((2, 2), (generated.Orders, generated.BrokerOrders));
+            await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.Count == 2 && found.Orders.All(order => order.Status == "Filled"));
             var holdings = await WaitForAsync(
                 () => tool.GetHoldingsAsync(tenantId, cancellationToken),
+                found => found.Holdings.Count(holding => holding.AssetType != AssetType.Cash && holding.Quantity > 0m) == 2);
+            var play = holdings.Holdings.Where(holding => holding.AccountId == Joe10Account.AccountId && holding.AssetType != AssetType.Cash).ToDictionary(holding => holding.AssetId, holding => holding.Quantity);
+            Assert.All(holdings.Holdings.Where(holding => holding.AccountId == Joe10Account.AccountId), holding => Assert.Equal((PlayMoney, PlayMoney), (holding.QuoteCurrency, holding.Currency)));
+
+            // Switched to Schwab, with the Play Money account still holding its shares: Schwab buys the dollar listings, and
+            // the Play Money account is left alone (nothing of it is sold).
+            var portfolio = (await tool.ListAsync<PortfolioDto>(tenantId, "Portfolio", cancellationToken)).Single(item => item.PortfolioId == Joe10Account.PortfolioId);
+            await tool.ApplyAsync(tenantId, new LedgerScript().Update("Portfolio", new { portfolio.PortfolioId }, new PortfolioDto { PortfolioId = portfolio.PortfolioId, ModelId = portfolio.ModelId, BaseCurrency = portfolio.BaseCurrency, PrimaryAccountId = schwab, RowVersion = portfolio.RowVersion }), cancellationToken);
+            proposals = await WaitForAsync(
+                () => tool.GetOrdersAsync(tenantId, cancellationToken),
+                found => found.Proposals.Any(proposal => proposal is { IsWaiting: false, Trades.Count: 2 } && proposal.AccountId == schwab));
+            Assert.Equal(tickers.Select(Joe10Account.AssetIdOf).Order(), proposals.Proposals.Single(proposal => proposal.AccountId == schwab).Trades.Select(trade => trade.AssetId).Order());
+            Assert.Empty(proposals.Proposals.Single(proposal => proposal.AccountId == Joe10Account.AccountId).Trades);
+
+            generated = await tool.GenerateOrdersAsync(tenantId, cancellationToken);
+            Assert.Equal((2, 2), (generated.Orders, generated.BrokerOrders));
+            holdings = await WaitForAsync(
+                () => tool.GetHoldingsAsync(tenantId, cancellationToken),
                 found => found.Holdings.Count(holding => holding.AssetType != AssetType.Cash && holding.Quantity > 0m) == 4);
-
-            // The Play Money account holds PMD|AAA and PMD|BBB and spent Play Money; Schwab holds the dollar listings and spent
-            // dollars.  Each account's figures are in the currency of its cash.
-            var play = holdings.Holdings.Where(holding => holding.AccountId == Joe10Account.AccountId).ToArray();
-            Assert.Equal(new[] { Joe10Account.CashIdOf(PlayMoney) }.Concat(tickers.Select(ticker => Joe10Account.AssetIdOf(ticker, PlayMoney))).Order(), play.Select(holding => holding.AssetId).Order());
-            Assert.All(play, holding => Assert.Equal((PlayMoney, PlayMoney), (holding.QuoteCurrency, holding.Currency)));
-            Assert.InRange(play.Single(holding => holding.AssetType == AssetType.Cash).Quantity, 0m, 999_999m);
-            var real = holdings.Holdings.Where(holding => holding.AccountId == schwab).ToArray();
-            Assert.All(real, holding => Assert.Equal((CurrencyCode.UnitedStatesDollar, CurrencyCode.UnitedStatesDollar), (holding.QuoteCurrency, holding.Currency)));
-            Assert.Equal(PlayMoney, holdings.Accounts.Single(account => account.AccountId == Joe10Account.AccountId).Currency);
-            Assert.Equal(CurrencyCode.UnitedStatesDollar, holdings.Accounts.Single(account => account.AccountId == schwab).Currency);
-
-            // Play Money is quoted at the dollar price, one for one; each pool holds the model on its own value (Schwab's is a
-            // quarter of the Play Money pool, within a share's rounding).
-            foreach (var ticker in tickers)
-            {
-                var playShares = play.Single(holding => holding.AssetId == Joe10Account.AssetIdOf(ticker, PlayMoney));
-                var realShares = real.Single(holding => holding.AssetId == Joe10Account.AssetIdOf(ticker));
-                Assert.InRange(realShares.Quantity, (playShares.Quantity / 4m) - 1m, (playShares.Quantity / 4m) + 1m);
-                Assert.NotNull(playShares.Price);
-            }
+            Assert.All(holdings.Holdings.Where(holding => holding.AccountId == schwab), holding => Assert.Equal((CurrencyCode.UnitedStatesDollar, CurrencyCode.UnitedStatesDollar), (holding.QuoteCurrency, holding.Currency)));
+            Assert.Equal(play, holdings.Holdings.Where(holding => holding.AccountId == Joe10Account.AccountId && holding.AssetType != AssetType.Cash).ToDictionary(holding => holding.AssetId, holding => holding.Quantity));
         }
 
         [Fact]
@@ -448,7 +451,7 @@ namespace AtlasLedger.Tests
             var alert = await WaitForAsync(
                 async () => (await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken)).FirstOrDefault(item => item.Rule == "ModelTargetsUnreachable"),
                 found => found is not null);
-            Assert.Equal("USD: more than one brokerage account holds USD; choose a primary brokerage account to trade it.", alert!.Detail);
+            Assert.Equal("USD: the portfolio has more than one brokerage account; choose its primary broker to trade USD.", alert!.Detail);
             Assert.All((await tool.GetOrdersAsync(tenantId, cancellationToken)).Proposals, proposal => Assert.Empty(proposal.Trades));
         }
 

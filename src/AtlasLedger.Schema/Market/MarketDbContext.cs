@@ -46,6 +46,9 @@ namespace AtlasLedger.Schema.Market
         /// <summary>Gets the rankings.</summary>
         public DbSet<MarketRanking> Rankings => this.Set<MarketRanking>();
 
+        /// <summary>Gets the vendors' answers as they came.</summary>
+        public DbSet<MarketVendorAnswer> VendorAnswers => this.Set<MarketVendorAnswer>();
+
         /// <inheritdoc/>
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -102,6 +105,15 @@ namespace AtlasLedger.Schema.Market
                 table.Property(row => row.Name).HasMaxLength(200);
                 table.Property(row => row.Exchange).HasMaxLength(16);
                 table.Property(row => row.MarketValue).HasPrecision(24, 2);
+            });
+
+            modelBuilder.Entity<MarketVendorAnswer>(table =>
+            {
+                table.ToTable("VendorAnswer");
+                table.HasKey(row => new { row.Source, row.Request, row.FetchedAt });
+                table.Property(row => row.Source).HasMaxLength(16);
+                table.Property(row => row.Request).HasMaxLength(400);
+                table.Property(row => row.FetchedAt).HasColumnType("datetime2(3)");
             });
         }
     }

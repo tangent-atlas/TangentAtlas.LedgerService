@@ -21,8 +21,9 @@ namespace AtlasLedger.Server.Orders
     /// hold in that currency, read-only accounts included, at the latest prices.  Each security's target is its fraction of
     /// the pool in whole units, rounded down; a security in that currency the model doesn't name has a target of none.  The
     /// order is the target less everything held and what open orders will still bring or take; an order smaller than the
-    /// band (a fraction of the pool) is skipped.  One account trades each currency (<see cref="TradingAccountFor"/>); every
-    /// other account is counted, never traded.  What it can't do (sell more than it holds, buy more than its cash) is
+    /// band (a fraction of the pool) is skipped.  The portfolio's primary broker trades (<see cref="PrimaryBrokerOf"/>, founder,
+    /// December 2): each currency it holds is traded there (<see cref="TradingAccountFor"/>); every other account is counted,
+    /// never traded.  What it can't do (sell more than it holds, buy more than its cash) is
     /// flagged, and the rest is traded.  Exchange rates never enter it.  A currency the model names nothing in is left
     /// alone.  A currency waits until every security it may trade has a current price (the market's, today).
     /// </remarks>
@@ -259,35 +260,50 @@ namespace AtlasLedger.Server.Orders
         }
 
         /// <summary>
-        /// The one account that trades a currency (<c>model-rules.md</c> rule 4): the only tradable account holding anything in
-        /// it; or, when more than one does, the portfolio's primary brokerage account if it is one of them.  The single place
-        /// a security's account is decided: a customer's map of securities to accounts will be consulted here first.
+        /// The portfolio's primary broker (founder, December 2): the brokerage account the model trades through.  The one the
+        /// portfolio names, when it is one of the tradable accounts; otherwise the only tradable account, when there is just
+        /// one; otherwise none, until the person chooses.
+        /// </summary>
+        /// <param name="tradable">The tradable accounts the model governs.</param>
+        /// <param name="primaryAccountId">The portfolio's primary brokerage account, if it names one.</param>
+        /// <returns>The account, or none.</returns>
+        public static Guid? PrimaryBrokerOf(IReadOnlyList<Guid> tradable, Guid? primaryAccountId)
+        {
+            ArgumentNullException.ThrowIfNull(tradable);
+            return primaryAccountId is { } primary && tradable.Contains(primary) ? primary : tradable.Count == 1 ? tradable[0] : null;
+        }
+
+        /// <summary>
+        /// The one account that trades a currency (<c>model-rules.md</c> rule 4, founder, December 2): the primary broker
+        /// (<see cref="PrimaryBrokerOf"/>), when it holds anything in the currency.  Every other account is left alone: a
+        /// currency the primary holds nothing in is not traded.  The single place a security's account is decided.
         /// </summary>
         /// <param name="currency">The currency.</param>
         /// <param name="tradable">The tradable accounts the model governs, in order of ID.</param>
         /// <param name="held">What the model's accounts hold.</param>
-        /// <param name="primaryAccountId">The portfolio's primary brokerage account, if it has one.</param>
-        /// <returns>The account; or none, with the accounts that hold the currency when there is more than one and no primary
-        /// among them.</returns>
-        public static (Guid? AccountId, IReadOnlyList<Guid> Candidates) TradingAccountFor(string currency, IReadOnlyList<Guid> tradable, IEnumerable<PositionState> held, Guid? primaryAccountId)
+        /// <param name="primaryAccountId">The portfolio's primary brokerage account, if it names one.</param>
+        /// <returns>The account; or none, with why not.</returns>
+        public static (Guid? AccountId, string? Problem) TradingAccountFor(string currency, IReadOnlyList<Guid> tradable, IEnumerable<PositionState> held, Guid? primaryAccountId)
         {
             ArgumentNullException.ThrowIfNull(tradable);
             ArgumentNullException.ThrowIfNull(held);
-            var holding = held.Where(position => position.Quantity != 0m && string.Equals(position.QuoteCurrency, currency, StringComparison.Ordinal)).Select(position => position.AccountId).ToHashSet();
-            var candidates = tradable.Where(holding.Contains).ToArray();
-            return candidates.Length switch
+            if (PrimaryBrokerOf(tradable, primaryAccountId) is not { } primary)
             {
-                1 => (candidates[0], candidates),
-                > 1 when primaryAccountId is { } primary && candidates.Contains(primary) => (primary, candidates),
-                _ => (null, candidates),
-            };
+                return tradable.Count > 1
+                    ? (null, $"{currency}: the portfolio has more than one brokerage account; choose its primary broker to trade {currency}.")
+                    : (null, $"{currency}: no brokerage account to trade {currency}.");
+            }
+
+            return held.Any(position => position.AccountId == primary && position.Quantity != 0m && string.Equals(position.QuoteCurrency, currency, StringComparison.Ordinal))
+                ? (primary, null)
+                : (null, $"{currency}: the primary broker holds no {currency}, so the model's {currency} securities aren't traded.");
         }
 
         /// <summary>One currency's pool: its trades by account and its flags, or null while it waits for a price.</summary>
         private static (IReadOnlyList<(Guid AccountId, PlannedTrade Trade)> Trades, IReadOnlyList<string> Flags)? PlanCurrency(
             string currency,
             IReadOnlyDictionary<Guid, decimal> fractions,
-            (Guid? AccountId, IReadOnlyList<Guid> Candidates) trading,
+            (Guid? AccountId, string? Problem) trading,
             IReadOnlyList<PositionState> held,
             IReadOnlyDictionary<Guid, AssetFact> assets,
             IReadOnlyDictionary<Guid, EffectivePrice> prices,
@@ -299,6 +315,15 @@ namespace AtlasLedger.Server.Orders
             decimal cashMinimum)
         {
             var inCurrency = held.Where(position => string.Equals(position.QuoteCurrency, currency, StringComparison.Ordinal)).ToArray();
+
+            // Not traded here (no primary broker, or one holding none of the currency): flagged when something is held in it,
+            // and never waiting for a price.
+            if (trading.AccountId is not { } accountId)
+            {
+                return inCurrency.Length > 0 && trading.Problem is { } problem
+                    ? (Array.Empty<(Guid, PlannedTrade)>(), [problem])
+                    : (Array.Empty<(Guid, PlannedTrade)>(), Array.Empty<string>());
+            }
 
             // The pool: everything held in the currency, at the latest prices (a holding not traded at its last known price).
             var pool = 0m;
@@ -315,14 +340,6 @@ namespace AtlasLedger.Server.Orders
             if (pool <= 0m)
             {
                 return (Array.Empty<(Guid, PlannedTrade)>(), Array.Empty<string>());
-            }
-
-            // More than one account could trade it, and none is the primary: nothing is traded until the person chooses.
-            if (trading.AccountId is not { } accountId)
-            {
-                return trading.Candidates.Count > 1
-                    ? (Array.Empty<(Guid, PlannedTrade)>(), [$"{currency}: more than one brokerage account holds {currency}; choose a primary brokerage account to trade it."])
-                    : (Array.Empty<(Guid, PlannedTrade)>(), [$"{currency}: no brokerage account holds {currency} to trade it."]);
             }
 
             // The securities: those it names in the currency, and every other security held in it (a target of none); not the

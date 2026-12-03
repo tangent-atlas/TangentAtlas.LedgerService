@@ -57,6 +57,14 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public void TheClientNamesUsWithAnEmailAsTheSecAsks()
+        {
+            using var client = EdgarSharesSource.CreateHttpClient();
+            Assert.Equal(EdgarSharesSource.UserAgent, string.Join(' ', client.DefaultRequestHeaders.GetValues("User-Agent")));
+            Assert.Contains("@", EdgarSharesSource.UserAgent, StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void AnAnswerWithNoSharesIsNoCounts()
         {
             Assert.Empty(EdgarSharesSource.Parse(new MemoryStream(Encoding.UTF8.GetBytes("""{"cik":1,"units":{}}"""))));

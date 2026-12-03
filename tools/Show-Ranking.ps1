@@ -29,12 +29,18 @@
     each company told the SEC on the cover of its 10-Q or 10-K (SEC EDGAR; free, no key, about a minute).  A company
     that differs by more than 5% on any ranking day is marked "≠".  A cross-check only: no ranking uses it.
 
+.PARAMETER Fresh
+    Ask EODHD again even for answers kept in the database and still current (what comes is kept too).  Without it, every
+    answer EODHD gave before is read from market.VendorAnswer: a past day's bulk file and closes for good, fundamentals,
+    splits and the symbol lists for a week.  A rerun then costs only what is new.
+
 .PARAMETER Store
     Keep each ranking's top 150 in the ledger's database (market.Ranking), replacing what was kept for the same day: the
     portfolio page's tiles and Five Year History read them.  Start-LocalLedger.ps1 applies the table's migration.
 
 .PARAMETER Connection
-    The ledger's database, for -Store (the same default as Start-LocalLedger.ps1).
+    The ledger's database (the same default as Start-LocalLedger.ps1): where EODHD's answers are kept and read first,
+    and where -Store keeps the rankings.
 
 .PARAMETER Top
     How many companies to print (default 25; 10 with -Since).
@@ -62,6 +68,7 @@ param(
     [switch]$Audit,
     [switch]$Store,
     [switch]$Edgar,
+    [switch]$Fresh,
     [string]$Connection = 'Server=localhost;Database=AtlasLedger;Trusted_Connection=True;TrustServerCertificate=True',
     [ValidateRange(1, 300)][int]$Top = 0
 )
@@ -79,7 +86,10 @@ if ($env:EODHD_API_TOKEN) {
 $arguments = @('rank')
 if ($Date) { $arguments += '--date', $Date }
 if ($Since) { $arguments += '--since', $Since }
-if ($Store) { $arguments += '--store', 'true', "--ConnectionStrings:Ledger=$Connection" }
+# The database always: EODHD's answers are kept there and read first, so a rerun costs almost nothing (-Fresh asks again).
+$arguments += "--ConnectionStrings:Ledger=$Connection"
+if ($Store) { $arguments += '--store', 'true' }
+if ($Fresh) { $arguments += '--fresh', 'true' }
 if ($Audit) {
     if (-not $Since) { throw '-Audit goes with -Since (the audit covers the companies of every ranking printed).' }
     $arguments += '--audit', 'true'

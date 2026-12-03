@@ -16,7 +16,7 @@ partial class MarketDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261201225606_MarketRanking";
+    public override string LastMigrationId => "20261203014320_MarketVendorAnswer";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -176,6 +176,28 @@ partial class MarketDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Ticker", "Date");
 
                 b.ToTable("Split", "market");
+            });
+
+        modelBuilder.Entity("AtlasLedger.Schema.Market.MarketVendorAnswer", b =>
+            {
+                b.Property<string>("Source")
+                    .HasMaxLength(16)
+                    .HasColumnType("nvarchar(16)");
+
+                b.Property<string>("Request")
+                    .HasMaxLength(400)
+                    .HasColumnType("nvarchar(400)");
+
+                b.Property<DateTime>("FetchedAt")
+                    .HasColumnType("datetime2(3)");
+
+                b.Property<byte[]>("Body")
+                    .IsRequired()
+                    .HasColumnType("varbinary(max)");
+
+                b.HasKey("Source", "Request", "FetchedAt");
+
+                b.ToTable("VendorAnswer", "market");
             });
 #pragma warning restore 612, 618
     }

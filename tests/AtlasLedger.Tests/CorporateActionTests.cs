@@ -184,6 +184,7 @@ namespace AtlasLedger.Tests
                     new CompanyFacts("X", "1", "X", "Common Stock", "US", "NYSE", null, raw, withEvidence, raw[^1].Shares * Factor(splits, raw[^1].Date, DateOnly.MaxValue)),   // as reported
                     Restated(raw, withEvidence, DateOnly.MaxValue),          // a split recorded twice: applied once
                     Mixed(raw, withEvidence, random),                        // restated for some quarters, not others
+                    Through(raw, withEvidence, random),                      // restated through a day: older splits, not newer
                 };
                 views[3] = views[3] with { Splits = [.. withEvidence, .. withEvidence.Take(1)] };
 
@@ -367,6 +368,41 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public void ACountRestatedForAnOlderSplitButNotANewerOneIsReadThroughThatDay()
+        {
+            // Amphenol's shape (December 2, 2026): 2-for-1 on June 12, 2024 and again on September 3, 2026; EODHD's counts
+            // before June 2024 carry the first split and not the second (made-up counts, the vendor's shape).
+            ShareSplit[] splits = [new(new DateOnly(2024, 6, 12), 2m, 1.96m), new(new DateOnly(2026, 9, 3), 2m, 1.95m)];
+            var amphenol = new CompanyFacts(
+                "APH",
+                "820313",
+                "Amphenol Corp",
+                "Common Stock",
+                "United States",
+                "NYSE",
+                new DateOnly(1991, 11, 8),
+                [
+                    new(new DateOnly(2023, 12, 31), 1_200_000_000m),   // restated for June 2024 only
+                    new(new DateOnly(2024, 3, 31), 1_204_000_000m),
+                    new(new DateOnly(2024, 6, 30), 1_206_000_000m),    // as given, after the first split
+                    new(new DateOnly(2025, 6, 30), 1_210_000_000m),
+                    new(new DateOnly(2026, 6, 30), 1_215_000_000m),
+                    new(new DateOnly(2026, 9, 30), 2_430_000_000m),    // after the second
+                ],
+                splits,
+                2_432_000_000m);
+
+            Assert.Equal(600_000_000m, amphenol.SharesOn(new DateOnly(2024, 3, 15)));      // December's, the real count then
+            Assert.Equal(602_000_000m, amphenol.SharesOn(new DateOnly(2024, 4, 15)));      // March's
+            Assert.Equal(1_204_000_000m, amphenol.SharesOn(new DateOnly(2024, 6, 28)));    // after the June split
+            Assert.Equal(1_206_000_000m, amphenol.SharesOn(new DateOnly(2024, 7, 1)));     // no jump overnight
+            Assert.Equal(1_215_000_000m, amphenol.SharesOn(new DateOnly(2026, 9, 2)));
+            Assert.Equal(2_430_000_000m, amphenol.SharesOn(new DateOnly(2026, 10, 1)));
+            Assert.True(amphenol.IsRestatedFor(splits[0]));     // the count before June 2024 already carries that split
+            Assert.False(amphenol.IsRestatedFor(splits[1]));    // the count before September 2026 doesn't carry that one
+        }
+
+        [Fact]
         public void TheAuditNamesASplitNotAppliedAndAShareCountThatJumpsWithNoSplit()
         {
             var company = Company([(Q1, 500_000_000m), (Q2, 1_100_000_000m), (Q3, 1_101_000_000m)], new ShareSplit(new DateOnly(2026, 8, 1), 2m, 1.01m));
@@ -395,7 +431,8 @@ namespace AtlasLedger.Tests
         /// alone can tell the two apart (the audit flags the jump instead).
         /// </summary>
         private static bool Indistinct(List<ShareSplit> splits) =>
-            Enumerable.Range(0, splits.Count).Select(first => splits.Skip(first).Aggregate(1m, (product, split) => product * split.Ratio))
+            Enumerable.Range(0, splits.Count)
+                .SelectMany(first => Enumerable.Range(1, splits.Count - first).Select(length => splits.Skip(first).Take(length).Aggregate(1m, (product, split) => product * split.Ratio)))
                 .Any(product => product != 1m && Math.Abs(Math.Log((double)product)) < Math.Log(1.2));
 
         /// <summary>
@@ -409,6 +446,22 @@ namespace AtlasLedger.Tests
             {
                 restated = random.Next(5) == 0 ? !restated : restated;
                 return restated ? row with { Shares = row.Shares * Factor(splits, row.Date, DateOnly.MaxValue) } : row;
+            }).ToList();
+            return new CompanyFacts("X", "1", "X", "Common Stock", "US", "NYSE", null, counts, splits, raw[^1].Shares * Factor(splits, raw[^1].Date, DateOnly.MaxValue));
+        }
+
+        /// <summary>
+        /// The counts as the vendor sometimes states them: each restated for the splits up to a day and not after it, the
+        /// day changing now and then (Amphenol's March 2024 count carries its June 2024 split, not its September 2026 one).
+        /// </summary>
+        private static CompanyFacts Through(IReadOnlyList<ReportedShares> raw, IReadOnlyList<ShareSplit> splits, Random random)
+        {
+            DateOnly Pick() => new DateOnly(2021, 1, 1).AddDays(random.Next(0, 2400));
+            var through = Pick();
+            var counts = raw.Select(row =>
+            {
+                through = random.Next(6) == 0 ? Pick() : through;
+                return row with { Shares = row.Shares * Factor(splits, row.Date, through) };
             }).ToList();
             return new CompanyFacts("X", "1", "X", "Common Stock", "US", "NYSE", null, counts, splits, raw[^1].Shares * Factor(splits, raw[^1].Date, DateOnly.MaxValue));
         }

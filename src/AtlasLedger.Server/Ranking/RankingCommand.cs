@@ -78,7 +78,11 @@ namespace AtlasLedger.Server.Ranking
             var top = int.Parse(configuration["top"] ?? "25", CultureInfo.InvariantCulture);
             using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
             httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("TangentAtlas-Ledger/1.0");
-            var source = new EodhdRankingSource(httpClient, options);
+            var source = new EodhdRankingSource(httpClient, options)
+            {
+                Answers = configuration.GetConnectionString("Ledger") is { Length: > 0 } connection ? new SqlVendorAnswerStore(connection) : null,
+                Fresh = string.Equals(configuration["fresh"], "true", StringComparison.OrdinalIgnoreCase),
+            };
             var builder = new RankingBuilder(source);
             if (configuration["examine"] is { Length: > 0 } examine)
             {
@@ -93,7 +97,7 @@ namespace AtlasLedger.Server.Ranking
             {
                 var usage = source.Usage();
                 Console.WriteLine();
-                Console.WriteLine($"EODHD: {usage.Sum(row => row.Requests):N0} requests, {usage.Sum(row => row.Calls):N0} API calls ({string.Join(", ", usage.Select(row => $"{row.Endpoint} {row.Requests:N0}×{row.Calls / Math.Max(row.Requests, 1)}"))}).");
+                Console.WriteLine($"EODHD: {usage.Sum(row => row.Requests):N0} requests, {usage.Sum(row => row.Calls):N0} API calls ({string.Join(", ", usage.Select(row => $"{row.Endpoint} {row.Requests:N0}×{row.Calls / Math.Max(row.Requests, 1)}"))}); {source.FromStore:N0} answers from the store{(source.Answers is null ? " (none: no database given)" : string.Empty)}.");
             }
         }
 
@@ -209,9 +213,7 @@ namespace AtlasLedger.Server.Ranking
         private static async Task PrintEdgarAsync(RankingBuilder builder, List<(DateOnly Day, RankedCompany Company)> used, CancellationToken cancellationToken)
         {
             var facts = builder.Companies.ToDictionary(company => company.Code, StringComparer.Ordinal);
-            using var handler = new HttpClientHandler { AutomaticDecompression = System.Net.DecompressionMethods.All };
-            using var httpClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) };
-            httpClient.DefaultRequestHeaders.UserAgent.ParseAdd(EdgarSharesSource.UserAgent);
+            using var httpClient = EdgarSharesSource.CreateHttpClient();
             var edgar = new EdgarSharesSource(httpClient);
             var comparisons = new List<EdgarComparison>();
             var noCik = new SortedSet<string>(StringComparer.Ordinal);

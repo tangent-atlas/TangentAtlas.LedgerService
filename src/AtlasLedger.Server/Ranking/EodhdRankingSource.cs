@@ -22,7 +22,13 @@ namespace AtlasLedger.Server.Ranking
     /// </summary>
     public sealed class EodhdRankingSource : IRankingSource
     {
+        /// <summary>The source's name in the store of vendors' answers.</summary>
+        public const string StoreSource = "EODHD";
+
         private const int Attempts = 6;
+
+        /// <summary>How long a kept answer that can still change serves before it is asked for again.</summary>
+        private static readonly TimeSpan Week = TimeSpan.FromDays(7);
 
         private static readonly HashSet<string> UnitedStates = new(["US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"], StringComparer.OrdinalIgnoreCase);
 
@@ -47,8 +53,51 @@ namespace AtlasLedger.Server.Ranking
             }
         }
 
+        /// <summary>
+        /// Gets or sets the store of the vendor's answers, read before asking the vendor and written after (founder,
+        /// December 2: store the raw data); null asks the vendor every time.
+        /// </summary>
+        public IVendorAnswerStore? Answers { get; set; }
+
+        /// <summary>Gets or sets a value indicating whether to ask the vendor even for answers kept and current (still keeping what comes).</summary>
+        public bool Fresh { get; set; }
+
+        /// <summary>Gets or sets the clock (tests).</summary>
+        public TimeProvider Clock { get; set; } = TimeProvider.System;
+
+        /// <summary>Gets the number of answers served from the store instead of the vendor.</summary>
+        public int FromStore { get; private set; }
+
         /// <summary>Gets or sets the first day a split's closes are fetched to check it (a ranking since 2021 needs none earlier).</summary>
         public DateOnly SplitEvidenceFrom { get; set; } = new(2020, 1, 1);
+
+        /// <summary>
+        /// How long a kept answer serves before the vendor is asked again: an answer about days that have ended never
+        /// changes, so it serves for good (a past day's bulk file; closes to a past day); everything else can (fundamentals,
+        /// splits and the symbol lists the vendor revises; closes running to today), so for a week, or a day for closes
+        /// running to today.
+        /// </summary>
+        /// <param name="path">The request's path ("eod/AAPL.US").</param>
+        /// <param name="query">Its query ("from=2024-06-01&amp;to=2024-06-20").</param>
+        /// <param name="today">Today in New York.</param>
+        /// <returns>The longest age to serve.</returns>
+        public static TimeSpan MaxAge(string path, string query, DateOnly today)
+        {
+            ArgumentNullException.ThrowIfNull(path);
+            ArgumentNullException.ThrowIfNull(query);
+            var endpoint = path.Split('/')[0];
+            var parameters = query.Split('&', StringSplitOptions.RemoveEmptyEntries)
+                .Select(pair => pair.Split('=', 2))
+                .Where(pair => pair.Length == 2)
+                .ToDictionary(pair => pair[0], pair => pair[1], StringComparer.Ordinal);
+            DateOnly? Day(string name) => parameters.TryGetValue(name, out var text) && DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day) ? day : null;
+            return endpoint switch
+            {
+                "eod-bulk-last-day" => Day("date") < today ? TimeSpan.MaxValue : TimeSpan.Zero,
+                "eod" => Day("to") < today ? TimeSpan.MaxValue : TimeSpan.FromDays(1),
+                _ => Week,
+            };
+        }
 
         /// <summary>
         /// The head office's country from the company's address: "US" for the United States, otherwise as the vendor names it,
@@ -312,6 +361,19 @@ namespace AtlasLedger.Server.Ranking
             _ => 1,
         };
 
+        /// <summary>An answer's body as JSON; null for the vendor's "nothing" (kept as the JSON <c>null</c>).</summary>
+        private static JsonDocument? Read(byte[] body)
+        {
+            var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind == JsonValueKind.Null)
+            {
+                document.Dispose();
+                return null;
+            }
+
+            return document;
+        }
+
         private async Task<DateOnly?> FirstCloseAsync(string symbol, CancellationToken cancellationToken)
         {
             using var months = await this.GetAsync($"eod/{symbol}", "period=m&from=1900-01-01", cancellationToken).ConfigureAwait(false);
@@ -342,10 +404,39 @@ namespace AtlasLedger.Server.Ranking
         }
 
         /// <summary>
-        /// One request, retried with backoff when the vendor is throttling or failing.  Null when the vendor has nothing
-        /// (404).  A failure names the path, never the address (it carries the token).
+        /// One request: the kept answer if it is current (<see cref="MaxAge"/>), otherwise the vendor's, kept.  Null when the
+        /// vendor has nothing.
         /// </summary>
         private async Task<JsonDocument?> GetAsync(string path, string query, CancellationToken cancellationToken)
+        {
+            var request = query.Length > 0 ? $"{path}?{query}" : path;
+            if (this.Answers is { } answers && !this.Fresh)
+            {
+                var now = this.Clock.GetUtcNow().UtcDateTime;
+                var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeBySystemTimeZoneId(now, "America/New_York"));
+                if (await answers.LatestAsync(StoreSource, request, cancellationToken).ConfigureAwait(false) is { } kept
+                    && (MaxAge(path, query, today) == TimeSpan.MaxValue || now - kept.FetchedAt <= MaxAge(path, query, today)))
+                {
+                    this.FromStore++;
+                    return Read(kept.Body);
+                }
+            }
+
+            var body = await this.FetchAsync(path, query, cancellationToken).ConfigureAwait(false);
+            if (this.Answers is { } store)
+            {
+                await store.SaveAsync(StoreSource, request, this.Clock.GetUtcNow().UtcDateTime, body, cancellationToken).ConfigureAwait(false);
+            }
+
+            return Read(body);
+        }
+
+        /// <summary>
+        /// One request to the vendor, retried with backoff when it is throttling or failing; its body as it came, or the
+        /// JSON <c>null</c> when the vendor has nothing (404).  A failure names the path, never the address (it carries the
+        /// token).
+        /// </summary>
+        private async Task<byte[]> FetchAsync(string path, string query, CancellationToken cancellationToken)
         {
             var address = new Uri(this.options.EodhdAddress, $"{path}?fmt=json{(query.Length > 0 ? "&" + query : string.Empty)}&api_token={Uri.EscapeDataString(this.options.EodhdApiToken!)}");
             var endpoint = path.Split('/')[0];
@@ -360,7 +451,7 @@ namespace AtlasLedger.Server.Ranking
 
                 if (response.StatusCode == HttpStatusCode.NotFound)
                 {
-                    return null;
+                    return "null"u8.ToArray();
                 }
 
                 if (response.StatusCode == HttpStatusCode.Forbidden)
@@ -370,11 +461,7 @@ namespace AtlasLedger.Server.Ranking
 
                 if (response.IsSuccessStatusCode)
                 {
-                    var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-                    await using (stream.ConfigureAwait(false))
-                    {
-                        return await JsonDocument.ParseAsync(stream, default, cancellationToken).ConfigureAwait(false);
-                    }
+                    return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
                 }
 
                 var retry = response.StatusCode is HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError;

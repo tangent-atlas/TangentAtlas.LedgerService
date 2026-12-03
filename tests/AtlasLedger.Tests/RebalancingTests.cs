@@ -176,14 +176,40 @@ namespace AtlasLedger.Tests
         [Fact]
         public void EachCurrencyIsItsOwnPoolAndNoRateIsConsulted()
         {
-            // Dollars at Schwab and Play Money at the Play Money broker, one model naming both: each pool holds its own
-            // weights.  No rate is given, and none is needed.
+            // Dollars and Play Money in one account, one model naming both: each pool holds its own weights.  No rate is
+            // given, and none is needed.
             var plan = Plan(
                 Weights((Spy, 0.5m), (PlaySpy, 0.25m)),
-                [Position(Schwab, Dollar, 100_000m), Position(Second, PlayMoney, 1_000_000m)]);
+                [Position(Schwab, Dollar, 100_000m), Position(Schwab, PlayMoney, 1_000_000m)]);
 
-            Assert.Equal([(Spy.AssetId, OrderSide.Buy, 100m)], Trades(plan, Schwab));
-            Assert.Equal([(PlaySpy.AssetId, OrderSide.Buy, 500m)], Trades(plan, Second));
+            Assert.Equal([(Spy.AssetId, OrderSide.Buy, 100m), (PlaySpy.AssetId, OrderSide.Buy, 500m)], Trades(plan, Schwab).OrderBy(trade => trade.AssetId == Spy.AssetId ? 0 : 1));
+            Assert.Empty(plan.Flags);
+        }
+
+        [Fact]
+        public void ThePrimaryBrokerTradesAndEveryOtherAccountIsLeftAlone()
+        {
+            // Dollars at Schwab and Play Money at the Play Money broker (founder, December 2: the model trades through the
+            // primary broker).  Schwab the primary: its dollars are traded; the Play Money account is left alone, and the
+            // model's Play Money line is flagged rather than traded.
+            var weights = Weights((Spy, 0.5m), (PlaySpy, 0.25m));
+            var positions = new[] { Position(Schwab, Dollar, 100_000m), Position(Second, PlayMoney, 1_000_000m) };
+            var schwab = Plan(weights, positions, primary: Schwab);
+            Assert.Equal([(Spy.AssetId, OrderSide.Buy, 100m)], Trades(schwab, Schwab));
+            Assert.Empty(Trades(schwab, Second));
+            Assert.Equal(["PMD: the primary broker holds no PMD, so the model's PMD securities aren't traded."], schwab.Flags);
+
+            // Switched to the Play Money broker: the reverse.  Schwab is left alone, whatever it holds.
+            var playMoney = Plan(weights, positions, primary: Second);
+            Assert.Empty(Trades(playMoney, Schwab));
+            Assert.Equal([(PlaySpy.AssetId, OrderSide.Buy, 500m)], Trades(playMoney, Second));
+
+            // Neither chosen: nothing is traded, and the person is asked to choose.
+            var unchosen = Plan(weights, positions);
+            Assert.All(unchosen.Accounts, account => Assert.Empty(account.Trades));
+            Assert.Equal(
+                ["PMD: the portfolio has more than one brokerage account; choose its primary broker to trade PMD.", "USD: the portfolio has more than one brokerage account; choose its primary broker to trade USD."],
+                unchosen.Flags);
         }
 
         [Fact]
@@ -192,9 +218,11 @@ namespace AtlasLedger.Tests
             // A dollar-only model over an account of Play Money and PMD|SPY: nothing in Play Money is sold.
             var plan = Plan(
                 Weights((Spy, 0.5m)),
-                [Position(Schwab, Dollar, 100_000m), Position(Second, PlaySpy, 100m), Position(Second, PlayMoney, 50_000m)]);
+                [Position(Schwab, Dollar, 100_000m), Position(Second, PlaySpy, 100m), Position(Second, PlayMoney, 50_000m)],
+                primary: Schwab);
 
             Assert.Empty(Trades(plan, Second));
+            Assert.Empty(plan.Flags);
             Assert.Equal([(Spy.AssetId, OrderSide.Buy, 100m)], Trades(plan, Schwab));
         }
 
@@ -213,12 +241,11 @@ namespace AtlasLedger.Tests
         public void ThermostatSharesScaleEachCurrencyAndACurrencyWithoutOneWaits()
         {
             var weights = Weights((Spy, 1m), (PlaySpy, 1m));
-            var positions = new[] { Position(Schwab, Dollar, 100_000m), Position(Second, PlayMoney, 100_000m) };
+            var positions = new[] { Position(Schwab, Dollar, 100_000m), Position(Schwab, PlayMoney, 100_000m) };
             var plan = Plan(weights, positions, shares: new Dictionary<string, decimal?> { ["USD"] = 0.5m, ["PMD"] = null });
 
             Assert.Equal([(Spy.AssetId, OrderSide.Buy, 100m)], Trades(plan, Schwab));
-            Assert.Empty(Trades(plan, Second));
-            Assert.True(plan.For(Second).IsWaiting);
+            Assert.True(plan.For(Schwab).IsWaiting);
         }
 
         [Fact]
@@ -245,7 +272,7 @@ namespace AtlasLedger.Tests
             var unchosen = Plan(Weights((Spy, 0.5m)), positions);
             Assert.Empty(Trades(unchosen, Schwab));
             Assert.Empty(Trades(unchosen, Second));
-            Assert.Equal(["USD: more than one brokerage account holds USD; choose a primary brokerage account to trade it."], unchosen.Flags);
+            Assert.Equal(["USD: the portfolio has more than one brokerage account; choose its primary broker to trade USD."], unchosen.Flags);
 
             // Schwab the primary: it buys SPY's target of the whole $610,000 pool (610 shares); the second account is counted,
             // so its AGG, which Schwab can't sell, is flagged.
@@ -271,15 +298,22 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public void TheTradingAccountIsTheOnlyOneHoldingTheCurrencyOrThePrimary()
+        public void TheTradingAccountIsThePrimaryBrokerWhenItHoldsTheCurrency()
         {
+            // The primary broker: the one named, if tradable; else the only tradable account; else none.
+            Assert.Equal(Schwab, Rebalancing.PrimaryBrokerOf([Schwab], null));
+            Assert.Equal(Schwab, Rebalancing.PrimaryBrokerOf([Schwab], Ira));   // the IRA isn't tradable
+            Assert.Equal(Second, Rebalancing.PrimaryBrokerOf([Schwab, Second], Second));
+            Assert.Null(Rebalancing.PrimaryBrokerOf([Schwab, Second], null));
+            Assert.Null(Rebalancing.PrimaryBrokerOf([], null));
+
             var held = new[] { Position(Schwab, Dollar, 1m), Position(Second, PlayMoney, 1m), Position(Ira, Dollar, 1m) };
-            Assert.Equal(Schwab, Rebalancing.TradingAccountFor("USD", [Schwab, Second], held, null).AccountId);   // the IRA isn't tradable
-            Assert.Equal(Second, Rebalancing.TradingAccountFor("PMD", [Schwab, Second], held, null).AccountId);
-            Assert.Null(Rebalancing.TradingAccountFor("EUR", [Schwab, Second], held, null).AccountId);
-            var both = held.Append(Position(Second, Dollar, 1m)).ToArray();
-            Assert.Equal((null, 2), (Rebalancing.TradingAccountFor("USD", [Schwab, Second], both, null).AccountId, Rebalancing.TradingAccountFor("USD", [Schwab, Second], both, null).Candidates.Count));
-            Assert.Equal(Second, Rebalancing.TradingAccountFor("USD", [Schwab, Second], both, Second).AccountId);
+            Assert.Equal(Schwab, Rebalancing.TradingAccountFor("USD", [Schwab], held, null).AccountId);
+            Assert.Equal(Schwab, Rebalancing.TradingAccountFor("USD", [Schwab, Second], held, Schwab).AccountId);
+            Assert.Null(Rebalancing.TradingAccountFor("PMD", [Schwab, Second], held, Schwab).AccountId);   // left alone
+            Assert.Equal(Second, Rebalancing.TradingAccountFor("PMD", [Schwab, Second], held, Second).AccountId);
+            Assert.Null(Rebalancing.TradingAccountFor("USD", [Schwab, Second], held, null).AccountId);
+            Assert.NotNull(Rebalancing.TradingAccountFor("USD", [Schwab, Second], held, null).Problem);
         }
 
         private static PoolPlan Plan(
@@ -303,7 +337,10 @@ namespace AtlasLedger.Tests
                 effective[assetId] = price;
             }
 
-            var pool = new ModelPool(Guid.NewGuid(), Guid.NewGuid(), [Schwab, Second, Ira], [Schwab, Second], primary);
+            // The brokerage accounts are Schwab, and the second account when something is held in it: with Schwab alone, it is
+            // the primary broker without being named.
+            Guid[] tradable = positions.Any(position => position.AccountId == Second) ? [Schwab, Second] : [Schwab];
+            var pool = new ModelPool(Guid.NewGuid(), Guid.NewGuid(), [Schwab, Second, Ira], tradable, primary);
             return Rebalancing.Plan(
                 pool,
                 weights,

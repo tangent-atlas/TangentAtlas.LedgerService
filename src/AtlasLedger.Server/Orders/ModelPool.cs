@@ -15,8 +15,8 @@ namespace AtlasLedger.Server.Orders
     /// <param name="ModelId">Its model.</param>
     /// <param name="Members">Every account it governs, read-only included, in order of ID.</param>
     /// <param name="Tradable">The ones it may trade (brokerage accounts that aren't read-only), in order of ID.</param>
-    /// <param name="PrimaryAccountId">The portfolio's primary brokerage account: it trades a currency more than one tradable
-    /// account holds (rule 4); null for none.</param>
+    /// <param name="PrimaryAccountId">The portfolio's primary brokerage account: the model trades through it, and every other
+    /// account is left alone (founder, December 2); null for none, when the only tradable account is the primary.</param>
     /// <param name="Restricted">The symbols the pool's restrictions name ("Ticker|AAPL", "Currency|BTC"): never bought, and
     /// sold where held.</param>
     public sealed record ModelPool(Guid PortfolioId, Guid ModelId, IReadOnlyList<Guid> Members, IReadOnlyList<Guid> Tradable, Guid? PrimaryAccountId = null, IReadOnlySet<string>? Restricted = null);

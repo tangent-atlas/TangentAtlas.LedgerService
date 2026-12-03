@@ -57,6 +57,21 @@ namespace AtlasLedger.Server.Ranking
         /// <summary>Gets the number of requests made.</summary>
         public int Requests { get; private set; }
 
+        /// <summary>
+        /// A client for EDGAR: answers decompressed, a minute's timeout, and the User-Agent the SEC asks for, a name and an
+        /// email.  .NET's User-Agent parser accepts only product tokens and rejects an email (December 2: the first run
+        /// stopped there), so the header is set as given.
+        /// </summary>
+        /// <returns>The client; the caller disposes it.</returns>
+        public static HttpClient CreateHttpClient()
+        {
+#pragma warning disable CA2000 // the client owns the handler and disposes it with itself
+            var client = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All }, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(60) };
+#pragma warning restore CA2000
+            client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", UserAgent);
+            return client;
+        }
+
         /// <summary>Reads EDGAR's answer for one of a company's counts: each filing's counts as of each day.</summary>
         /// <param name="json">The answer of <c>companyconcept/CIK…/{taxonomy}/{concept}.json</c>.</param>
         /// <param name="label">What the counts are called, after the form ("cover": "10-Q cover").</param>

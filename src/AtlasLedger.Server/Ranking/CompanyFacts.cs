@@ -48,10 +48,11 @@ namespace AtlasLedger.Server.Ranking
         /// <list type="bullet">
         /// <item><b>Restated or not, quarter by quarter.</b>  The vendor restates past counts for later splits, but not all
         /// of them (Honeywell's counts to March 2025 halved for its 1-for-2 reverse split of June 2026, the year after
-        /// not; DuPont's 2021 divided by three for its 1-for-3 of June 2026, two quarters not).  Each count is read either
-        /// way, as given (then multiplied by the splits since) or as already restated, whichever makes the whole series
+        /// not; DuPont's 2021 divided by three for its 1-for-3 of June 2026, two quarters not), and some only through a day
+        /// (Amphenol's March 2024 count restated for its June 2024 split, not its September 2026 one).  Each count is read
+        /// as restated for none, some (the earliest first) or all of the splits after it, whichever makes the whole series
         /// smoothest (the fewest and smallest jumps, worked out exactly); the vendor's count today anchors the end.  Reading
-        /// one quarter differently from the one before must save more than a 10% jump (the vendor's real switches save a
+        /// one quarter as restated through a different time from the one before must save more than a 10% jump (the vendor's real switches save a
         /// factor of 2 or 3; later splits multiplying out near 1 would otherwise be read either way).  A tie is read as
         /// restated, its practice.  Where a quarter's later splits multiply out within about 20% of 1 (a split and a
         /// reverse split that nearly cancel), the counts alone can't tell the readings apart; the reading may then be off
@@ -90,7 +91,7 @@ namespace AtlasLedger.Server.Ranking
             ArgumentNullException.ThrowIfNull(split);
             var read = this.ReadAll();
             var index = read.Raw.FindLastIndex(row => row.Date < split.Date);
-            return index < 0 || read.Restated[index];
+            return index < 0 || read.Restated[index].Contains(split.Date) || !split.IsConfirmed;
         }
 
         private static bool IsFar(decimal first, decimal second) => first > second * Jump || second > first * Jump;
@@ -111,45 +112,60 @@ namespace AtlasLedger.Server.Ranking
                 return new ReadCounts(raw, [], [], []);
             }
 
-            // Each count two ways, in today's units: [0] as given (its own day's units), [1] as already restated.
-            var options = raw.Select(row => new[] { row.Shares * this.SplitsAfter(row.Date), row.Shares }).ToList();
-            const double Tie = 1e-9;      // a tie is read as restated
-            const double Switch = 0.1;    // reading the next quarter the other way must save more than a 10% jump
-            var cost = new double[raw.Count, 2];
-            var from = new int[raw.Count, 2];
-            for (var state = 0; state < 2; state++)
+            // Each count read as restated for its first k later splits (k = 0, as given, to all of them), in today's units:
+            // the vendor restates "through" some day, so a count may carry an older later split and not a newer one
+            // (Amphenol's March 2024 count: its June 2024 split, not its September 2026 one).
+            var confirmed = this.Splits.DistinctBy(split => split.Date).Where(split => split.IsConfirmed).OrderBy(split => split.Date).ToList();
+            var later = raw.Select(row => confirmed.Where(split => split.Date > row.Date).ToList()).ToList();
+            var options = raw.Select((row, index) => Enumerable.Range(0, later[index].Count + 1)
+                .Select(applied => row.Shares * later[index].Skip(applied).Aggregate(1m, (product, split) => product * split.Ratio))
+                .ToArray()).ToList();
+
+            // The days a reading "restated through" could have been made: k applied means after the k-th later split and
+            // before the next.  Reading the next quarter through a different time must save more than a 10% jump.
+            (DateOnly After, DateOnly Before) Through(int index, int applied) =>
+                (applied == 0 ? DateOnly.MinValue : later[index][applied - 1].Date, applied == later[index].Count ? DateOnly.MaxValue : later[index][applied].Date);
+            bool Consistent(int first, int firstApplied, int second, int secondApplied)
             {
-                cost[0, state] = state == 0 ? Tie : 0;
+                var (a, b) = (Through(first, firstApplied), Through(second, secondApplied));
+                return a.After < b.Before && b.After < a.Before;
+            }
+
+            const double Tie = 1e-9;      // a tie is read as restated, the vendor's practice
+            const double Switch = 0.1;
+            var cost = raw.Select((_, index) => new double[options[index].Length]).ToList();
+            var from = raw.Select((_, index) => new int[options[index].Length]).ToList();
+            for (var state = 0; state < options[0].Length; state++)
+            {
+                cost[0][state] = Tie * (options[0].Length - 1 - state);
             }
 
             for (var index = 1; index < raw.Count; index++)
             {
-                for (var state = 0; state < 2; state++)
+                for (var state = 0; state < options[index].Length; state++)
                 {
                     var best = double.MaxValue;
-                    for (var before = 0; before < 2; before++)
+                    for (var before = 0; before < options[index - 1].Length; before++)
                     {
-                        var switches = state != before && options[index][0] != options[index][1] && options[index - 1][0] != options[index - 1][1];
-                        var total = cost[index - 1, before] + Distance(options[index][state], options[index - 1][before]) + (switches ? Switch : 0);
+                        var total = cost[index - 1][before] + Distance(options[index][state], options[index - 1][before]) + (Consistent(index - 1, before, index, state) ? 0 : Switch);
                         if (total < best)
                         {
-                            (best, from[index, state]) = (total, before);
+                            (best, from[index][state]) = (total, before);
                         }
                     }
 
-                    cost[index, state] = best + (state == 0 ? Tie : 0);
+                    cost[index][state] = best + (Tie * (options[index].Length - 1 - state));
                 }
             }
 
             var last = raw.Count - 1;
-            var end = this.CurrentShares is > 0m && this.CurrentShares is { } today
-                ? (cost[last, 0] + Distance(options[last][0], today) < cost[last, 1] + Distance(options[last][1], today) ? 0 : 1)
-                : (cost[last, 0] < cost[last, 1] ? 0 : 1);
+            var end = Enumerable.Range(0, options[last].Length)
+                .MinBy(state => cost[last][state] + (this.CurrentShares is > 0m and { } today ? Distance(options[last][state], today) : 0));
             var states = new int[raw.Count];
             states[last] = end;
             for (var index = last; index > 0; index--)
             {
-                states[index - 1] = from[index, states[index]];
+                states[index - 1] = from[index][states[index]];
             }
 
             var counts = new List<ReportedShares>(raw.Count);
@@ -168,9 +184,10 @@ namespace AtlasLedger.Server.Ranking
                 counts.Add(raw[index] with { Shares = shares });
             }
 
-            return new ReadCounts(raw, [.. states.Select(state => state == 1)], counts, outliers);
+            return new ReadCounts(raw, [.. states.Select((applied, index) => later[index].Take(applied).Select(split => split.Date).ToHashSet())], counts, outliers);
         }
 
-        private sealed record ReadCounts(List<ReportedShares> Raw, List<bool> Restated, List<ReportedShares> Counts, List<ReportedShares> Outliers);
+        /// <summary>The counts as given, the splits each was read as already restated for, the counts as used, the outliers.</summary>
+        private sealed record ReadCounts(List<ReportedShares> Raw, List<HashSet<DateOnly>> Restated, List<ReportedShares> Counts, List<ReportedShares> Outliers);
     }
 }

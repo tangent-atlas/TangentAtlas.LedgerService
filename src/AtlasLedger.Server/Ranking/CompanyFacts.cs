@@ -43,6 +43,9 @@ namespace AtlasLedger.Server.Ranking
         /// <summary>Gets the change between two counts treated as a jump (half, either way).</summary>
         public static decimal Jump => 1.5m;
 
+        /// <summary>Gets how far from 1 a spin-off's ratio must be for a count to be read as restated for it (20%).</summary>
+        public static double Distinct => 0.2;
+
         /// <summary>
         /// The reported counts, oldest first, each in today's units (after every split since), as read:
         /// <list type="bullet">
@@ -57,6 +60,13 @@ namespace AtlasLedger.Server.Ranking
         /// restated, its practice.  Where a quarter's later splits multiply out within about 20% of 1 (a split and a
         /// reverse split that nearly cancel), the counts alone can't tell the readings apart; the reading may then be off
         /// by that factor, and the audit's check of jumps in today's units shows it.</item>
+        /// <item><b>Spin-offs restated as splits.</b>  The vendor records some spin-offs as "splits" (AT&amp;T's 1.324 of
+        /// April 11, 2022) and has multiplied the counts before them by the ratio, though a spin-off leaves the count as it
+        /// was (EDGAR, December 2: AT&amp;T's counts read about a third high for two years).  Such a record is never applied
+        /// (<see cref="ShareSplit.IsConfirmed"/>), but a count may be read as restated for it, in the same date order as the
+        /// real splits, and is then divided by its ratio.  Only a ratio more than 20% from 1 is read that way: nearer 1
+        /// (IBM's 1.046) the counts can't tell a restatement from a quarter's ordinary move, as with splits that nearly
+        /// cancel, and the count is read as given.</item>
         /// <item><b>Outliers.</b>  Then a count that leaves its neighbours by half or more and comes straight back, the
         /// counts on either side agreeing, is replaced by the one before (the vendor's Brookfield, swinging between two
         /// companies' counts).  A real change (a merger, an issue) doesn't come back.</item>
@@ -83,7 +93,10 @@ namespace AtlasLedger.Server.Ranking
             return reported is null ? 0m : reported.Shares / this.SplitsAfter(day);
         }
 
-        /// <summary>Whether the count reported last before a split was read as already restated for it (for the audit).</summary>
+        /// <summary>
+        /// Whether the count reported last before a split was read as already restated for it (for the audit).  For a
+        /// record that isn't applied (a spin-off), whether the vendor's counts carried its ratio, divided back out.
+        /// </summary>
         /// <param name="split">The split.</param>
         /// <returns>True if restated, or with no count before it.</returns>
         public bool IsRestatedFor(ShareSplit split)
@@ -91,7 +104,7 @@ namespace AtlasLedger.Server.Ranking
             ArgumentNullException.ThrowIfNull(split);
             var read = this.ReadAll();
             var index = read.Raw.FindLastIndex(row => row.Date < split.Date);
-            return index < 0 || read.Restated[index].Contains(split.Date) || !split.IsConfirmed;
+            return index < 0 || read.Restated[index].Contains(split.Date);
         }
 
         private static bool IsFar(decimal first, decimal second) => first > second * Jump || second > first * Jump;
@@ -112,13 +125,19 @@ namespace AtlasLedger.Server.Ranking
                 return new ReadCounts(raw, [], [], []);
             }
 
-            // Each count read as restated for its first k later splits (k = 0, as given, to all of them), in today's units:
-            // the vendor restates "through" some day, so a count may carry an older later split and not a newer one
-            // (Amphenol's March 2024 count: its June 2024 split, not its September 2026 one).
-            var confirmed = this.Splits.DistinctBy(split => split.Date).Where(split => split.IsConfirmed).OrderBy(split => split.Date).ToList();
-            var later = raw.Select(row => confirmed.Where(split => split.Date > row.Date).ToList()).ToList();
+            // Each count read as restated for its first k later split records (k = 0, as given, to all of them), in today's
+            // units: the vendor restates "through" some day, so a count may carry an older later split and not a newer one
+            // (Amphenol's March 2024 count: its June 2024 split, not its September 2026 one).  A real split not yet carried
+            // multiplies the count; a spin-off recorded as a split and carried (AT&T's 1.324) divides it.
+            var records = this.Splits.DistinctBy(split => split.Date)
+                .Where(split => split.IsConfirmed || Math.Abs(Math.Log((double)split.Ratio)) > Math.Log(1 + Distinct))
+                .OrderBy(split => split.Date)
+                .ToList();
+            var later = raw.Select(row => records.Where(split => split.Date > row.Date).ToList()).ToList();
             var options = raw.Select((row, index) => Enumerable.Range(0, later[index].Count + 1)
-                .Select(applied => row.Shares * later[index].Skip(applied).Aggregate(1m, (product, split) => product * split.Ratio))
+                .Select(applied => row.Shares
+                    * later[index].Skip(applied).Where(split => split.IsConfirmed).Aggregate(1m, (product, split) => product * split.Ratio)
+                    / later[index].Take(applied).Where(split => !split.IsConfirmed).Aggregate(1m, (product, split) => product * split.Ratio))
                 .ToArray()).ToList();
 
             // The days a reading "restated through" could have been made: k applied means after the k-th later split and

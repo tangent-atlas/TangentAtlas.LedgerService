@@ -113,6 +113,36 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public void ACountFiledAfterASplitIsAlreadyInTheNewUnits()
+        {
+            // Alphabet: its June 30, 2022 balance-sheet count filed July 27, after its 20-for-1 of July 15, in new shares.
+            EdgarCoverCount[] counts = [new(new DateOnly(2022, 6, 30), new DateOnly(2022, 7, 27), "10-Q balance sheet", [13_100_000_000m])];
+            ShareSplit[] splits = [new(new DateOnly(2022, 7, 15), 20m, 19.9m)];
+            var comparison = EdgarCheck.Compare("GOOGL", new DateOnly(2022, 9, 9), 13_100_000_000m, counts, splits);
+            Assert.Equal(13_100_000_000m, comparison.Edgar);
+            Assert.True(comparison.Agrees);
+        }
+
+        [Fact]
+        public void ACountStatedAgainInALaterFilingIsNotUsedBeforeThatFiling()
+        {
+            // A December count stated in the 10-K before a 3-for-1 split, and again a year later in new shares.
+            EdgarCoverCount[] counts =
+            [
+                new(new DateOnly(2020, 12, 31), new DateOnly(2021, 2, 23), "10-K balance sheet", [88_000_000m]),
+                new(new DateOnly(2020, 12, 31), new DateOnly(2022, 2, 22), "10-K balance sheet", [264_000_000m]),
+            ];
+            ShareSplit[] splits = [new(new DateOnly(2021, 4, 1), 3m, 2.98m)];
+            var march = EdgarCheck.Compare("SHW", new DateOnly(2021, 3, 12), 88_500_000m, counts, splits);
+            Assert.Equal(88_000_000m, march.Edgar);
+            Assert.True(march.Agrees);
+
+            var june = EdgarCheck.Compare("SHW", new DateOnly(2021, 6, 11), 265_000_000m, counts, splits);
+            Assert.Equal(264_000_000m, june.Edgar);   // the 10-K of February 2021, carried over the April split
+            Assert.True(june.Agrees);
+        }
+
+        [Fact]
         public void ASpinOffRecordedAsASplitDoesNotCarryItForward()
         {
             EdgarCoverCount[] counts = [new(new DateOnly(2024, 3, 1), new DateOnly(2024, 4, 25), "10-Q", [1_088_000_000m])];

@@ -144,6 +144,7 @@ namespace AtlasLedger.Tests
         {
             var random = new Random(20261201);
             decimal[] ratios = [2m, 3m, 4m, 5m, 10m, 20m, 50m, 1.5m, 0.5m, 0.125m, 0.1m];
+            decimal[] spinOffRatios = [1.253m, 1.272m, 1.281m, 1.324m, 1.973m];
             var checkedDays = 0;
             for (var trial = 0; trial < 400; trial++)
             {
@@ -160,9 +161,13 @@ namespace AtlasLedger.Tests
                     splits = [.. splits.DistinctBy(split => split.Date).OrderBy(split => split.Date)];
                 }
 
-                if (Indistinct(splits))
+                // A spin-off the vendor records as a "split" (never applied: the count doesn't change), now and then.
+                var spinOffs = random.Next(3) == 0 ? [new ShareSplit(new DateOnly(2021, 4, 1).AddDays(random.Next(0, 2000)), spinOffRatios[random.Next(spinOffRatios.Length)])] : new List<ShareSplit>();
+                var records = splits.Concat(spinOffs).DistinctBy(split => split.Date).OrderBy(split => split.Date).ToList();
+                splits = [.. records.Where(split => split.IsSimple)];
+                if (Indistinct(records))
                 {
-                    continue;   // later splits that multiply out within 20% of 1 can't be told from a quarter's own moves
+                    continue;   // later records that multiply out within 20% of 1 can't be told from a quarter's own moves
                 }
 
                 var raw = new List<ReportedShares>();
@@ -176,15 +181,15 @@ namespace AtlasLedger.Tests
                 }
 
                 var queried = new DateOnly(2021, 4, 1).AddDays(random.Next(300, 2200));
-                var withEvidence = splits.Select(split => split with { PriceRatio = split.Ratio * (1m + ((decimal)random.Next(-30, 31) / 1000m)) }).ToList();
+                var withEvidence = records.Select(split => split with { PriceRatio = split.Ratio * (1m + ((decimal)random.Next(-30, 31) / 1000m)) }).ToList();
                 var views = new[]
                 {
-                    Restated(raw, withEvidence, DateOnly.MaxValue),          // today: every split known and restated
+                    Restated(raw, withEvidence, DateOnly.MaxValue),          // today: every split (and spin-off) known and restated
                     Restated(raw, withEvidence, queried),                    // an earlier query: later splits not yet happened
                     new CompanyFacts("X", "1", "X", "Common Stock", "US", "NYSE", null, raw, withEvidence, raw[^1].Shares * Factor(splits, raw[^1].Date, DateOnly.MaxValue)),   // as reported
                     Restated(raw, withEvidence, DateOnly.MaxValue),          // a split recorded twice: applied once
                     Mixed(raw, withEvidence, random),                        // restated for some quarters, not others
-                    Through(raw, withEvidence, random),                      // restated through a day: older splits, not newer
+                    Through(raw, withEvidence, random),                      // restated through a day: older records, not newer
                 };
                 views[3] = views[3] with { Splits = [.. withEvidence, .. withEvidence.Take(1)] };
 
@@ -286,6 +291,49 @@ namespace AtlasLedger.Tests
             Assert.All(real, ratio => Assert.True(new ShareSplit(new DateOnly(2024, 1, 2), ratio).IsSimple, $"{ratio}"));
             decimal[] spinOffs = [1.324m, 1.046m, 1.048m, 1.281m, 1.253m, 1.196m, 1.128m, 1.973m, 1.323m, 1.025m, 1.272m, 1.067m, 1.241m, 1.061m, 1.057m, 1.028m, 0.9535m];
             Assert.All(spinOffs, ratio => Assert.False(new ShareSplit(new DateOnly(2024, 1, 2), ratio).IsSimple, $"{ratio}"));
+        }
+
+        [Fact]
+        public void CountsTheVendorRestatedForASpinOffAreDividedBackOut()
+        {
+            // AT&T's shape (EDGAR, December 2, 2026): the vendor multiplied its counts before April 11, 2022 by the
+            // spin-off's "1.324"; the SEC's counts show no such change (made-up counts, the vendor's shape).
+            var spinOff = new ShareSplit(new DateOnly(2022, 4, 11), 1.324m, 1.2298m);
+            (DateOnly Date, decimal Real)[] real =
+            [
+                (new DateOnly(2020, 12, 31), 7_130_000_000m),
+                (new DateOnly(2021, 3, 31), 7_140_000_000m),
+                (new DateOnly(2021, 6, 30), 7_140_000_000m),
+                (new DateOnly(2021, 9, 30), 7_140_000_000m),
+                (new DateOnly(2021, 12, 31), 7_140_000_000m),
+                (new DateOnly(2022, 3, 31), 7_160_000_000m),
+                (new DateOnly(2022, 6, 30), 7_150_000_000m),
+                (new DateOnly(2022, 9, 30), 7_130_000_000m),
+                (new DateOnly(2022, 12, 31), 7_130_000_000m),
+            ];
+            var att = Company([.. real.Select(row => (row.Date, row.Date < spinOff.Date ? row.Real * spinOff.Ratio : row.Real))], spinOff);
+
+            Assert.Equal(7_140_000_000m, att.SharesOn(new DateOnly(2021, 6, 11)));
+            Assert.Equal(7_160_000_000m, att.SharesOn(new DateOnly(2022, 6, 10)));
+            Assert.Equal(7_150_000_000m, att.SharesOn(new DateOnly(2022, 9, 9)));
+            Assert.True(att.IsRestatedFor(spinOff));   // carried, and divided back out
+            Assert.Empty(att.Outliers());
+
+            // The counts as the SEC has them (not restated) are read as given.
+            var asGiven = Company([.. real.Select(row => (row.Date, row.Real))], spinOff);
+            Assert.Equal(7_140_000_000m, asGiven.SharesOn(new DateOnly(2021, 6, 11)));
+            Assert.False(asGiven.IsRestatedFor(spinOff));
+        }
+
+        [Fact]
+        public void ASmallSpinOffRatioIsNotTakenForAQuartersOrdinaryMove()
+        {
+            // IBM's "1.046" (Kyndryl, November 4, 2021), the counts as given, the quarter across it up 3% on an issue.
+            var spinOff = new ShareSplit(new DateOnly(2021, 11, 4), 1.046m, 1.04m);
+            var company = Company([(new DateOnly(2021, 6, 30), 896_000_000m), (new DateOnly(2021, 9, 30), 897_000_000m), (new DateOnly(2021, 12, 31), 924_000_000m), (new DateOnly(2022, 3, 31), 925_000_000m)], spinOff);
+
+            Assert.Equal(897_000_000m, company.SharesOn(new DateOnly(2021, 12, 10)));
+            Assert.False(company.IsRestatedFor(spinOff));
         }
 
         [Fact]
@@ -422,7 +470,7 @@ namespace AtlasLedger.Tests
         {
             var known = splits.Where(split => split.Date <= queried).ToList();
             var counts = raw.Where(row => row.Date <= queried).Select(row => row with { Shares = row.Shares * Factor(known, row.Date, queried) }).ToList();
-            return new CompanyFacts("X", "1", "X", "Common Stock", "US", "NYSE", null, counts, known, counts[^1].Shares);
+            return new CompanyFacts("X", "1", "X", "Common Stock", "US", "NYSE", null, counts, known, counts[^1].Shares / Factor(known.Where(split => !split.IsSimple), counts[^1].Date, queried));
         }
 
         /// <summary>
@@ -447,7 +495,7 @@ namespace AtlasLedger.Tests
                 restated = random.Next(5) == 0 ? !restated : restated;
                 return restated ? row with { Shares = row.Shares * Factor(splits, row.Date, DateOnly.MaxValue) } : row;
             }).ToList();
-            return new CompanyFacts("X", "1", "X", "Common Stock", "US", "NYSE", null, counts, splits, raw[^1].Shares * Factor(splits, raw[^1].Date, DateOnly.MaxValue));
+            return new CompanyFacts("X", "1", "X", "Common Stock", "US", "NYSE", null, counts, splits, raw[^1].Shares * Factor(splits.Where(split => split.IsSimple), raw[^1].Date, DateOnly.MaxValue));
         }
 
         /// <summary>
@@ -463,7 +511,7 @@ namespace AtlasLedger.Tests
                 through = random.Next(6) == 0 ? Pick() : through;
                 return row with { Shares = row.Shares * Factor(splits, row.Date, through) };
             }).ToList();
-            return new CompanyFacts("X", "1", "X", "Common Stock", "US", "NYSE", null, counts, splits, raw[^1].Shares * Factor(splits, raw[^1].Date, DateOnly.MaxValue));
+            return new CompanyFacts("X", "1", "X", "Common Stock", "US", "NYSE", null, counts, splits, raw[^1].Shares * Factor(splits.Where(split => split.IsSimple), raw[^1].Date, DateOnly.MaxValue));
         }
 
         private static CompanyFacts Company(IEnumerable<(DateOnly Date, decimal Shares)> shares, params ShareSplit[] splits) =>

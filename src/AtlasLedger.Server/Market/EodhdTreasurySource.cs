@@ -54,18 +54,26 @@ namespace AtlasLedger.Server.Market
         /// </summary>
         /// <param name="text">The file.</param>
         /// <returns>The rates.</returns>
+        /// <exception cref="InvalidOperationException">The text isn't the file (no 13-week coupon equivalent column): an error
+        /// page, or a changed layout.  Taken for a vendor failure, so what is stored is kept rather than replaced by nothing.</exception>
         public static IReadOnlyList<DailyRate> ReadTreasuryBillRates(string text)
         {
             ArgumentNullException.ThrowIfNull(text);
             using var reader = new StringReader(text);
             var header = (reader.ReadLine() ?? string.Empty).Split(',').Select(name => name.Trim('"', ' ')).ToList();
             var column = header.FindIndex(name => string.Equals(name, "13 WEEKS COUPON EQUIVALENT", StringComparison.OrdinalIgnoreCase));
-            var rates = new List<DailyRate>();
-            if (column < 0)
+            if (column < 0 && string.IsNullOrWhiteSpace(text))
             {
-                return rates;
+                return [];   // a new year's file before its first rate
             }
 
+            if (column < 0)
+            {
+                var start = text.Length > 60 ? text[..60] : text;
+                throw new InvalidOperationException($"The Treasury's bill rates file has no 13 WEEKS COUPON EQUIVALENT column; it begins \"{start.ReplaceLineEndings(" ")}\".");
+            }
+
+            var rates = new List<DailyRate>();
             while (reader.ReadLine() is { } line)
             {
                 var parts = line.Split(',');
@@ -134,7 +142,13 @@ namespace AtlasLedger.Server.Market
             for (var year = from.Year; year <= today.Year; year++)
             {
                 var address = new Uri(this.options.TreasuryAddress, $"resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/{year}/all?type=daily_treasury_bill_rates&field_tdr_date_value={year}&page&_format=csv");
-                var text = await this.httpClient.GetStringAsync(address, cancellationToken).ConfigureAwait(false);
+                using var response = await this.httpClient.GetAsync(address, cancellationToken).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                {
+                    throw new HttpRequestException($"Treasury bill rates {year}: {(int)response.StatusCode} {response.ReasonPhrase}.", null, response.StatusCode);
+                }
+
+                var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                 rates.AddRange(ReadTreasuryBillRates(text).Where(rate => rate.Date >= from));
             }
 

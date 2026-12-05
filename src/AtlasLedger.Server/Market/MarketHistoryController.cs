@@ -17,6 +17,7 @@ namespace AtlasLedger.Server.Market
     using Microsoft.AspNetCore.Authorization;
     using Microsoft.AspNetCore.Http;
     using Microsoft.AspNetCore.Mvc;
+    using Microsoft.Extensions.Logging;
     using Microsoft.Extensions.Options;
 
     /// <summary>
@@ -43,6 +44,8 @@ namespace AtlasLedger.Server.Market
 
         private readonly TimeProvider timeProvider;
 
+        private readonly ILogger<MarketHistoryController> logger;
+
         /// <summary>
         /// Initializes a new instance of the <see cref="MarketHistoryController"/> class.
         /// </summary>
@@ -50,13 +53,15 @@ namespace AtlasLedger.Server.Market
         /// <param name="source">The market history (our database, then the vendor).</param>
         /// <param name="options">The market history's options.</param>
         /// <param name="timeProvider">The clock.</param>
-        public MarketHistoryController(Ledger ledger, IMarketHistorySource source, IOptions<MarketHistoryOptions> options, TimeProvider timeProvider)
+        /// <param name="logger">The log.</param>
+        public MarketHistoryController(Ledger ledger, IMarketHistorySource source, IOptions<MarketHistoryOptions> options, TimeProvider timeProvider, ILogger<MarketHistoryController> logger)
         {
             ArgumentNullException.ThrowIfNull(options);
             this.ledger = ledger;
             this.source = source;
             this.options = options.Value;
             this.timeProvider = timeProvider;
+            this.logger = logger;
         }
 
         /// <summary>
@@ -129,6 +134,17 @@ namespace AtlasLedger.Server.Market
             {
                 rates = [];
                 missing[MarketHistoryOptions.RiskFreeRate] = "The risk-free rate couldn't be had: the Sharpe ratio counts it as zero.";
+                if (this.logger.IsEnabled(LogLevel.Warning))
+                {
+                    this.LogNoRate(start, StoredMarketHistorySource.Reason(exception));
+                }
+            }
+
+            // Stored rates that start late (the vendor failed and what is stored was used) also leave the early Sharpe ratio
+            // against zero: say so, every time, since it changes figures people see.
+            if (rates.Count > 0 && rates[0].Date > start.AddDays(7))
+            {
+                this.LogShortRate(start, rates[0].Date);
             }
 
             return new MarketHistoryDto(start, through, histories, rates.Select(rate => new MarketRateDto(rate.Date, rate.Rate)).ToArray(), missing);
@@ -136,5 +152,11 @@ namespace AtlasLedger.Server.Market
 
         [GeneratedRegex("^[A-Z0-9][A-Z0-9.\\-]{0,9}$")]
         private static partial Regex TickerPattern();
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Market history: no risk-free rate from {From}; the Sharpe ratio counts it as zero. {Reason}")]
+        private partial void LogNoRate(DateOnly from, string reason);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Market history: the risk-free rate asked for from {From} starts only on {First}; before it the Sharpe ratio counts it as zero.")]
+        private partial void LogShortRate(DateOnly from, DateOnly first);
     }
 }

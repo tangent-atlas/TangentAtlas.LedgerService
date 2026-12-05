@@ -37,7 +37,10 @@ namespace AtlasLedger.Server.Market
 
         private readonly ILogger<StoredMarketHistorySource> logger;
 
-        /// <summary>One vendor outage fails every series, so it is logged once, then once an hour.</summary>
+        /// <summary>
+        /// One vendor outage fails every series, so it is logged once, then once an hour: EODHD's series together, the
+        /// Treasury's rate on its own (a different vendor, and one series the Sharpe ratio depends on).
+        /// </summary>
         private readonly RepeatedProblems problems;
 
         /// <summary>
@@ -54,6 +57,16 @@ namespace AtlasLedger.Server.Market
             this.timeProvider = timeProvider;
             this.problems = new RepeatedProblems(timeProvider);
             this.logger = logger;
+        }
+
+        /// <summary>The failure in a log line: its kind and message, and the innermost cause's when it differs.</summary>
+        /// <param name="exception">The failure.</param>
+        /// <returns>The reason.</returns>
+        public static string Reason(Exception exception)
+        {
+            ArgumentNullException.ThrowIfNull(exception);
+            var root = exception.GetBaseException();
+            return root == exception ? $"{exception.GetType().Name}: {exception.Message}" : $"{exception.GetType().Name}: {exception.Message} ({root.GetType().Name}: {root.Message})";
         }
 
         /// <inheritdoc/>
@@ -99,9 +112,9 @@ namespace AtlasLedger.Server.Market
             }
             catch (Exception exception) when (IsVendorFailure(exception, cancellationToken) && coverage is not null)
             {
-                if (this.problems.ShouldLog("vendor"))
+                if (this.logger.IsEnabled(LogLevel.Warning) && this.problems.ShouldLog(ProblemKey(MarketSeriesKind.Closes)))
                 {
-                    this.LogUsingStored(ticker, "closes", exception.Message);
+                    this.LogUsingStored(ticker, "closes", Reason(exception));
                 }
             }
 
@@ -147,6 +160,8 @@ namespace AtlasLedger.Server.Market
             return await this.store.ReadRatesAsync(code, from, cancellationToken).ConfigureAwait(false);
         }
 
+        private static string ProblemKey(MarketSeriesKind kind) => kind == MarketSeriesKind.Rates ? "vendor:rates" : "vendor";
+
         private static DateOnly Min(DateOnly first, DateOnly second) => first < second ? first : second;
 
         private static DateOnly Max(DateOnly first, DateOnly second) => first > second ? first : second;
@@ -182,9 +197,9 @@ namespace AtlasLedger.Server.Market
             }
             catch (Exception exception) when (IsVendorFailure(exception, cancellationToken) && coverage is not null)
             {
-                if (this.problems.ShouldLog("vendor"))
+                if (this.logger.IsEnabled(LogLevel.Warning) && this.problems.ShouldLog(ProblemKey(kind)))
                 {
-                    this.LogUsingStored(code, kind.ToString().ToLowerInvariant(), exception.Message);
+                    this.LogUsingStored(code, kind.ToString().ToLowerInvariant(), Reason(exception));
                 }
             }
         }
@@ -198,9 +213,10 @@ namespace AtlasLedger.Server.Market
                 this.LogSaved(code, what, count, coverage.From, coverage.Through);
             }
 
-            if (this.problems.Cleared("vendor"))
+            var problem = ProblemKey(kind);
+            if (this.problems.Cleared(problem))
             {
-                this.LogVendorBack();
+                this.LogVendorBack(problem);
             }
 
             return this.store.SaveAsync(kind, code, rows, coverage, replace, cancellationToken);
@@ -212,7 +228,7 @@ namespace AtlasLedger.Server.Market
         [LoggerMessage(Level = LogLevel.Warning, Message = "Market history: the vendor couldn't be reached (first for {What} of {Code}: {Reason}); using what is stored. Logged again in an hour if it goes on.")]
         private partial void LogUsingStored(string code, string what, string reason);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Market history: the vendor answers again.")]
-        private partial void LogVendorBack();
+        [LoggerMessage(Level = LogLevel.Information, Message = "Market history: the vendor answers again ({Problem}).")]
+        private partial void LogVendorBack(string problem);
     }
 }

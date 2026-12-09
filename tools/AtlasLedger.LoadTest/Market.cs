@@ -1,3 +1,8 @@
+// <copyright file="Market.cs" company="Tangent Atlas">
+//    Copyright © Tangent Atlas. All rights reserved.
+// </copyright>
+// <author>Donald Airey</author>
+
 namespace AtlasLedger.LoadTest;
 
 using System.Globalization;

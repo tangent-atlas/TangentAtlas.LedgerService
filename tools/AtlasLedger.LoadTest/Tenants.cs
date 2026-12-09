@@ -1,3 +1,8 @@
+// <copyright file="Tenants.cs" company="Tangent Atlas">
+//    Copyright © Tangent Atlas. All rights reserved.
+// </copyright>
+// <author>Donald Airey</author>
+
 namespace AtlasLedger.LoadTest;
 
 using System.Security.Cryptography;
@@ -57,13 +62,14 @@ public static class Tenants
             var proceeds = sold * sellPrice;
             shares[sell] -= sold;
             cash += proceeds;
-            history.Add(Transaction($"sell/{day}/{number}", new TradeEvent
+            var sale = new TradeEvent
             {
                 AccountId = Joe10Account.AccountId,
                 TradeDate = day,
                 SettlementDate = day.AddDays(1),
                 Items = [new ActivityItem(Joe10Account.AssetIdOf(sell), -sold, -proceeds, sellPrice, PositionEffect.Closing), new ActivityItem(Joe10Account.DollarId, proceeds, proceeds)],
-            }, close, ref number));
+            };
+            history.Add(Transaction($"sell/{day}/{number}", sale, close, ref number));
 
             var buyPrice = Market.Close(buy, day);
             var bought = Math.Floor(proceeds / buyPrice);
@@ -75,13 +81,14 @@ public static class Tenants
             var cost = bought * buyPrice;
             shares[buy] += bought;
             cash -= cost;
-            history.Add(Transaction($"buy/{day}/{number}", new TradeEvent
+            var purchase = new TradeEvent
             {
                 AccountId = Joe10Account.AccountId,
                 TradeDate = day,
                 SettlementDate = day.AddDays(1),
                 Items = [new ActivityItem(Joe10Account.AssetIdOf(buy), bought, cost, buyPrice, PositionEffect.Opening), new ActivityItem(Joe10Account.DollarId, -cost, -cost)],
-            }, close, ref number));
+            };
+            history.Add(Transaction($"buy/{day}/{number}", purchase, close, ref number));
         }
 
         return (reference, weights, history);

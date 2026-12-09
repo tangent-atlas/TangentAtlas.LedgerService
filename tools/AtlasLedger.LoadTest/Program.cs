@@ -1,3 +1,8 @@
+// <copyright file="Program.cs" company="Tangent Atlas">
+//    Copyright © Tangent Atlas. All rights reserved.
+// </copyright>
+// <author>Donald Airey</author>
+
 // ledger-load: vendor | load | measure.  See the project file.
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -55,7 +60,8 @@ static async Task RunVendorAsync(int port)
 async Task<int> ClearDatabaseAsync()
 {
     var connection = Option("connection", "Server=localhost;Database=AtlasLedger;Trusted_Connection=True;TrustServerCertificate=True");
-    var servers = args.Contains("--server") ? [Option("server", "")] : new[] { "http://127.0.0.1:5180", "http://127.0.0.1:5100" };
+    var servers = args.Contains("--server") ? [Option("server", string.Empty)] : new[] { "http://127.0.0.1:5180", "http://127.0.0.1:5100" };
+
     // A dry run only counts, so it may run beside a ledger; deleting may not.
     foreach (var server in args.Contains("--dry-run") ? [] : servers)
     {
@@ -142,7 +148,7 @@ async Task<int> MeasureAsync()
         {
             var ledger = new Ledger();
             var sync = api.Sync(ledger, Tenants.IdOf(index), tables);
-            probes.Add(() => sync.Partition.AccountDays.Count());
+            probes.Add(() => sync.Partition.AccountDays.Count);
             var seen = new Dictionary<Guid, DateTimeOffset>();
             var first = Stopwatch.StartNew();
             var snapshotTaken = false;

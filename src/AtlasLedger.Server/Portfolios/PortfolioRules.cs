@@ -31,7 +31,7 @@ namespace AtlasLedger.Server.Portfolios
         /// Why a portfolio's model doesn't trade, in words.  What kind of model it is doesn't matter (founder, December 2: "a
         /// model is a model is a model"): every model trades to its weights, whoever or whatever wrote them, and a model with
         /// no weights yet has nothing to trade to, so its accounts are left as they are.  Only a cash rule the thermostat
-        /// can't follow stops it: a fixed amount of cash, or a volatility target with no figure.  A model trades every brokerage account in its portfolio that isn't read-only,
+        /// can't follow stops it: a fixed amount of cash.  A model trades every brokerage account in its portfolio that isn't read-only,
         /// at whatever broker: each holds the model on its own value.
         /// </summary>
         /// <param name="portfolioId">The portfolio.</param>
@@ -55,16 +55,14 @@ namespace AtlasLedger.Server.Portfolios
 
             if (!HasTradingCashRule(model))
             {
-                return model.CashRule == CashRule.VolatilityTarget
-                    ? $"Its model, {model.Name}, has a volatility target but no figure for it."
-                    : $"Its model, {model.Name}, keeps a fixed amount in cash, which doesn't trade yet: fully invested and a volatility target do.";
+                return $"Its model, {model.Name}, keeps a fixed amount in cash, which doesn't trade yet: fully invested models and personal indexes do.";
             }
 
             return null;
         }
 
         /// <summary>
-        /// Whether a model trades an account it governs: any model, fully invested or under a volatility target
+        /// Whether a model trades an account it governs: any model that is fully invested (a personal index under its thermostat included)
         /// (<see cref="Orders.ThermostatRule"/>).  Every brokerage account it governs trades, each on its own value, so one model
         /// can hold accounts at several brokers (Schwab beside Play Money).
         /// </summary>
@@ -78,7 +76,7 @@ namespace AtlasLedger.Server.Portfolios
             return governance.ModelId == model.ModelId && Trades(model);
         }
 
-        /// <summary>Whether a model trades: any kind, with no cash rule or a volatility target.</summary>
+        /// <summary>Whether a model trades: any kind, fully invested.</summary>
         /// <param name="model">The model.</param>
         /// <returns>True if it trades.</returns>
         public static bool Trades(ModelFact model)
@@ -87,8 +85,8 @@ namespace AtlasLedger.Server.Portfolios
             return HasTradingCashRule(model);
         }
 
-        /// <summary>The cash rules that trade: none (fully invested), and a volatility target with a figure.</summary>
-        private static bool HasTradingCashRule(ModelFact model) =>
-            model.CashRule == CashRule.None || (model.CashRule == CashRule.VolatilityTarget && model.VolatilityTarget is > 0m);
+        /// <summary>The cash rule that trades: none (fully invested; a personal index's thermostat sets its own share in stocks,
+        /// a target of 0 holding everything in its reserve asset).</summary>
+        private static bool HasTradingCashRule(ModelFact model) => model.CashRule == CashRule.None;
     }
 }

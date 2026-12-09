@@ -37,15 +37,13 @@ namespace AtlasLedger.Client.TestData
         /// <param name="state">The Joe 10 at a close (the day everything is in its place from).</param>
         /// <param name="currency">The currency of the Play Money broker's accounts (as the Joe 10's reference): dollars unless
         /// the demo says Play Money, which also makes Play Money the SPY Benchmark's base currency.</param>
-        /// <param name="volatilityTarget">The model's risk setting, as the demo has it (15%, the Joe 10's): the ledger's
-        /// thermostat then sets its cash; null for fixed weights.</param>
         /// <returns>The script.</returns>
-        public static LedgerScript Reference(Joe10State state, string currency = CurrencyCode.UnitedStatesDollar, decimal? volatilityTarget = null)
+        public static LedgerScript Reference(Joe10State state, string currency = CurrencyCode.UnitedStatesDollar)
         {
             ArgumentNullException.ThrowIfNull(state);
             var since = DateOnly.FromDateTime(state.Close.UtcDateTime);
             var script = new LedgerScript()
-                .Insert("Model", Joe10Account.ModelOf(BenchmarkModelId, "SPY at 15%", volatilityTarget))
+                .Insert("Model", Joe10Account.ModelOf(BenchmarkModelId, "SPY Benchmark"))
                 .Insert("Node", new NodeDto { NodeId = BenchmarkPortfolioId, DisplayName = "SPY Benchmark", FullName = "SPY Benchmark", NodeStatus = NodeStatus.Active, NodeType = NodeType.Portfolio })
                 .Insert("Portfolio", new PortfolioDto { PortfolioId = BenchmarkPortfolioId, ModelId = BenchmarkModelId, BaseCurrency = currency == CurrencyCode.UnitedStatesDollar ? null : currency })
                 .Insert("Edge", new EdgeDto { ChildNodeId = BenchmarkPortfolioId, ParentNodeId = Joe10Account.HouseholdId, Position = 1, Since = since })

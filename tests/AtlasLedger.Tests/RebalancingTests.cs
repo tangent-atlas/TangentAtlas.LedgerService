@@ -101,6 +101,65 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public void AReserveAssetHoldsWhatTheStocksDontTake()
+        {
+            // model-rules.md rule 3a.  A personal index of SPY, its thermostat at half in stocks, AGG its reserve asset; Schwab
+            // holds $1,000,000: SPY's target is $500k (1,000 shares), and the other $500k is held in AGG (5,000 shares).
+            var plan = Plan(Weights((Spy, 1m)), [Position(Schwab, Dollar, 1_000_000m)], shares: new Dictionary<string, decimal?> { ["USD"] = 0.5m }, reserve: new ReserveAsset(Agg.AssetId));
+            Assert.Equal(new[] { (Spy.AssetId, OrderSide.Buy, 1_000m), (Agg.AssetId, OrderSide.Buy, 5_000m) }.OrderBy(trade => trade.AssetId), Trades(plan, Schwab).OrderBy(trade => trade.AssetId));
+            Assert.Empty(plan.Flags);
+        }
+
+        [Fact]
+        public void SellingTheReservePaysForTheStocks()
+        {
+            // All in AGG ($1,000,000), no cash, the thermostat at half: half the AGG is sold, and its proceeds buy SPY.
+            var plan = Plan(Weights((Spy, 1m)), [Position(Schwab, Agg, 10_000m)], shares: new Dictionary<string, decimal?> { ["USD"] = 0.5m }, reserve: new ReserveAsset(Agg.AssetId));
+            Assert.Equal(new[] { (Spy.AssetId, OrderSide.Buy, 1_000m), (Agg.AssetId, OrderSide.Sell, 5_000m) }.OrderBy(trade => trade.AssetId), Trades(plan, Schwab).OrderBy(trade => trade.AssetId));
+            Assert.Empty(plan.Flags);
+        }
+
+        [Fact]
+        public void AtZeroEverythingIsInTheReserve()
+        {
+            // Founder, December 6: zero means fully in the reserve.  The SPY held is sold, and the whole pool goes to AGG.
+            var plan = Plan(Weights((Spy, 1m)), [Position(Schwab, Spy, 1_000m), Position(Schwab, Dollar, 500_000m)], shares: new Dictionary<string, decimal?> { ["USD"] = 0m }, reserve: new ReserveAsset(Agg.AssetId));
+            Assert.Equal(new[] { (Spy.AssetId, OrderSide.Sell, 1_000m), (Agg.AssetId, OrderSide.Buy, 10_000m) }.OrderBy(trade => trade.AssetId), Trades(plan, Schwab).OrderBy(trade => trade.AssetId));
+        }
+
+        [Fact]
+        public void AReserveThatIsCashIsThePlainRemainder()
+        {
+            var withCash = Plan(Weights((Spy, 1m)), [Position(Schwab, Dollar, 1_000_000m)], shares: new Dictionary<string, decimal?> { ["USD"] = 0.5m }, reserve: new ReserveAsset(Dollar.AssetId));
+            var without = Plan(Weights((Spy, 1m)), [Position(Schwab, Dollar, 1_000_000m)], shares: new Dictionary<string, decimal?> { ["USD"] = 0.5m });
+            Assert.Equal(Trades(without, Schwab), Trades(withCash, Schwab));
+            Assert.Equal([(Spy.AssetId, OrderSide.Buy, 1_000m)], Trades(withCash, Schwab));
+        }
+
+        [Fact]
+        public void AReserveThatCantBeUsedStopsItsCurrencyAndSaysWhy()
+        {
+            var plan = Plan(Weights((Spy, 1m)), [Position(Schwab, Dollar, 1_000_000m)], shares: new Dictionary<string, decimal?> { ["USD"] = 0.5m }, reserve: new ReserveAsset(Agg.AssetId, "AGG: Play Money Brokerage doesn't offer the reserve asset, so nothing is traded; choose one it offers."));
+            Assert.Empty(Trades(plan, Schwab));
+            Assert.Equal(["AGG: Play Money Brokerage doesn't offer the reserve asset, so nothing is traded; choose one it offers."], plan.Flags);
+        }
+
+        [Fact]
+        public void TheReserveMustBeUnrestrictedAndOfferedByTheTradingBroker()
+        {
+            var symbols = new[] { (Agg.AssetId, ("Ticker", "AGG")), (Dollar.AssetId, ("Currency", "USD")) }.ToLookup(item => item.AssetId, item => item.Item2);
+            var names = new Dictionary<Guid, string> { [Agg.AssetId] = "AGG" };
+            var offering = ("Play Money Brokerage", Dollar.AssetId, (IReadOnlySet<Guid>)new HashSet<Guid> { Agg.AssetId });
+            var notOffering = ("Play Money Brokerage", Dollar.AssetId, (IReadOnlySet<Guid>)new HashSet<Guid>());
+
+            Assert.Null(Rebalancing.ReserveOf(Agg.AssetId, null, symbols, offering, names).Problem);
+            Assert.Null(Rebalancing.ReserveOf(Dollar.AssetId, null, symbols, notOffering, names).Problem);   // the settlement asset is always offered
+            Assert.Null(Rebalancing.ReserveOf(Agg.AssetId, null, symbols, null, names).Problem);   // no trading broker yet: the rebalance flags that itself
+            Assert.Equal("AGG: Play Money Brokerage doesn't offer the reserve asset, so nothing is traded; choose one it offers.", Rebalancing.ReserveOf(Agg.AssetId, null, symbols, notOffering, names).Problem);
+            Assert.Equal("AGG: the reserve asset is on the restricted list, so nothing is traded; choose another reserve asset.", Rebalancing.ReserveOf(Agg.AssetId, new HashSet<string> { Rebalancing.RestrictionKey("Ticker", "agg") }, symbols, offering, names).Problem);
+        }
+
+        [Fact]
         public void ACurrencyLineAloneNamesTheCurrencyAndSellsWhatTheModelDoesntName()
         {
             // The model is only the dollar's line: the dollar is the model's currency, so the AGG held there is sold.
@@ -325,7 +384,8 @@ namespace AtlasLedger.Tests
             DateTimeOffset? asOf = null,
             IReadOnlyDictionary<Guid, EffectivePrice>? extra = null,
             Guid? primary = null,
-            IReadOnlySet<Guid>? unweighted = null)
+            IReadOnlySet<Guid>? unweighted = null,
+            ReserveAsset? reserve = null)
         {
             var effective = Prices
                 .Select(item => new EffectivePrice(item.Key, item.Value, Currency(item.Key), asOf ?? Monday, PriceSource.Market))
@@ -352,7 +412,8 @@ namespace AtlasLedger.Tests
                 open ?? new Dictionary<Guid, IReadOnlyDictionary<Guid, decimal>>(),
                 band,
                 Rebalancing.StartOf(Rebalancing.TradingDay(Monday)),
-                unweighted);
+                unweighted,
+                reserve);
         }
 
         private static (Guid AssetId, OrderSide Side, decimal Quantity)[] Trades(PoolPlan plan, Guid accountId) =>

@@ -184,7 +184,7 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public async Task AVolatilityTargetWaitsForClosesThenInvestsTheThermostatsShare()
+        public async Task APersonalIndexWaitsForClosesThenInvestsTheThermostatsShare()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
             await using var server = ServerFixture.With(Trading);
@@ -195,12 +195,15 @@ namespace AtlasLedger.Tests
             await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
             await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
 
-            // The model's weights are the whole mix (60/40); the thermostat decides how much of the account they apply to.
+            // A personal index at 15%, its portfolio's reserve asset none: the broker's cash.  Its lines are the whole mix (60/40); the thermostat
+            // decides how much of the account they apply to.  (Until the index's lines are derived from the ranking, H.5, the
+            // test writes them as weights.)
             var model = await tool.GetAsync<ModelDto>(tenantId, "Model", Joe10Account.ModelId.ToString(), cancellationToken);
             await tool.ApplyAsync(
                 tenantId,
                 new LedgerScript()
-                    .Update("Model", new { model.ModelId }, new ModelDto { ModelId = model.ModelId, Name = "AAA and BBB at 15%", ModelKind = ModelKind.FixedWeights, CashRule = CashRule.VolatilityTarget, VolatilityTarget = 0.15m, VolatilityWindow = 21, Band = 0.005m, RowVersion = model.RowVersion })
+                    .Update("Model", new { model.ModelId }, new ModelDto { ModelId = model.ModelId, Name = "AAA and BBB at 15%", ModelKind = ModelKind.ConstantWeightIndex, CashRule = CashRule.None, Band = 0.005m, RowVersion = model.RowVersion })
+                    .Insert("IndexModel", new IndexModelDto { ModelId = model.ModelId, Companies = 2, IndexCode = "TA500", VolatilityTarget = 0.15m })
                     .Insert("Weight", new WeightDto { ModelId = model.ModelId, AssetId = Joe10Account.AssetIdOf("AAA"), Fraction = 0.6m })
                     .Insert("Weight", new WeightDto { ModelId = model.ModelId, AssetId = Joe10Account.AssetIdOf("BBB"), Fraction = 0.4m }),
                 cancellationToken);
@@ -209,8 +212,8 @@ namespace AtlasLedger.Tests
             await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Proposals.SingleOrDefault() is { IsWaiting: true });
             Assert.Equal(0, (await tool.GenerateOrdersAsync(tenantId, cancellationToken)).Orders);
             Assert.DoesNotContain(await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken), alert => alert.Rule == "ModelNotTrading");
-            var measuring = await WaitForAsync(() => tool.ListAsync<ModelThermostatDto>(tenantId, "ModelThermostat", cancellationToken), found => found.Count == 1);
-            Assert.Equal((model.ModelId, "USD", (decimal?)null), (measuring[0].ModelId, measuring[0].Currency, measuring[0].InvestedShare));
+            var measuring = await WaitForAsync(() => tool.ListAsync<PortfolioThermostatDto>(tenantId, "PortfolioThermostat", cancellationToken), found => found.Count == 1);
+            Assert.Equal((Joe10Account.PortfolioId, "USD", (decimal?)null), (measuring[0].PortfolioId, measuring[0].Currency, measuring[0].InvestedShare));
             Assert.StartsWith("Its volatility needs 2 daily returns", measuring[0].Reason, StringComparison.Ordinal);
 
             // Thirty closes moving 2% a day, up and down (about 32% a year), published as the market history service would:
@@ -230,7 +233,7 @@ namespace AtlasLedger.Tests
             await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Proposals.SingleOrDefault() is { IsWaiting: false, Trades.Count: 2 });
 
             // The thermostat, as the website reads it: about 32% a year, so about half invested.
-            var measured = (await WaitForAsync(() => tool.ListAsync<ModelThermostatDto>(tenantId, "ModelThermostat", cancellationToken), found => found.SingleOrDefault() is { InvestedShare: not null })).Single();
+            var measured = (await WaitForAsync(() => tool.ListAsync<PortfolioThermostatDto>(tenantId, "PortfolioThermostat", cancellationToken), found => found.SingleOrDefault() is { InvestedShare: not null })).Single();
             Assert.InRange(measured.Volatility!.Value, 0.30m, 0.34m);
             Assert.InRange(measured.InvestedShare!.Value, 0.44m, 0.50m);
             Assert.Equal((new DateOnly(2026, 9, 30), (string?)null), (measured.Through, measured.Reason));
@@ -240,6 +243,70 @@ namespace AtlasLedger.Tests
             var holdings = await WaitForAsync(() => tool.GetHoldingsAsync(tenantId, cancellationToken), found => found.Holdings.Count(holding => holding.AssetType == AssetType.Equity) == 2);
             var invested = holdings.Holdings.Where(holding => holding.AssetType == AssetType.Equity).Sum(holding => holding.Weight!.Value);
             Assert.InRange(invested, 0.44m, 0.50m);
+        }
+
+        [Fact]
+        public async Task APersonalIndexHoldsWhatItDoesntPutInStocksInItsReserveAsset()
+        {
+            // The Play Money broker offers BIL, SGOV and TLT (founder, December 7, 2026).  A personal index at 15% with BIL as
+            // its reserve asset: the thermostat puts about half in stocks, and the rest is bought as BIL, not left in cash.
+            const string PlayMoney = CurrencyCode.PlayMoney;
+            var cancellationToken = TestContext.Current.CancellationToken;
+            await using var server = ServerFixture.With(Trading);
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            var state = ReadState();
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state, currency: PlayMoney), cancellationToken);
+            await tool.ApplyAsync(tenantId, Joe10Account.PlayMoneyListings(Joe10Account.InstitutionId), cancellationToken);
+            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m, PlayMoney), cancellationToken);
+            var bills = Joe10Account.AssetIdOf("BIL", PlayMoney);
+            var model = await tool.GetAsync<ModelDto>(tenantId, "Model", Joe10Account.ModelId.ToString(), cancellationToken);
+            await tool.ApplyAsync(
+                tenantId,
+                new LedgerScript()
+                    .Update("Model", new { model.ModelId }, new ModelDto { ModelId = model.ModelId, Name = "Joe 10", ModelKind = ModelKind.ConstantWeightIndex, CashRule = CashRule.None, Band = 0.005m, RowVersion = model.RowVersion })
+                    .Insert("IndexModel", new IndexModelDto { ModelId = model.ModelId, Companies = 2, IndexCode = "TA500", VolatilityTarget = 0.15m }),
+                cancellationToken);
+            await SetReserveAsync(tool, tenantId, bills, cancellationToken);
+            await tool.ApplyAsync(tenantId, Joe10Account.Weights(state, PlayMoney, relative: true), cancellationToken);
+
+            // Thirty closes: the stocks move 2% a day (about 32% a year), BIL a hundredth of a percent.
+            var partition = server.Services.GetRequiredService<server::AtlasLedger.Model.Ledger>().GetPartition(tenantId);
+            var day = new DateOnly(2026, 9, 1);
+            foreach (var (ticker, step) in new[] { ("AAA", 0.02m), ("BBB", 0.02m), ("BIL", 0.0001m) })
+            {
+                var price = 100m;
+                for (var index = 0; index < 30; index++)
+                {
+                    price = index == 0 ? price : Math.Round(price * (index % 2 == 1 ? 1m + step : 1m - step), 6);
+                    partition.PublishClosingPrice(new server::AtlasLedger.Model.Primary.ClosingPrice { Scheme = SymbolScheme.Ticker, Code = ticker, Currency = PlayMoney, Date = day.AddDays(index), Close = price, AsOf = DateTimeOffset.UtcNow.AddDays(index - 60) });
+                }
+            }
+
+            var measured = (await WaitForAsync(() => tool.ListAsync<PortfolioThermostatDto>(tenantId, "PortfolioThermostat", cancellationToken), found => found.SingleOrDefault() is { InvestedShare: not null })).Single();
+            Assert.Equal(PlayMoney, measured.Currency);
+            Assert.InRange(measured.InvestedShare!.Value, 0.44m, 0.50m);
+            Assert.InRange(measured.ReserveVolatility!.Value, 0m, 0.01m);
+            var proposals = await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Proposals.SingleOrDefault() is { IsWaiting: false, Trades.Count: 3 });
+            Assert.Contains(proposals.Proposals.Single().Trades, trade => trade.AssetId == bills && trade.Side == OrderSide.Buy);
+
+            Assert.Equal(3, (await tool.GenerateOrdersAsync(tenantId, cancellationToken)).Orders);
+            await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.Count == 3 && found.Orders.All(order => order.Status == "Filled"));
+            var holdings = await WaitForAsync(() => tool.GetHoldingsAsync(tenantId, cancellationToken), found => found.Holdings.Count(holding => holding.AssetType != AssetType.Cash && holding.Quantity > 0m) == 3);
+            var stocks = holdings.Holdings.Where(holding => holding.AssetType == AssetType.Equity).Sum(holding => holding.Weight!.Value);
+            var reserve = holdings.Holdings.Single(holding => holding.AssetId == bills).Weight!.Value;
+            Assert.InRange(stocks, 0.44m, 0.50m);
+            Assert.InRange(stocks + reserve, 0.99m, 1.001m);   // whole shares leave a little cash; fills at a later tick can spend a hair more
+
+            // A reserve asset the broker doesn't offer: nothing more is traded, and the portfolio is alerted.
+            await SetReserveAsync(tool, tenantId, Joe10Account.AssetIdOf("AAA", PlayMoney), cancellationToken);
+            var alert = await WaitForAsync(
+                async () => (await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken)).FirstOrDefault(item => item.Rule == "ModelTargetsUnreachable"),
+                found => found is not null);
+            Assert.Contains("AAA: Play Money Brokerage doesn't offer the reserve asset, so nothing is traded; choose one it offers.", alert!.Detail, StringComparison.Ordinal);
+            Assert.StartsWith("No blend of its stocks and AAA, its reserve asset, runs at or under its 15% target", alert.Detail, StringComparison.Ordinal);   // and AAA moves too much anyway
+            Assert.Empty((await tool.GetOrdersAsync(tenantId, cancellationToken)).Proposals.Single().Trades);
         }
 
         [Fact]
@@ -326,7 +393,7 @@ namespace AtlasLedger.Tests
             await tool.ApplyAsync(
                 tenantId,
                 new LedgerScript()
-                    .Insert("Institution", new InstitutionDto { InstitutionId = schwabInstitution, Name = "Charles Schwab", Source = EventSource.Schwab })
+                    .Insert("Institution", new InstitutionDto { InstitutionId = schwabInstitution, Name = "Charles Schwab", Source = EventSource.Schwab, SettlementAssetId = CurrencyAssets.UnitedStatesDollarId })
                     .Insert("Node", new NodeDto { NodeId = schwab, DisplayName = "Schwab", FullName = "Schwab individual", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
                     .Insert("Account", new AccountDto { AccountId = schwab, AccountType = AccountType.Brokerage, InstitutionId = schwabInstitution, ExternalAccountId = "6044-5517" })
                     .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Custodian, Code = "6044-5517", NodeId = schwab })
@@ -400,7 +467,7 @@ namespace AtlasLedger.Tests
             await tool.ApplyAsync(
                 tenantId,
                 new LedgerScript()
-                    .Insert("Institution", new InstitutionDto { InstitutionId = schwabInstitution, Name = "Charles Schwab", Source = EventSource.Schwab })
+                    .Insert("Institution", new InstitutionDto { InstitutionId = schwabInstitution, Name = "Charles Schwab", Source = EventSource.Schwab, SettlementAssetId = CurrencyAssets.UnitedStatesDollarId })
                     .Insert("Node", new NodeDto { NodeId = schwab, DisplayName = "Schwab", FullName = "Schwab individual", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
                     .Insert("Account", new AccountDto { AccountId = schwab, AccountType = AccountType.Brokerage, InstitutionId = schwabInstitution, ExternalAccountId = "6044-5517" })
                     .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Custodian, Code = "6044-5517", NodeId = schwab })
@@ -678,6 +745,14 @@ namespace AtlasLedger.Tests
         /// <summary>
         /// A manual order of AAA for the Joe 10 account, with its broker orders, as events.
         /// </summary>
+        /// <summary>Sets the Joe 10 portfolio's reserve asset (founder, December 8: the portfolio's setting).</summary>
+        private static async Task SetReserveAsync(LedgerApiClient tool, Guid tenantId, Guid? reserve, CancellationToken cancellationToken)
+        {
+            var portfolio = await tool.GetAsync<PortfolioDto>(tenantId, "Portfolio", Joe10Account.PortfolioId.ToString(), cancellationToken);
+            portfolio.ReserveAssetId = reserve;
+            await tool.ApplyAsync(tenantId, new LedgerScript().Update("Portfolio", new { portfolio.PortfolioId }, portfolio), cancellationToken);
+        }
+
         private static LedgerScript ManualOrder(Guid orderId, decimal quantity, OrderLink? link = null, Guid? replaces = null, params (Guid BrokerOrderId, decimal Quantity, OrderType Type, decimal? Limit)[] brokerOrders)
         {
             var legs = new[] { new OrderLeg(1, Joe10Account.AssetIdOf("AAA"), Instruction.Buy, [new AllocationItem(Joe10Account.AccountId, quantity)]) };

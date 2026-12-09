@@ -15,7 +15,7 @@ namespace AtlasLedger.Model
         /// <summary>A fixed amount of cash ("I need $100,000").</summary>
         FixedAmount = 1,
 
-        /// <summary>The thermostat: cash set each day so the portfolio's volatility stays at the target.</summary>
-        VolatilityTarget = 2,
+        // 2 was VolatilityTarget, retired December 7, 2026 (model 1.2): the thermostat belongs to the personal index alone,
+        // and its setting is IndexModel.VolatilityTarget.  Never reuse 2.
     }
 }

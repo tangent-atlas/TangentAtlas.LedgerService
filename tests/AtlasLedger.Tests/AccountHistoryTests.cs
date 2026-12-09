@@ -69,6 +69,31 @@ namespace AtlasLedger.Tests
             Assert.Empty(statistics.Gaps);
         }
 
+        /// <summary>
+        /// An account first funded after a day's close starts at the next close (founder, December 3 and 8: "$0 grew to"):
+        /// before, it had a day holding nothing with its deposit missing, so its money paid in read $0 until the next close.
+        /// </summary>
+        [Fact]
+        public void AnAccountFundedAfterTheCloseStartsAtTheNextClose()
+        {
+            var deposit = Guid.NewGuid();
+            var afterThursday = Build([Line(deposit, Dollar, 1000m, 1000m, MarketCalendar.CloseTime(Monday.AddDays(3)).AddMinutes(30), EventType.CashMovement, isExternal: true)], isPaper: false);
+
+            // Friday is its first day, with the deposit as its flow; there is no Thursday holding nothing.
+            Assert.Equal([(Monday.AddDays(4), 1000m, 1000m)], afterThursday.Days.Select(day => (day.Date, day.Value!.Value, day.Flow)));
+            Assert.Equal((Monday.AddDays(4), 1000m), (afterThursday.Statistics.From!.Value, afterThursday.Statistics.NetFlows));
+
+            // After the last close loaded (Friday's): no day yet, so no statistics to show; the cards fall back to what was paid in.
+            var afterFriday = Build([Line(deposit, Dollar, 1000m, 1000m, MarketCalendar.CloseTime(Monday.AddDays(4)).AddMinutes(30), EventType.CashMovement, isExternal: true)], isPaper: false);
+            Assert.Empty(afterFriday.Days);
+            Assert.Null(afterFriday.Statistics.From);
+
+            // At the close itself, it counts that day.
+            var atClose = Build([Line(deposit, Dollar, 1000m, 1000m, MarketCalendar.CloseTime(Monday.AddDays(3)), EventType.CashMovement, isExternal: true)], isPaper: false);
+            Assert.Equal(Monday.AddDays(3), atClose.Days[0].Date);
+            Assert.Equal(1000m, atClose.Days[0].Flow);
+        }
+
         [Fact]
         public void APaperAccountIsOwedTheCorporateActionsOfWhatItHeldTheCloseBefore()
         {

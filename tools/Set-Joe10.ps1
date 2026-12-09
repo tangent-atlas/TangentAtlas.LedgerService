@@ -18,7 +18,8 @@
          shows the account as it loads (within the website's tenant refresh, ten seconds).
       3. The accounts (-Account): script-loader loads the reference (the household; the Joe 10 portfolio with its model
          and its Play Money account at the simulated broker, Play Money Brokerage; the assets), then the rest of the
-         household (beside the Joe 10 the SPY Benchmark portfolio with its model and its own Play Money account), stars the Joe 10 and the SPY Benchmark for
+         household (beside the Joe 10 the SPY Benchmark portfolio with its model and its own Play Money account), the Play
+         Money broker's three funds for a reserve asset, stars the Joe 10 and the SPY Benchmark for
          the test person, the jobs (orders at 3:45 pm New York on market days) and both
          models' weights.  The accounts appear at $0.
       4. The holdings (-Holdings): script-loader loads the history (the deposit, then the purchases at the state's
@@ -332,6 +333,8 @@ try {
         Invoke-Program $programs.Loader @("$TenantId", (Join-Path $work 'joe10-reference.json'))
         Write-Host "`n== The rest of the household: the SPY Benchmark beside the Joe 10" -ForegroundColor Cyan
         Invoke-Program $programs.Loader @("$TenantId", (Join-Path $work 'household-reference.json'))
+        Write-Host "`n== What the Play Money broker offers for a reserve asset (BIL, SGOV, TLT)" -ForegroundColor Cyan
+        Invoke-Program $programs.Loader @("$TenantId", (Join-Path $work 'playmoney-listings.json'))
 
         Add-Favorites $identity
         Invoke-Program $programs.Loader @("$TenantId", (Join-Path $work 'joe10-jobs.json'))

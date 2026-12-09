@@ -49,13 +49,25 @@ namespace AtlasLedger.Client.TestData
         /// <summary>The account.</summary>
         public static readonly Guid AccountId = KeyFor("account");
 
-        /// <summary>The US dollar, the account's cash.</summary>
-        public static readonly Guid DollarId = KeyFor("asset/USD");
+        /// <summary>The US dollar, the account's cash: its fixed ID (<see cref="CurrencyAssets"/>).</summary>
+        public static readonly Guid DollarId = CurrencyAssets.UnitedStatesDollarId;
 
         /// <summary>
-        /// The Joe 10 model: the weights the portfolio is to hold.  For now a fixed-weights model whose weights the history
-        /// script sets, with the thermostat's cash already taken out of them; it becomes a Constant Weight index with a
-        /// volatility target once the ledger runs those itself.
+        /// The three exchange-traded funds the Play Money broker offers for a personal index's reserve asset, besides Play Money
+        /// itself (founder, December 7, 2026: simulated, to try the reserve asset out): two Treasury-bill funds, which move
+        /// little, and a long-Treasury fund, which moves a lot, so both a target that can be reached and one that can't can be
+        /// tried.  Real funds, mirrored in Play Money at their dollar prices; a test set, not a list Tangent Atlas recommends.
+        /// </summary>
+        public static readonly IReadOnlyList<(string Ticker, string Name)> PlayMoneyFunds =
+        [
+            ("BIL", "SPDR Bloomberg 1-3 Month T-Bill ETF"),
+            ("SGOV", "iShares 0-3 Month Treasury Bond ETF"),
+            ("TLT", "iShares 20+ Year Treasury Bond ETF"),
+        ];
+
+        /// <summary>
+        /// The Joe 10 model: the weights the portfolio is to hold.  A fixed-weights model, fully invested (founder, December 7,
+        /// 2026: only a personal index has a volatility target), whose weights the weights script sets.
         /// </summary>
         public static readonly Guid ModelId = KeyFor("model");
 
@@ -80,19 +92,20 @@ namespace AtlasLedger.Client.TestData
         /// <param name="currency">The currency the account holds and trades in: dollars unless the demo says Play Money.  The
         /// dollar and the dollar listings are always there (the model's weights name them); another currency adds its cash
         /// and its own listing of each company (PMD|AAPL beside USD|AAPL).</param>
-        /// <param name="volatilityTarget">The model's risk setting, as the demo has it (15%): the ledger's thermostat then sets
-        /// its cash each close, and its weights are relative (<see cref="Weights"/> with relative true).  Null for the
-        /// tests' fully invested fixed weights.</param>
         /// <returns>The script.</returns>
-        public static LedgerScript Reference(Joe10State state, EventSource broker = EventSource.Simulator, string currency = CurrencyCode.UnitedStatesDollar, decimal? volatilityTarget = null)
+        public static LedgerScript Reference(Joe10State state, EventSource broker = EventSource.Simulator, string currency = CurrencyCode.UnitedStatesDollar)
         {
             ArgumentNullException.ThrowIfNull(state);
 
-            // The household holds the Joe 10 portfolio, which holds the account, from the close of the first day.
+            // The household holds the Joe 10 portfolio, which holds the account, from the close of the first day.  The fixed
+            // currencies come first: the broker settles in one of them (the account's currency at the simulator, dollars at
+            // Schwab).
             var since = DateOnly.FromDateTime(state.Close.UtcDateTime);
-            var script = new LedgerScript()
-                .Insert("Institution", new InstitutionDto { InstitutionId = InstitutionId, Name = broker == EventSource.Simulator ? PaperBrokerageName : broker.ToString(), Source = broker })
-                .Insert("Model", ModelOf(ModelId, "Joe 10", volatilityTarget))
+            var script = new LedgerScript();
+            InsertCurrencies(script, currency);
+            script
+                .Insert("Institution", new InstitutionDto { InstitutionId = InstitutionId, Name = broker == EventSource.Simulator ? PaperBrokerageName : broker.ToString(), Source = broker, SettlementAssetId = broker == EventSource.Simulator ? CashIdOf(currency) : DollarId })
+                .Insert("Model", ModelOf(ModelId, "Joe 10"))
                 .Insert("Node", new NodeDto { NodeId = HouseholdId, DisplayName = "Household", FullName = "Household", NodeStatus = NodeStatus.Active, NodeType = NodeType.Household })
                 .Insert("Node", new NodeDto { NodeId = PortfolioId, DisplayName = "Joe 10", FullName = "Joe 10", NodeStatus = NodeStatus.Active, NodeType = NodeType.Portfolio })
 
@@ -109,7 +122,6 @@ namespace AtlasLedger.Client.TestData
             var currencies = currency == CurrencyCode.UnitedStatesDollar ? new[] { currency } : new[] { CurrencyCode.UnitedStatesDollar, currency };
             foreach (var each in currencies)
             {
-                InsertCash(script, each);
                 foreach (var holding in state.Holdings)
                 {
                     InsertListing(script, holding.Ticker, holding.Ticker, AssetType.Equity, each);
@@ -119,10 +131,29 @@ namespace AtlasLedger.Client.TestData
             return script;
         }
 
-        /// <summary>A currency's cash: dollars under <see cref="DollarId"/>, any other under its own key.</summary>
+        /// <summary>A currency's cash: its fixed ID (<see cref="CurrencyAssets"/>), or for any other currency its own key.</summary>
         /// <param name="currency">The currency.</param>
         /// <returns>The asset's node ID.</returns>
-        public static Guid CashIdOf(string currency) => currency == CurrencyCode.UnitedStatesDollar ? DollarId : KeyFor($"asset/{currency}");
+        public static Guid CashIdOf(string currency) => CurrencyAssets.IdOf(currency) ?? KeyFor($"asset/{currency}");
+
+        /// <summary>
+        /// Builds the Play Money broker's listings (founder, December 7, 2026): <see cref="PlayMoneyFunds"/> in Play Money, as
+        /// assets, and as what the broker offers, so a personal index there may name one as its reserve asset.  Loaded after the
+        /// reference.
+        /// </summary>
+        /// <param name="institutionId">The Play Money broker.</param>
+        /// <returns>The script.</returns>
+        public static LedgerScript PlayMoneyListings(Guid institutionId)
+        {
+            var script = new LedgerScript();
+            foreach (var (ticker, name) in PlayMoneyFunds)
+            {
+                InsertListing(script, ticker, name, AssetType.Fund, CurrencyCode.PlayMoney);
+                script.Insert("Listing", new ListingDto { InstitutionId = institutionId, AssetId = AssetIdOf(ticker, CurrencyCode.PlayMoney) });
+            }
+
+            return script;
+        }
 
         /// <summary>A ticker's listing in a currency: the dollar listing under <see cref="AssetIdOf(string)"/>, any other under its own key.</summary>
         /// <param name="ticker">The ticker.</param>
@@ -302,14 +333,31 @@ namespace AtlasLedger.Client.TestData
         /// <returns>The asset's node ID.</returns>
         public static Guid AssetIdOf(string ticker) => KeyFor($"asset/{ticker}");
 
+        /// <summary>Adds every fixed currency (<see cref="CurrencyAssets"/>), and the account's currency if it isn't one.</summary>
+        /// <param name="script">The script.</param>
+        /// <param name="currency">The account's currency.</param>
+        internal static void InsertCurrencies(LedgerScript script, string currency)
+        {
+            foreach (var fixedCurrency in CurrencyAssets.All)
+            {
+                InsertCash(script, fixedCurrency.Code);
+            }
+
+            if (CurrencyAssets.IdOf(currency) is null)
+            {
+                InsertCash(script, currency);
+            }
+        }
+
         /// <summary>Adds a currency's cash: its node, asset, cash row and currency symbol.</summary>
         /// <param name="script">The script.</param>
         /// <param name="currency">The currency.</param>
         internal static void InsertCash(LedgerScript script, string currency)
         {
             var cashId = CashIdOf(currency);
+            var name = CurrencyAssets.All.FirstOrDefault(each => each.Code == currency).Name ?? currency;
             script
-                .Insert("Node", new NodeDto { NodeId = cashId, DisplayName = currency, FullName = currency == CurrencyCode.PlayMoney ? "Play Money Dollar" : currency == CurrencyCode.UnitedStatesDollar ? "US Dollar" : currency, NodeStatus = NodeStatus.Active, NodeType = NodeType.Asset })
+                .Insert("Node", new NodeDto { NodeId = cashId, DisplayName = currency, FullName = name, NodeStatus = NodeStatus.Active, NodeType = NodeType.Asset })
                 .Insert("Asset", new AssetDto { AssetId = cashId, AssetType = AssetType.Cash, QuoteCurrency = currency, QuantityFactor = ValueFactor.One, PriceFactor = ValueFactor.One })
                 .Insert("Cash", new CashDto { AssetId = cashId, CashType = CashType.Currency, CurrencyCode = currency })
                 .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Currency, Code = currency, Currency = currency, NodeId = cashId });
@@ -340,13 +388,10 @@ namespace AtlasLedger.Client.TestData
         }
 
         /// <summary>
-        /// A fixed-weights model: fully invested, or with a volatility target (the demo's 15%, over 21 daily returns) that
-        /// the ledger's thermostat holds.
+        /// A fixed-weights model, fully invested (founder, December 7, 2026: only a personal index has a volatility target).
         /// </summary>
-        internal static ModelDto ModelOf(Guid modelId, string name, decimal? volatilityTarget) =>
-            volatilityTarget is { } target
-                ? new ModelDto { ModelId = modelId, Name = name, ModelKind = ModelKind.FixedWeights, CashRule = CashRule.VolatilityTarget, VolatilityTarget = target, VolatilityWindow = 21, Band = 0.005m }
-                : new ModelDto { ModelId = modelId, Name = name, ModelKind = ModelKind.FixedWeights, CashRule = CashRule.None, Band = 0.005m };
+        internal static ModelDto ModelOf(Guid modelId, string name) =>
+            new() { ModelId = modelId, Name = name, ModelKind = ModelKind.FixedWeights, CashRule = CashRule.None, Band = 0.005m };
 
         // A name-based key (RFC 9562, version 8: SHA-256 of a fixed prefix and the name), so the same name always gives the
         // same key.

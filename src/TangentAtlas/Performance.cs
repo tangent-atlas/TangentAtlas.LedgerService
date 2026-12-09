@@ -30,7 +30,10 @@ namespace AtlasLedger.Model
             double? annualized = total is { } compounded && compounded > -1d ? Math.Pow(1d + compounded, (double)MarketDaysAYear / returns.Count) - 1d : null;
             double? volatility = returns.Count > 1 ? StandardDeviation(returns) * annual : null;
             var excessDeviation = excess.Length > 1 ? StandardDeviation(excess) : 0d;
-            double? sharpe = excessDeviation > 0d ? excess.Average() / excessDeviation * annual : null;
+
+            // Undefined when the portfolio itself doesn't move (all in cash): the risk-free rate's day-to-day wobble alone would
+            // divide by almost nothing (a portfolio of Play Money showed −9,710).  A volatility that rounds to zero is none.
+            double? sharpe = excessDeviation > 0d && volatility is > 0.0000005d ? excess.Average() / excessDeviation * annual : null;
             double? drawdown = null;
             if (returns.Count > 0)
             {

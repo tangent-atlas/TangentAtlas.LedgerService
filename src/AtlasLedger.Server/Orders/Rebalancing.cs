@@ -25,7 +25,9 @@ namespace AtlasLedger.Server.Orders
     /// December 2): each currency it holds is traded there (<see cref="TradingAccountFor"/>); every other account is counted,
     /// never traded.  What it can't do (sell more than it holds, buy more than its cash) is
     /// flagged, and the rest is traded.  Exchange rates never enter it.  A currency the model names nothing in is left
-    /// alone.  A currency waits until every security it may trade has a current price (the market's, today).
+    /// alone.  A currency waits until every security it may trade has a current price (the market's, today).  A personal index
+    /// names a reserve asset (rule 3a): in its currency, whatever the stocks' whole shares don't take is held in it, in whole
+    /// shares, rather than in cash.
     /// </remarks>
     public static class Rebalancing
     {
@@ -121,6 +123,40 @@ namespace AtlasLedger.Server.Orders
         }
 
         /// <summary>
+        /// A personal index's reserve asset, checked (founder, December 7): it must not be restricted, and it must be one the
+        /// trading broker offers, its settlement asset or one of its listings.  When it isn't, its currency isn't traded.
+        /// </summary>
+        /// <param name="reserveAssetId">The reserve asset the index names.</param>
+        /// <param name="restricted">The restricted symbols, as "Scheme|Code".</param>
+        /// <param name="symbols">Each asset's symbols.</param>
+        /// <param name="broker">The trading broker: its name, its settlement asset and the securities it offers; null when
+        /// there is none yet (the rebalance flags that on its own).</param>
+        /// <param name="names">What to call a security (its ticker).</param>
+        /// <returns>The reserve asset, with why it can't be used if it can't.</returns>
+        public static ReserveAsset ReserveOf(
+            Guid reserveAssetId,
+            IReadOnlySet<string>? restricted,
+            ILookup<Guid, (string Scheme, string Code)> symbols,
+            (string Name, Guid SettlementAssetId, IReadOnlySet<Guid> Listings)? broker,
+            IReadOnlyDictionary<Guid, string> names)
+        {
+            ArgumentNullException.ThrowIfNull(symbols);
+            ArgumentNullException.ThrowIfNull(names);
+            var name = names.GetValueOrDefault(reserveAssetId) ?? symbols[reserveAssetId].Select(symbol => symbol.Code).FirstOrDefault() ?? reserveAssetId.ToString();
+            if (restricted is { Count: > 0 } && symbols[reserveAssetId].Any(symbol => restricted.Contains(RestrictionKey(symbol.Scheme, symbol.Code))))
+            {
+                return new ReserveAsset(reserveAssetId, $"{name}: the reserve asset is on the restricted list, so nothing is traded; choose another reserve asset.");
+            }
+
+            if (broker is { } trading && reserveAssetId != trading.SettlementAssetId && !trading.Listings.Contains(reserveAssetId))
+            {
+                return new ReserveAsset(reserveAssetId, $"{name}: {trading.Name} doesn't offer the reserve asset, so nothing is traded; choose one it offers.");
+            }
+
+            return new ReserveAsset(reserveAssetId);
+        }
+
+        /// <summary>
         /// The key a restriction and a symbol are matched on: the scheme and the code, upper case; never the currency.
         /// </summary>
         /// <param name="scheme">The scheme (Ticker, Currency).</param>
@@ -162,6 +198,9 @@ namespace AtlasLedger.Server.Orders
         /// <param name="band">The smallest trade worth making, as a fraction of the pool.</param>
         /// <param name="notBefore">The start of the trading day: a security that may be traded needs a market price since.</param>
         /// <param name="unweighted">The model's lines with no weight (<see cref="UnweightedOf"/>): left as they are.</param>
+        /// <param name="reserve">A personal index's reserve asset, and why it can't be used, if it can't (it is restricted, or
+        /// the trading broker doesn't offer it): then its currency isn't traded, and is flagged.  Null for none (the remainder
+        /// is cash).</param>
         /// <returns>The plan.</returns>
         public static PoolPlan Plan(
             ModelPool pool,
@@ -174,7 +213,8 @@ namespace AtlasLedger.Server.Orders
             IReadOnlyDictionary<Guid, IReadOnlyDictionary<Guid, decimal>> open,
             decimal band,
             DateTimeOffset notBefore,
-            IReadOnlySet<Guid>? unweighted = null)
+            IReadOnlySet<Guid>? unweighted = null,
+            ReserveAsset? reserve = null)
         {
             ArgumentNullException.ThrowIfNull(pool);
             ArgumentNullException.ThrowIfNull(weights);
@@ -197,15 +237,27 @@ namespace AtlasLedger.Server.Orders
             // pool; any other currency is left alone.  A currency's own line is its remainder: its weight, if any, a minimum.
             unweighted ??= new HashSet<Guid>();
             var minimums = MinimumsOf(weights, assets);
+
+            // A reserve asset that is cash is the plain remainder; one that is a security holds it, and its currency is one
+            // the model manages even with no stocks in it.
+            var reserveAsset = reserve is { } named && assets.TryGetValue(named.AssetId, out var reserveFact) && reserveFact.AssetType != AssetType.Cash ? reserveFact : null;
             var currencies = weights.Keys.Concat(unweighted)
+                .Concat(reserveAsset is null ? [] : [reserveAsset.AssetId])
                 .Where(assets.ContainsKey)
                 .Select(assetId => assets[assetId].QuoteCurrency)
                 .Distinct(StringComparer.Ordinal)
                 .Order(StringComparer.Ordinal);
             foreach (var currency in currencies)
             {
+                var reserveId = reserveAsset is not null && string.Equals(reserveAsset.QuoteCurrency, currency, StringComparison.Ordinal) ? reserveAsset.AssetId : (Guid?)null;
+                if (reserveId is not null && reserve!.Problem is { } reserveProblem)
+                {
+                    flags.Add(reserveProblem);
+                    continue;
+                }
+
                 var fractions = weights
-                    .Where(pair => assets.TryGetValue(pair.Key, out var asset) && asset.AssetType != AssetType.Cash && string.Equals(asset.QuoteCurrency, currency, StringComparison.Ordinal))
+                    .Where(pair => pair.Key != reserveId && assets.TryGetValue(pair.Key, out var asset) && asset.AssetType != AssetType.Cash && string.Equals(asset.QuoteCurrency, currency, StringComparison.Ordinal))
                     .ToDictionary(pair => pair.Key, pair => pair.Value);
 
                 if (shares is not null)
@@ -219,7 +271,7 @@ namespace AtlasLedger.Server.Orders
                     fractions = Scale(fractions, share).ToDictionary(pair => pair.Key, pair => pair.Value);
                 }
 
-                if (PlanCurrency(currency, fractions, TradingAccountFor(currency, tradable, held, pool.PrimaryAccountId), held, assets, prices, names, working, band, notBefore, unweighted, minimums.GetValueOrDefault(currency)) is not { } planned)
+                if (PlanCurrency(currency, fractions, TradingAccountFor(currency, tradable, held, pool.PrimaryAccountId), held, assets, prices, names, working, band, notBefore, unweighted, minimums.GetValueOrDefault(currency), reserveId) is not { } planned)
                 {
                     waiting = true;
                     continue;
@@ -312,7 +364,8 @@ namespace AtlasLedger.Server.Orders
             decimal band,
             DateTimeOffset notBefore,
             IReadOnlySet<Guid> unweighted,
-            decimal cashMinimum)
+            decimal cashMinimum,
+            Guid? reserveId)
         {
             var inCurrency = held.Where(position => string.Equals(position.QuoteCurrency, currency, StringComparison.Ordinal)).ToArray();
 
@@ -345,6 +398,7 @@ namespace AtlasLedger.Server.Orders
             // The securities: those it names in the currency, and every other security held in it (a target of none); not the
             // lines with no weight, which are left as they are.
             var securities = fractions.Keys
+                .Concat(reserveId is { } reserveAssetId ? [reserveAssetId] : [])
                 .Concat(inCurrency.Where(position => position.AssetType != AssetType.Cash).Select(position => position.AssetId))
                 .Distinct()
                 .Where(assetId => assets.TryGetValue(assetId, out var asset) && asset.AssetType != AssetType.Cash && !unweighted.Contains(assetId))
@@ -375,7 +429,7 @@ namespace AtlasLedger.Server.Orders
             foreach (var assetId in securities)
             {
                 // A security that may be traded (named, or held by the trading account) needs today's market price.
-                var mayTrade = fractions.ContainsKey(assetId) || inCurrency.Any(position => position.AssetId == assetId && position.AccountId == accountId);
+                var mayTrade = fractions.ContainsKey(assetId) || assetId == reserveId || inCurrency.Any(position => position.AssetId == assetId && position.AccountId == accountId);
                 var asset = assets[assetId];
                 if (prices.GetValueOrDefault(assetId) is not { } price || (mayTrade && !IsCurrent(price, notBefore)))
                 {
@@ -389,6 +443,21 @@ namespace AtlasLedger.Server.Orders
                 }
 
                 units[assetId] = unit;
+            }
+
+            // Each security's target in whole units: its fraction of the pool, rounded down.  The reserve asset's is whatever
+            // the others' targets, the currency's minimum and the lines left as they are leave of the pool, in whole units.
+            var targets = securities.Where(assetId => assetId != reserveId).ToDictionary(assetId => assetId, assetId => Math.Floor(pool * fractions.GetValueOrDefault(assetId) / units[assetId]));
+            if (reserveId is { } reserveHolding)
+            {
+                var kept = 0m;
+                foreach (var position in inCurrency.Where(position => unweighted.Contains(position.AssetId)))
+                {
+                    kept += HoldingFold.MarketValue(position, prices.GetValueOrDefault(position.AssetId), NoRates, currency) ?? 0m;
+                }
+
+                var left = (pool * (1m - cashMinimum)) - kept - targets.Sum(pair => pair.Value * units[pair.Key]);
+                targets[reserveHolding] = Math.Floor(Math.Max(0m, left) / units[reserveHolding]);
             }
 
             var minimum = band * pool;
@@ -407,7 +476,7 @@ namespace AtlasLedger.Server.Orders
             {
                 var unit = units[assetId];
                 var holding = inCurrency.Where(position => position.AssetId == assetId).Sum(position => position.Quantity) + working.GetValueOrDefault(assetId);
-                var target = Math.Floor(pool * fractions.GetValueOrDefault(assetId) / unit);
+                var target = targets[assetId];
                 var order = target - holding;
                 if (order == 0m || Math.Abs(order) * unit < minimum)
                 {
@@ -429,7 +498,7 @@ namespace AtlasLedger.Server.Orders
                     cash += sold * unit;
                 }
 
-                if ((-order - sold) * unit >= minimum)
+                if (-order - sold > 0m && (-order - sold) * unit >= minimum)
                 {
                     flags.Add($"{NameOf(assetId)}: accounts that aren't traded hold more than its target, and the trading account can't sell enough to reach it.");
                 }

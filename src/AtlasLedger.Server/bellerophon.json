@@ -89,12 +89,28 @@
       "unique": { "BySource": { "columns": ["Source", "SourceId"], "idempotent": true } }
     },
     "Institution": {
-      "description": "An institution that holds accounts: a broker, a bank, a card issuer. Source is the connection the system reaches it through (Schwab's API, the aggregator, the simulator): for a broker, which adapter its orders go to. What is particular to one account (its identifier there) is on the account.",
+      "description": "An institution that holds accounts: a broker, a bank, a card issuer. Source is the connection the system reaches it through (Schwab's API, the aggregator, the simulator): for a broker, which adapter its orders go to. What is particular to one account (its identifier there) is on the account. SettlementAssetId is the currency it settles in, as that currency's cash asset (Play Money at the Play Money broker, US dollars at Schwab): a brokerage account's cash there is held in it. Currencies have fixed IDs (AtlasLedger.Model.CurrencyAssets).",
       "key": ["InstitutionId"],
       "columns": {
         "InstitutionId": "guid",
         "Name": { "maxLength": 64, "type": "string" },
+        "SettlementAssetId": "guid",
         "Source": "eventSource"
+      },
+      "references": {
+        "Asset": { "columns": ["SettlementAssetId"] }
+      }
+    },
+    "Listing": {
+      "description": "A security a broker offers (its universe): what a personal index may name as its reserve asset there, besides the broker's settlement asset. Kept by hand for the Play Money broker for now; a connected broker's universe will come from its API.",
+      "key": ["InstitutionId", "AssetId"],
+      "columns": {
+        "AssetId": "guid",
+        "InstitutionId": "guid"
+      },
+      "references": {
+        "Institution": { "columns": ["InstitutionId"] },
+        "Asset": { "columns": ["AssetId"] }
       }
     },
     "Alert": {
@@ -358,7 +374,7 @@
       }
     },
     "Model": {
-      "description": "A model: a complete recipe for a portfolio, what to hold (ModelKind, with an extension table per kind) and how much of it (the cash rule). Fixed weights are its Weight rows; an index model's are its IndexModel row; a custom list's its CustomListModel and CustomListMember rows. CashRule None is fully invested; FixedAmount keeps CashAmount in cash; VolatilityTarget sets cash each day so the whole portfolio's volatility, measured over VolatilityWindow market days, stays within VolatilityBand of VolatilityTarget. Band is the smallest trade worth making, as a fraction of the book's value. Targets are whole shares, rounded down. Many portfolios may share one model, and so share its risk.",
+      "description": "A model: a complete recipe for a portfolio, what to hold (ModelKind, with an extension table per kind) and how much of it (the cash rule). Fixed weights are its Weight rows; an index model's are its IndexModel row; a custom list's its CustomListModel and CustomListMember rows. CashRule None is fully invested; FixedAmount keeps CashAmount in cash. Only a personal index has a volatility target and a reserve asset, on its IndexModel row. Band is the smallest trade worth making, as a fraction of the book's value. Targets are whole shares, rounded down. Many portfolios may share one model, and so share its risk.",
       "key": ["ModelId"],
       "columns": {
         "Band": "rate",
@@ -366,14 +382,11 @@
         "CashRule": "cashRule",
         "ModelId": "guid",
         "ModelKind": "modelKind",
-        "Name": { "maxLength": 64, "type": "string" },
-        "VolatilityBand": "rate?",
-        "VolatilityTarget": "rate?",
-        "VolatilityWindow": "int?"
+        "Name": { "maxLength": 64, "type": "string" }
       }
     },
     "Weight": {
-      "description": "A line of a fixed-weights model: an asset and its weight, a fraction of the book's value in the asset's currency (0.25 for a quarter). Fraction null is a line with no weight yet: in the model, neither bought nor sold, whatever is held of it left as it is. Fraction 0 sells it. A line for a currency (an asset of type Cash) is that currency's remainder: it holds what the other lines leave, and a Fraction on it is a minimum, so the other lines are scaled down to leave at least that much. With a volatility target the other lines are relative weights, scaled by the invested share each day.",
+      "description": "A line of a fixed-weights model: an asset and its weight, a fraction of the book's value in the asset's currency (0.25 for a quarter). Fraction null is a line with no weight yet: in the model, neither bought nor sold, whatever is held of it left as it is. Fraction 0 sells it. A line for a currency (an asset of type Cash) is that currency's remainder: it holds what the other lines leave, and a Fraction on it is a minimum, so the other lines are scaled down to leave at least that much. For a personal index the lines are relative weights, scaled each day by the thermostat's share in stocks; the rest goes to its reserve asset.",
       "key": ["ModelId", "AssetId"],
       "columns": {
         "AssetId": "guid",
@@ -525,17 +538,19 @@
       }
     },
     "Portfolio": {
-      "description": "A portfolio: a node that holds portfolios and accounts (through Edge) and keeps its own statistics. ModelId is its model: a value governs every account beneath it, except those beneath a lower portfolio with a model of its own; null inherits its parent's (a top-level portfolio without one is tracked, not managed). Its restricted list is its Restriction rows, added to its parents'. BaseCurrency is the currency every value it shows is in (null: USD): holdings in other currencies are converted at the latest rates (Play Money and dollars at 0, so neither ever appears in the other's values). PrimaryAccountId is its primary brokerage account (model-rules.md rule 4): when more than one tradable account holds a currency, the primary trades it, and the others are counted, not traded; null (or an account that doesn't hold the currency) leaves such a currency untraded and flagged. Not needed when each currency is held by one tradable account.",
+      "description": "A portfolio: a node that holds portfolios and accounts (through Edge) and keeps its own statistics. ModelId is its model: a value governs every account beneath it, except those beneath a lower portfolio with a model of its own; null inherits its parent's (a top-level portfolio without one is tracked, not managed). Its restricted list is its Restriction rows, added to its parents'. BaseCurrency is the currency every value it shows is in (null: USD): holdings in other currencies are converted at the latest rates (Play Money and dollars at 0, so neither ever appears in the other's values). PrimaryAccountId is its primary brokerage account (model-rules.md rule 4): when more than one tradable account holds a currency, the primary trades it, and the others are counted, not traded; null (or an account that doesn't hold the currency) leaves such a currency untraded and flagged. Not needed when each currency is held by one tradable account. ReserveAssetId is its reserve asset (founder, December 8, 2026): the security that holds whatever its model doesn't put in its securities, bought and sold in whole shares from the same pool; null for its trading broker's own cash (Play Money at the Play Money broker, dollars at Schwab). The customer names it from what the trading broker offers (its settlement asset or a Listing); Tangent Atlas chooses, lists and recommends none. On the portfolio, not the model, because it depends on the broker, which is the portfolio's, and a model may be shared. A personal index's thermostat blends its stocks with it; no other model uses it yet.",
       "key": ["PortfolioId"],
       "columns": {
         "BaseCurrency": { "maxLength": 3, "type": "string?" },
         "ModelId": "guid?",
         "PortfolioId": "guid",
-        "PrimaryAccountId": "guid?"
+        "PrimaryAccountId": "guid?",
+        "ReserveAssetId": "guid?"
       },
       "references": {
         "Node": { "columns": ["PortfolioId"] },
-        "Model": { "columns": ["ModelId"] }
+        "Model": { "columns": ["ModelId"] },
+        "Asset": { "columns": ["ReserveAssetId"] }
       }
     },
     "Restriction": {
@@ -551,12 +566,13 @@
       }
     },
     "IndexModel": {
-      "description": "An index model (ModelKind ConstantWeightIndex or IndexWeightIndex): the Companies largest US companies by full market value under the published rules of the index IndexCode names (TA500), less the portfolio's restrictions, weighted by market value at each quarterly rebalance. Constant Weight trades back to those weights every day; Index Weight holds the quantities until the next rebalance. Its weights are derived each day from the ranking data, never saved.",
+      "description": "An index model (ModelKind ConstantWeightIndex or IndexWeightIndex): the Companies largest US companies by full market value under the published rules of the index IndexCode names (TA500), less the portfolio's restrictions, weighted by market value at each quarterly rebalance. Constant Weight trades back to those weights every day; Index Weight holds the quantities until the next rebalance. Its weights are derived each day from the ranking data, never saved. The personal index is the one model with a thermostat. VolatilityTarget is its setting (0.15 for 15%; 0 holds everything in the reserve asset): each day the thermostat measures the stocks, the portfolio's reserve asset (Portfolio.ReserveAssetId) and how they move together over the last 21 daily returns, and puts in stocks the largest share of the pool whose blend runs at or under the target; when no share can, nothing trades and an alert says why.",
       "key": ["ModelId"],
       "columns": {
         "Companies": "int",
         "IndexCode": { "maxLength": 32, "type": "string" },
-        "ModelId": "guid"
+        "ModelId": "guid",
+        "VolatilityTarget": "rate"
       },
       "references": {
         "Model": { "columns": ["ModelId"] }
@@ -606,14 +622,16 @@
         "Portfolio": { "columns": ["PortfolioId"], "onDelete": "Cascade" }
       }
     },
-    "ModelThermostat": {
-      "description": "A volatility-target model's thermostat, as the rules last measured it, for each currency it names a security in: how much its stocks have been moving (Volatility, annualized, over the model's window of daily returns, through the close Through) and so the share of the pool invested (InvestedShare, the target over that volatility, at most one; the rest is cash). Reason says why it can't be measured yet (too few closes), when it can't. Derived by the rules; ephemeral, written only by the server, read by the website for the portfolio's status.",
-      "key": ["ModelId", "Currency"],
+    "PortfolioThermostat": {
+      "description": "The thermostat of a portfolio governed by a personal index, as the rules last measured it, for each currency its model names a security in (per portfolio, since each blends with its own reserve asset): how much its stocks have been moving (Volatility, annualized, over the last 21 daily returns, through the close Through), how much its reserve asset has (ReserveVolatility; 0 for cash), how the two move together (Correlation; empty for cash), and so the share of the pool in stocks (InvestedShare: the largest whose blend runs at or under the target, at most one; the rest is the reserve asset). Reason says why it can't be measured yet (too few closes), or why the target can't be reached, when either is so. Derived by the rules; ephemeral, written only by the server, read by the website for the portfolio's status.",
+      "key": ["PortfolioId", "Currency"],
       "columns": {
+        "Correlation": "price?",
         "Currency": { "maxLength": 3, "type": "string" },
         "InvestedShare": "price?",
-        "ModelId": "guid",
+        "PortfolioId": "guid",
         "Reason": { "maxLength": 256, "type": "string?" },
+        "ReserveVolatility": "price?",
         "Through": "date?",
         "Volatility": "price?"
       },
@@ -621,7 +639,7 @@
       "writeMode": "ServerOnly",
       "facts": false,
       "references": {
-        "Model": { "columns": ["ModelId"], "onDelete": "Cascade" }
+        "Portfolio": { "columns": ["PortfolioId"], "onDelete": "Cascade" }
       }
     },
     "PortfolioStatistic": {
@@ -687,7 +705,17 @@
       "references": {
         "Node": { "columns": ["NodeId"], "onDelete": "Cascade" }
       }
+    },
+    "UserSetting": {
+      "description": "A person's own setting, the same on every device they use (founder, December 8, 2026): how the holdings are shown (their view, grouping and order), and later others. One row per setting, by name (\"holdings.view\"); its value is text the website reads and checks, and a value it doesn't know is ignored, so a setting can be added without a schema change. Settings belong to the person (UserId), as favorites do; UserId is the person's user key in this tenant.",
+      "key": ["UserId", "Name"],
+      "columns": {
+        "Name": { "maxLength": 64, "type": "string" },
+        "UserId": "guid",
+        "Value": { "maxLength": 256, "type": "string" }
+      },
+      "facts": false
     }
   },
-  "version": "1.1"
+  "version": "1.2"
 }

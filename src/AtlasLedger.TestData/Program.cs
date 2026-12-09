@@ -38,17 +38,19 @@ namespace AtlasLedger.TestData
               joe10-opening.json     the deposit only, for an account the rules rebalance: with the
                                      the weights, the rules propose buying the Joe 10, and the order
                                      generator (its scheduled job, or ledger-operator trade) orders it
-              joe10-weights.json     the close's weights (each company's own weight; the 15% thermostat sets the cash) as
+              joe10-weights.json     the close's weights (each company's own weight, fully invested) as
                                      the Joe 10 model's weights: load it once, then each day replace them with
                                      ledger-operator weights <tenant> joe10-weights.json
               joe10-jobs.json        the schedule that generates the account's orders: 3:45 pm New York on
                                      market days, while the trading switch is on (ledger-operator jobs <tenant>)
               household-reference.json  the rest of the household (after joe10-reference.json): the SPY Benchmark
                                      portfolio beside the Joe 10, with its model and its Play Money account
-              household-weights.json the SPY Benchmark's weight: all SPY, its 15% thermostat setting the cash
+              household-weights.json the SPY Benchmark's weight: all SPY, fully invested
               household-history.json the benchmark's deposit (the Joe 10's)
                                      and its purchase of SPY at the close (after joe10-history.json; the
                                      generic benchmark: the deposit only, for its model to invest)
+              playmoney-listings.json what the Play Money broker offers for a personal index's reserve asset: BIL,
+                                     SGOV and TLT in Play Money (after joe10-reference.json)
 
               --state <joe10.json>   Optional. Without it, a generic Joe 10: ten large US companies at equal
                                      weights, half the account in stocks, at the last weekday close, starting
@@ -136,10 +138,9 @@ namespace AtlasLedger.TestData
             var weightsPath = Path.Combine(folder, "joe10-weights.json");
             var jobsPath = Path.Combine(folder, "joe10-jobs.json");
 
-            // Both models hold a 15% risk setting (founder, November 28): relative weights, the ledger's thermostat setting the
-            // cash each close, as the forward test's own thermostat does.
-            const decimal RiskSetting = 0.15m;
-            await WriteAsync(Joe10Account.Reference(state, currency: PlayMoney, volatilityTarget: RiskSetting), referencePath).ConfigureAwait(false);
+            // Both models are fixed weights, fully invested (founder, December 7, 2026: only a personal index has a volatility
+            // target): each company's own weight, adding up to one.
+            await WriteAsync(Joe10Account.Reference(state, currency: PlayMoney), referencePath).ConfigureAwait(false);
 
             // The generic Joe 10 has no real prices to buy at: it starts in cash, and the model buys at the first rebalance.
             var isInvested = statePath is not null;
@@ -151,7 +152,11 @@ namespace AtlasLedger.TestData
             var householdReferencePath = Path.Combine(folder, "household-reference.json");
             var householdWeightsPath = Path.Combine(folder, "household-weights.json");
             var householdHistoryPath = Path.Combine(folder, "household-history.json");
-            await WriteAsync(Joe10Household.Reference(state, PlayMoney, RiskSetting), householdReferencePath).ConfigureAwait(false);
+            await WriteAsync(Joe10Household.Reference(state, PlayMoney), householdReferencePath).ConfigureAwait(false);
+
+            // What the Play Money broker offers for a personal index's reserve asset, besides Play Money itself.
+            var listingsPath = Path.Combine(folder, "playmoney-listings.json");
+            await WriteAsync(Joe10Account.PlayMoneyListings(Joe10Account.InstitutionId), listingsPath).ConfigureAwait(false);
             await WriteAsync(Joe10Household.Weights(spy, PlayMoney, relative: true), householdWeightsPath).ConfigureAwait(false);
             await WriteAsync(Joe10Household.History(state, spy, deposit, PlayMoney, isInvested), householdHistoryPath).ConfigureAwait(false);
 
@@ -183,7 +188,7 @@ namespace AtlasLedger.TestData
                     deposit - (spyShares * spy.Price)));
             }
 
-            Console.WriteLine($"Wrote {referencePath}, {historyPath}, {tradingPath}, {openingPath}, {weightsPath}, {jobsPath}, {householdReferencePath}, {householdWeightsPath} and {householdHistoryPath}. Tenant (suggested): {Joe10Account.DefaultTenantId}");
+            Console.WriteLine($"Wrote {referencePath}, {historyPath}, {tradingPath}, {openingPath}, {weightsPath}, {jobsPath}, {householdReferencePath}, {householdWeightsPath}, {householdHistoryPath} and {listingsPath}. Tenant (suggested): {Joe10Account.DefaultTenantId}");
             return 0;
         }
 

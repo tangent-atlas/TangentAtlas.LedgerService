@@ -89,6 +89,13 @@ namespace AtlasLedger.Server.Orders
                     return new GeneratedOrders(0, 0, 0, "The rules haven't finished a cycle for this tenant yet.");
                 }
 
+                // What can't be traded is logged at every sweep (founder, December 7: a reserve asset that doesn't work, or a target
+                // that can't be reached, is logged as well as alerted).
+                foreach (var alert in partition.Alerts.Where(alert => alert.Rule == TargetsRaiseRule.AlertRule).OrderBy(alert => alert.NodeId))
+                {
+                    this.LogNotTraded(tenantId, alert.NodeId, alert.Detail ?? alert.Message);
+                }
+
                 var waiting = snapshot.Proposals.Count(proposal => proposal.IsWaiting);
                 var trades = snapshot.Proposals
                     .SelectMany(proposal => proposal.Trades.Select(trade => (proposal.AccountId, Trade: trade)))
@@ -139,6 +146,9 @@ namespace AtlasLedger.Server.Orders
                 return new GeneratedOrders(trades.Length, brokerOrders, waiting, null);
             }
         }
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Order generator, tenant {TenantId}, portfolio {PortfolioId}: not everything can be traded. {Detail}")]
+        private partial void LogNotTraded(Guid tenantId, Guid portfolioId, string detail);
 
         [LoggerMessage(Level = LogLevel.Debug, Message = "Order generator, tenant {TenantId}: {Orders} order(s), {BrokerOrders} broker order(s); {Waiting} account(s) waiting for prices.")]
         private partial void LogGenerated(Guid tenantId, int orders, int brokerOrders, int waiting);

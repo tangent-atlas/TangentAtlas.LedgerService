@@ -7,15 +7,19 @@ namespace AtlasLedger.Server.Orders
     using System;
 
     /// <summary>
-    /// A model's invested share under its volatility target: how much of the book's value its weights apply to, the rest
-    /// kept in cash.
+    /// A personal index's share in stocks under its volatility target: how much of the pool its weights apply to, the rest
+    /// held in its reserve asset.
     /// </summary>
-    /// <param name="ModelId">The model.</param>
+    /// <param name="PortfolioId">The portfolio measured.</param>
     /// <param name="Share">The share invested (the target over the measured volatility, at most one); null while it can't
     /// be measured.</param>
     /// <param name="Volatility">The weighted mix's volatility over the window (annualized); null while it can't be
     /// measured.</param>
     /// <param name="Through">The last close in the window.</param>
-    /// <param name="Reason">Why it can't be measured, when it can't.</param>
-    public sealed record CashShare(Guid ModelId, decimal? Share, decimal? Volatility, DateOnly? Through, string? Reason);
+    /// <param name="Reason">Why it can't be measured, or reached, when it can't.</param>
+    /// <param name="ReserveVolatility">The reserve asset's volatility over the same days (0 for cash); null when not measured.</param>
+    /// <param name="Correlation">How the stocks and the reserve asset moved together; null for cash, or when not measured.</param>
+    /// <param name="IsUnreachable">True when no blend of the stocks and the reserve asset runs at or under the target: nothing
+    /// trades, and the portfolio is alerted.</param>
+    public sealed record CashShare(Guid PortfolioId, decimal? Share, decimal? Volatility, DateOnly? Through, string? Reason, decimal? ReserveVolatility = null, decimal? Correlation = null, bool IsUnreachable = false);
 }

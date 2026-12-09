@@ -79,7 +79,7 @@ namespace AtlasLedger.Tests
             await tool.ApplyAsync(second, exported, cancellationToken);
             var again = await Commands.ExportAsync(tool, second, cancellationToken);
             Assert.Equal(Rows(exported), Rows(again));
-            Assert.Equal(11, Rows(exported).Length);   // firm-a.json: the paper brokerage, three nodes, two accounts, three symbols, an asset and its equity row
+            Assert.Equal(15, Rows(exported).Length);   // firm-a.json: the dollar (node, asset, cash row, symbol), the paper brokerage, three nodes, two accounts, three symbols, an asset and its equity row
         }
 
         /// <summary>

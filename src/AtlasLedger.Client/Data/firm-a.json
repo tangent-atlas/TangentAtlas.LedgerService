@@ -1,6 +1,10 @@
 {
   "operations": [
-    { "action": "Insert", "table": "Institution", "row": { "institutionId": "5a000000-0000-0000-0000-0000000000b1", "name": "Paper brokerage", "source": "Simulator" } },
+    { "action": "Insert", "table": "Node", "row": { "nodeId": "5bddfff3-704d-8d55-90cd-e6d7e2c7d6d5", "displayName": "USD", "fullName": "US Dollar", "nodeStatus": "Active", "nodeType": "Asset" } },
+    { "action": "Insert", "table": "Asset", "row": { "assetId": "5bddfff3-704d-8d55-90cd-e6d7e2c7d6d5", "assetType": "Cash", "quoteCurrency": "USD", "quantityFactor": 1, "priceFactor": 1 } },
+    { "action": "Insert", "table": "Cash", "row": { "assetId": "5bddfff3-704d-8d55-90cd-e6d7e2c7d6d5", "cashType": "Currency", "currencyCode": "USD" } },
+    { "action": "Insert", "table": "Symbol", "row": { "scheme": "Currency", "code": "USD", "currency": "USD", "nodeId": "5bddfff3-704d-8d55-90cd-e6d7e2c7d6d5" } },
+    { "action": "Insert", "table": "Institution", "row": { "institutionId": "5a000000-0000-0000-0000-0000000000b1", "name": "Paper brokerage", "source": "Simulator", "settlementAssetId": "5bddfff3-704d-8d55-90cd-e6d7e2c7d6d5" } },
     { "action": "Insert", "table": "Node", "row": { "nodeId": "5a000000-0000-0000-0000-000000000001", "displayName": "Smith Trust", "fullName": "Smith Family Trust", "nodeStatus": "Active", "nodeType": "Account" } },
     { "action": "Insert", "table": "Node", "row": { "nodeId": "5a000000-0000-0000-0000-000000000002", "displayName": "Lee 401k", "fullName": "Lee Family 401(k) Plan", "nodeStatus": "Active", "nodeType": "Account" } },
     { "action": "Insert", "table": "Account", "row": { "accountId": "5a000000-0000-0000-0000-000000000001", "accountRole": "ManagedAccount", "accountType": "Brokerage", "currency": "USD", "institutionId": "5a000000-0000-0000-0000-0000000000b1" } },

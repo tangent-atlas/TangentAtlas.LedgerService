@@ -70,9 +70,12 @@ namespace AtlasLedger.Server.Holdings
                 return new AccountHistory(account.AccountId, [], Statistics(account.AccountId, [], gaps), [], currency);
             }
 
-            // The days: every market day with a close loaded, from the day of the first line through the last close.
-            var first = Day(mine[0].EffectiveTime);
-            var days = closesByTicker.Values.SelectMany(list => list.Keys).Where(day => day >= first).Distinct().Order().ToArray();
+            // The days: every market day with a close loaded, from the first close at or after the first line through the last
+            // close.  A line after a day's close belongs to the next close: an account opened (or first funded) after today's
+            // close has no day today, rather than a day holding nothing with its deposit missing, which read "$0 grew to" on
+            // the cards until the next close (founder, December 3 and 8).
+            var start = mine[0].EffectiveTime;
+            var days = closesByTicker.Values.SelectMany(list => list.Keys).Where(day => MarketCalendar.CloseTime(day) >= start).Distinct().Order().ToArray();
             var result = new List<AccountDay>(days.Length);
             decimal? previousValue = null;
             var index = 0;
@@ -349,8 +352,6 @@ namespace AtlasLedger.Server.Holdings
 
             return due.OrderBy(item => item.Date).ThenBy(item => item.Ticker, StringComparer.Ordinal).ToArray();
         }
-
-        private static DateOnly Day(DateTimeOffset time) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(time, MarketCalendar.Zone).DateTime);
 
         private static Guid? CashOf(string currency, IEnumerable<AssetFact> assets, IEnumerable<SymbolFact> symbols)
         {

@@ -55,9 +55,40 @@ namespace AtlasLedger.Model
             int window,
             IReadOnlyDictionary<DateOnly, decimal> riskFreeRates,
             DateOnly from,
-            decimal startingValue)
+            decimal startingValue) => Run(mixReturns, volatilityTarget, window, riskFreeRates, from, startingValue, null, null);
+
+        /// <summary>
+        /// Works out a personal index's history with a reserve asset that moves (founder, December 7, 2026): each day the
+        /// thermostat takes the largest share in stocks whose blend with the reserve, measured over the same window, runs at or
+        /// under the target (<see cref="Thermostat.ShareFor(decimal, double, double, double)"/>, as the ledger trades), and the
+        /// rest earns the reserve's return.  On a day no share can, the target can't be reached with that reserve: the history
+        /// is then not worked out (dashes on the page), with the reason.  Only the days with both returns count.
+        /// </summary>
+        /// <param name="mixReturns">The stocks' daily returns, oldest first.</param>
+        /// <param name="volatilityTarget">The thermostat's target; null for fully invested.</param>
+        /// <param name="window">The thermostat's window of daily returns.</param>
+        /// <param name="riskFreeRates">The risk-free rate a year, by day.</param>
+        /// <param name="from">The first day to include.</param>
+        /// <param name="startingValue">The value it starts with.</param>
+        /// <param name="reserveReturns">The reserve asset's daily returns; null for cash (it earns nothing, as Play Money's does).</param>
+        /// <param name="reserveName">What to call the reserve asset in the reason (its ticker).</param>
+        /// <returns>The history and its figures.</returns>
+        public static PreviewResult Run(
+            IReadOnlyList<(DateOnly Date, double Return)> mixReturns,
+            decimal? volatilityTarget,
+            int window,
+            IReadOnlyDictionary<DateOnly, decimal> riskFreeRates,
+            DateOnly from,
+            decimal startingValue,
+            IReadOnlyDictionary<DateOnly, double>? reserveReturns,
+            string? reserveName)
         {
             ArgumentNullException.ThrowIfNull(mixReturns);
+            if (reserveReturns is not null)
+            {
+                mixReturns = mixReturns.Where(item => reserveReturns.ContainsKey(item.Date)).ToArray();
+            }
+
             ArgumentNullException.ThrowIfNull(riskFreeRates);
             var empty = new PerformanceFigures(0, null, null, null, null, null);
             if (window < 2)
@@ -87,22 +118,37 @@ namespace AtlasLedger.Model
             var value = (double)startingValue;
             var invested = 0m;
             var window0 = new double[window];
+            var reserve0 = new double[window];
             for (var index = first; index < mixReturns.Count; index++)
             {
                 var share = 1m;
+                var day = mixReturns[index].Date;
                 if (volatilityTarget is { } target)
                 {
                     // Known at 3:45 pm the day before: the returns through the close before that.
                     for (var k = 0; k < window; k++)
                     {
                         window0[k] = mixReturns[index - 1 - window + k].Return;
+                        reserve0[k] = reserveReturns is null ? 0d : reserveReturns[mixReturns[index - 1 - window + k].Date];
                     }
 
-                    share = Thermostat.ShareFor(target, Thermostat.VolatilityOf(window0));
+                    if (reserveReturns is null)
+                    {
+                        share = Thermostat.ShareFor(target, Thermostat.VolatilityOf(window0));
+                    }
+                    else if (Thermostat.ShareFor(target, Thermostat.VolatilityOf(window0), Thermostat.VolatilityOf(reserve0), Thermostat.CorrelationOf(window0, reserve0)) is { } blended)
+                    {
+                        share = blended;
+                    }
+                    else
+                    {
+                        var name = reserveName ?? "the reserve asset";
+                        return new PreviewResult(null, null, startingValue, null, empty, null, [], $"No blend of the stocks and {name} runs at or under the target: on {day:yyyy-MM-dd} no share in stocks would have kept it there.");
+                    }
                 }
 
-                var day = mixReturns[index].Date;
-                var result = (double)share * mixReturns[index].Return;
+                var reserveToday = reserveReturns is null ? 0d : reserveReturns[day];
+                var result = ((double)share * mixReturns[index].Return) + ((1d - (double)share) * reserveToday);
                 portfolio.Add(result);
                 riskFree.Add((double)(RateBefore(rates, day) / Performance.MarketDaysAYear));
                 value *= 1d + result;

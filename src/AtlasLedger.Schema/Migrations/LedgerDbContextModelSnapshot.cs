@@ -16,7 +16,7 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261128222623_AlertDetail";
+    public override string LastMigrationId => "20261209014018_UserSetting";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -518,6 +518,10 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                 b.Property<long>("RowVersion")
                     .HasColumnType("bigint");
 
+                b.Property<decimal>("VolatilityTarget")
+                    .HasPrecision(9, 6)
+                    .HasColumnType("decimal(9,6)");
+
                 b.HasKey("TenantId", "ModelId")
                     .HasName("PK_IndexModel");
 
@@ -539,6 +543,9 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<long>("RowVersion")
                     .HasColumnType("bigint");
+
+                b.Property<Guid>("SettlementAssetId")
+                    .HasColumnType("uniqueidentifier");
 
                 b.Property<int>("Source")
                     .HasColumnType("int");
@@ -648,6 +655,26 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("Watermark", "bellerophon");
             });
 
+        modelBuilder.Entity("AtlasLedger.Model.Schema.Listing", b =>
+            {
+                b.Property<Guid>("TenantId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid>("InstitutionId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid>("AssetId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<long>("RowVersion")
+                    .HasColumnType("bigint");
+
+                b.HasKey("TenantId", "InstitutionId", "AssetId")
+                    .HasName("PK_Listing");
+
+                b.ToTable("Listing", "dbo");
+            });
+
         modelBuilder.Entity("AtlasLedger.Model.Schema.Member", b =>
             {
                 b.Property<Guid>("TenantId")
@@ -700,17 +727,6 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<long>("RowVersion")
                     .HasColumnType("bigint");
-
-                b.Property<decimal?>("VolatilityBand")
-                    .HasPrecision(9, 6)
-                    .HasColumnType("decimal(9,6)");
-
-                b.Property<decimal?>("VolatilityTarget")
-                    .HasPrecision(9, 6)
-                    .HasColumnType("decimal(9,6)");
-
-                b.Property<int?>("VolatilityWindow")
-                    .HasColumnType("int");
 
                 b.HasKey("TenantId", "ModelId")
                     .HasName("PK_Model");
@@ -828,6 +844,9 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                 b.Property<Guid?>("PrimaryAccountId")
                     .HasColumnType("uniqueidentifier");
 
+                b.Property<Guid?>("ReserveAssetId")
+                    .HasColumnType("uniqueidentifier");
+
                 b.Property<long>("RowVersion")
                     .HasColumnType("bigint");
 
@@ -916,6 +935,32 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                     .HasName("PK_User");
 
                 b.ToTable("User", "dbo");
+            });
+
+        modelBuilder.Entity("AtlasLedger.Model.Schema.UserSetting", b =>
+            {
+                b.Property<Guid>("TenantId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid>("UserId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("Name")
+                    .HasMaxLength(64)
+                    .HasColumnType("nvarchar(64)");
+
+                b.Property<long>("RowVersion")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Value")
+                    .IsRequired()
+                    .HasMaxLength(256)
+                    .HasColumnType("nvarchar(256)");
+
+                b.HasKey("TenantId", "UserId", "Name")
+                    .HasName("PK_UserSetting");
+
+                b.ToTable("UserSetting", "dbo");
             });
 
         modelBuilder.Entity("AtlasLedger.Model.Schema.Weight", b =>

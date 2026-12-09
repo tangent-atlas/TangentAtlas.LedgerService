@@ -17,8 +17,8 @@ namespace AtlasLedger.Tests
     using Xunit;
 
     /// <summary>
-    /// The thermostat: a fixed-weights model under a volatility target invests the target over its mix's measured
-    /// volatility, at most all of it.
+    /// The thermostat: a personal index puts in stocks the largest share whose blend with its reserve asset runs at or under
+    /// its volatility target; with cash as the reserve, the target over the stocks' measured volatility, at most all of it.
     /// </summary>
     public sealed class ThermostatTests
     {
@@ -29,6 +29,12 @@ namespace AtlasLedger.Tests
         private static readonly Guid Qqq = Guid.NewGuid();
 
         private static readonly Guid Dollar = Guid.NewGuid();
+
+        private static readonly Guid Bills = Guid.NewGuid();
+
+        private static readonly Guid PortfolioId = Guid.NewGuid();
+
+        private static readonly Guid LongBonds = Guid.NewGuid();
 
         private static readonly DateOnly Start = new(2026, 9, 1);
 
@@ -123,6 +129,84 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public void ATargetOfZeroIsAllInTheReserveWhateverWasMeasured()
+        {
+            var share = Measure(Model(0m), [Weight(Spy, 1m)], Closes("SPY", Zigzag(100m, 0.02m, 30)));
+
+            Assert.Equal(0m, share.Share);
+            Assert.Null(share.Reason);
+        }
+
+        [Fact]
+        public void WithCashAsTheReserveTheBlendIsTheTargetOverTheStocksVolatility()
+        {
+            Assert.Equal(Thermostat.ShareFor(0.15m, 0.30d), Thermostat.ShareFor(0.15m, 0.30d, 0d, 0d));
+            Assert.Equal(0.5m, Thermostat.ShareFor(0.15m, 0.30d, 0d, double.NaN));
+        }
+
+        [Fact]
+        public void AReserveThatMovesTakesItsShareOfTheTarget()
+        {
+            // Stocks at 30%, a reserve at 5% that moves independently: at s stocks the blend's variance is
+            // 0.09s² + 0.0025(1 − s)², which is 0.0225 at s ≈ 0.4928, a little under the 0.5 cash would allow.
+            var share = Thermostat.ShareFor(0.15m, 0.30d, 0.05d, 0d)!.Value;
+            Assert.InRange(share, 0.4927m, 0.4929m);
+            var blend = Math.Sqrt((0.09d * (double)share * (double)share) + (0.0025d * (1d - (double)share) * (1d - (double)share)));
+            Assert.InRange(blend, 0.1499d, 0.1500d);
+
+            // Moving against the stocks, the same reserve lets more into stocks than cash would.
+            Assert.True(Thermostat.ShareFor(0.15m, 0.30d, 0.05d, -0.8d) > 0.5m);
+        }
+
+        [Fact]
+        public void AReserveThatMovesMoreThanTheTargetCanMakeItUnreachable()
+        {
+            // A reserve at 20%, moving with the stocks: no blend gets down to 10%.
+            Assert.Null(Thermostat.ShareFor(0.10m, 0.30d, 0.20d, 0.9d));
+
+            // A target the stocks alone meet is all in stocks, whatever the reserve does.
+            Assert.Equal(1m, Thermostat.ShareFor(0.40m, 0.30d, 0.20d, 0.9d));
+        }
+
+        [Fact]
+        public void ACalmReserveSecurityIsMeasuredBesideTheStocks()
+        {
+            var stocks = Zigzag(100m, 0.02m, 30);
+            var bills = Zigzag(100m, 0.0001m, 30);
+            var cash = Measure(Model(0.15m), [Weight(Spy, 1m)], Closes("SPY", stocks));
+            var share = Measure(Model(0.15m, Bills), [Weight(Spy, 1m)], Closes("SPY", stocks).Concat(Closes("BIL", bills)));
+
+            Assert.Null(share.Reason);
+            Assert.False(share.IsUnreachable);
+            Assert.Equal(cash.Volatility, share.Volatility);
+            Assert.InRange(share.ReserveVolatility!.Value, 0.0001m, 0.01m);
+            Assert.NotNull(share.Correlation);
+            Assert.InRange(share.Share!.Value, cash.Share!.Value - 0.01m, cash.Share!.Value + 0.01m);
+        }
+
+        [Fact]
+        public void AVolatileReserveThatCantMeetTheTargetSaysSo()
+        {
+            var stocks = Zigzag(100m, 0.02m, 30);
+            var longBonds = Zigzag(100m, 0.015m, 30);   // about 24% a year, moving with the stocks
+            var share = Measure(Model(0.05m, LongBonds), [Weight(Spy, 1m)], Closes("SPY", stocks).Concat(Closes("TLT", longBonds)));
+
+            Assert.Null(share.Share);
+            Assert.True(share.IsUnreachable);
+            Assert.StartsWith("No blend of its stocks and TLT, its reserve asset, runs at or under its 5% target", share.Reason, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void AReserveWithoutHistoryWaits()
+        {
+            var share = Measure(Model(0.15m, LongBonds), [Weight(Spy, 1m)], Closes("SPY", Zigzag(100m, 0.02m, 30)));
+
+            Assert.Null(share.Share);
+            Assert.False(share.IsUnreachable);
+            Assert.Contains("and of TLT, its reserve asset", share.Reason, StringComparison.Ordinal);
+        }
+
+        [Fact]
         public void ScaledWeightsLeaveTheRestInCash()
         {
             var scaled = Rebalancing.Scale(new Dictionary<Guid, decimal> { [Spy] = 0.6m, [Qqq] = 0.4m }, 0.5m);
@@ -158,6 +242,47 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public void ThePreviewBlendsWithAReserveThatMovesAndShowsNothingWhenNoBlendCanReachTheTarget()
+        {
+            var stocks = Zigzag(100m, 0.02m, 80);
+            var mix = Returns(stocks).Select((value, index) => (Start.AddDays(index + 1), value)).ToArray();
+            var rates = new Dictionary<DateOnly, decimal> { [Start] = 0.04m };
+            var cash = Preview.Run(mix, 0.15m, 21, rates, Start.AddDays(40), 1_000_000m);
+
+            // A calm reserve that earns a little every day: about the same share in stocks as cash, and more at the end.
+            var calm = mix.ToDictionary(item => item.Item1, _ => 0.0002d);
+            var withBills = Preview.Run(mix, 0.15m, 21, rates, Start.AddDays(40), 1_000_000m, calm, "BIL");
+            Assert.Null(withBills.Problem);
+            Assert.InRange(withBills.AverageInvested!.Value, cash.AverageInvested!.Value - 0.01m, cash.AverageInvested!.Value + 0.01m);
+            Assert.True(withBills.EndingValue > cash.EndingValue);
+
+            // A reserve that moves with the stocks, about 24% a year: no blend gets to 5%, so there is no history.
+            var wild = Returns(Zigzag(100m, 0.015m, 80)).Select((value, index) => (Start.AddDays(index + 1), value)).ToDictionary(item => item.Item1, item => item.value);
+            var unreachable = Preview.Run(mix, 0.05m, 21, rates, Start.AddDays(40), 1_000_000m, wild, "TLT");
+            Assert.Null(unreachable.EndingValue);
+            Assert.StartsWith("No blend of the stocks and TLT runs at or under the target", unreachable.Problem, StringComparison.Ordinal);
+
+            // Without a target nothing is blended: fully invested in the stocks, whatever the reserve.
+            Assert.Equal(Preview.Run(mix, null, 21, rates, Start.AddDays(40), 1_000_000m).EndingValue, Preview.Run(mix, null, 21, rates, Start.AddDays(40), 1_000_000m, wild, "TLT").EndingValue);
+        }
+
+        [Fact]
+        public void APortfolioThatDoesntMoveHasNoSharpeRatio()
+        {
+            // All in cash: no return any day, while the risk-free rate wobbles a hair.  Before December 8 this read −9,710.
+            var returns = new double[30];
+            var riskFree = Enumerable.Range(0, 30).Select(day => 0.00016 + (day % 2 == 0 ? 1e-9 : -1e-9)).ToArray();
+
+            var still = Performance.Measure(returns, riskFree);
+            Assert.Equal(0m, still.Volatility);
+            Assert.Null(still.SharpeRatio);
+
+            // Anything that moves still has one.
+            var moving = Performance.Measure([.. Enumerable.Range(0, 30).Select(day => day % 2 == 0 ? 0.001 : -0.0005)], riskFree);
+            Assert.NotNull(moving.SharpeRatio);
+        }
+
+        [Fact]
         public void ThePreviewNeedsAWindowOfHistoryBeforeItStarts()
         {
             var prices = Zigzag(100m, 0.02m, 30);
@@ -170,20 +295,23 @@ namespace AtlasLedger.Tests
             Assert.Equal(7, result.Figures.Returns);
         }
 
-        private static ModelFact Model(decimal target) =>
-            new(new ModelDto { ModelId = ModelId, Name = "SPY at 15%", ModelKind = ModelKind.FixedWeights, CashRule = CashRule.VolatilityTarget, VolatilityTarget = target, VolatilityWindow = 21, Band = 0.005m });
+        /// <summary>A personal index at a target, and the reserve asset of the portfolio it governs (none: its broker's cash).</summary>
+        private static (IndexModelFact Index, Guid? Reserve) Model(decimal target, Guid? reserve = null) =>
+            (new(new IndexModelDto { ModelId = ModelId, Companies = 1, IndexCode = "TA500", VolatilityTarget = target }), reserve);
 
         private static WeightFact Weight(Guid assetId, decimal fraction) =>
             new(new WeightDto { ModelId = ModelId, AssetId = assetId, Fraction = fraction });
 
-        private static CashShare Measure(ModelFact model, IEnumerable<WeightFact> weights, IEnumerable<ClosingPriceFact> closes, IEnumerable<DividendFact>? dividends = null, IEnumerable<SplitFact>? splits = null) =>
-            CashShares.Measure(model, weights, Assets(), Symbols(), closes, dividends ?? [], splits ?? []);
+        private static CashShare Measure((IndexModelFact Index, Guid? Reserve) model, IEnumerable<WeightFact> weights, IEnumerable<ClosingPriceFact> closes, IEnumerable<DividendFact>? dividends = null, IEnumerable<SplitFact>? splits = null) =>
+            CashShares.Measure(model.Index, PortfolioId, model.Reserve, weights, Assets(), Symbols(), closes, dividends ?? [], splits ?? []);
 
         private static AssetFact[] Assets() =>
         [
             new(new AssetDto { AssetId = Spy, AssetType = AssetType.Fund, QuoteCurrency = "USD", QuantityFactor = 1m, PriceFactor = 1m }),
             new(new AssetDto { AssetId = Qqq, AssetType = AssetType.Fund, QuoteCurrency = "USD", QuantityFactor = 1m, PriceFactor = 1m }),
             new(new AssetDto { AssetId = Dollar, AssetType = AssetType.Cash, QuoteCurrency = "USD", QuantityFactor = 1m, PriceFactor = 1m }),
+            new(new AssetDto { AssetId = Bills, AssetType = AssetType.Fund, QuoteCurrency = "USD", QuantityFactor = 1m, PriceFactor = 1m }),
+            new(new AssetDto { AssetId = LongBonds, AssetType = AssetType.Fund, QuoteCurrency = "USD", QuantityFactor = 1m, PriceFactor = 1m }),
         ];
 
         private static SymbolFact[] Symbols() =>
@@ -191,6 +319,8 @@ namespace AtlasLedger.Tests
             new(new SymbolDto { Scheme = SymbolScheme.Ticker, Code = "SPY", Currency = "USD", NodeId = Spy }),
             new(new SymbolDto { Scheme = SymbolScheme.Ticker, Code = "QQQ", Currency = "USD", NodeId = Qqq }),
             new(new SymbolDto { Scheme = SymbolScheme.Currency, Code = "USD", Currency = "USD", NodeId = Dollar }),
+            new(new SymbolDto { Scheme = SymbolScheme.Ticker, Code = "BIL", Currency = "USD", NodeId = Bills }),
+            new(new SymbolDto { Scheme = SymbolScheme.Ticker, Code = "TLT", Currency = "USD", NodeId = LongBonds }),
         ];
 
         private static IEnumerable<ClosingPriceFact> Closes(string ticker, IReadOnlyList<decimal> prices) =>

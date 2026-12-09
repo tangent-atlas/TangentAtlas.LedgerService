@@ -11,7 +11,7 @@ namespace AtlasLedger.Server.Holdings
 
     /// <summary>
     /// Writes what the rules derive into the model's derived tables (Position, EffectivePrice, CurrencyRate, AccountFlow,
-    /// AccountDay, AccountStatistic, PortfolioDay, PortfolioStatistic, ModelThermostat): ephemeral, written only by the server, read through the API and client sync like any
+    /// AccountDay, AccountStatistic, PortfolioDay, PortfolioStatistic, PortfolioThermostat): ephemeral, written only by the server, read through the API and client sync like any
     /// other table.  Each cycle replaces each table with what the rules hold, in the cycle's one transaction; only rows that
     /// differ are written, so unchanged rows keep their versions and nothing about them reaches the change feed.
     /// </summary>
@@ -151,14 +151,16 @@ namespace AtlasLedger.Server.Holdings
                 }));
 
                 // Each thermostat as the rules last measured it: what the website says about the portfolio's risk setting.
-                transaction.ReplaceModelThermostats((thermostats ?? [])
-                    .Where(set => partition.FindModel(set.ModelId) is not null)
-                    .SelectMany(set => set.Shares.Select(pair => new ModelThermostat
+                transaction.ReplacePortfolioThermostats((thermostats ?? [])
+                    .Where(set => partition.FindPortfolio(set.PortfolioId) is not null)
+                    .SelectMany(set => set.Shares.Select(pair => new PortfolioThermostat
                     {
-                        ModelId = set.ModelId,
+                        PortfolioId = set.PortfolioId,
                         Currency = pair.Key,
                         InvestedShare = Round(pair.Value.Share, PricePlaces),
                         Volatility = Round(pair.Value.Volatility, PricePlaces),
+                        ReserveVolatility = Round(pair.Value.ReserveVolatility, PricePlaces),
+                        Correlation = Round(pair.Value.Correlation, PricePlaces),
                         Through = pair.Value.Through,
                         Reason = pair.Value.Reason is { Length: > 256 } reason ? reason[..256] : pair.Value.Reason,
                     })));

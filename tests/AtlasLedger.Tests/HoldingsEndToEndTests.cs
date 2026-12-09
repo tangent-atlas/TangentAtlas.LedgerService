@@ -188,7 +188,7 @@ namespace AtlasLedger.Tests
 
             AccountSummary Summary(Guid accountId) => holdings.Accounts.Single(account => account.AccountId == accountId);
             Assert.Equal("Joe 10", Summary(Joe10Account.AccountId).ModelName);
-            Assert.Equal("SPY at 15%", Summary(Joe10Household.BenchmarkAccountId).ModelName);
+            Assert.Equal("SPY Benchmark", Summary(Joe10Household.BenchmarkAccountId).ModelName);
 
             // Watched for two seconds, since an alert comes a rules cycle or two after what raises it.
             var watchUntil = DateTimeOffset.UtcNow.AddSeconds(2);

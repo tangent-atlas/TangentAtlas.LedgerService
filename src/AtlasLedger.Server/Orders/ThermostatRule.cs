@@ -10,8 +10,10 @@ namespace AtlasLedger.Server.Orders
     using NRules.Fluent.Dsl;
 
     /// <summary>
-    /// A volatility-target model's share invested, measured again whenever its weights, its holdings' history or the model
-    /// changes (once a day, when a close arrives; never on a tick).
+    /// The share in stocks of each portfolio a personal index governs, measured again whenever its lines, its stocks' or
+    /// reserve asset's history, its setting or the portfolio's reserve asset changes (once a day, when a close arrives; never
+    /// on a tick).  Only a personal index has a thermostat; it is measured per portfolio, since each portfolio blends with its
+    /// own reserve asset (Portfolio.ReserveAssetId; none is its broker's cash).
     /// </summary>
     [Name("Orders.Thermostat")]
     public sealed class ThermostatRule : Rule
@@ -19,7 +21,10 @@ namespace AtlasLedger.Server.Orders
         /// <inheritdoc/>
         public override void Define()
         {
+            ModelPool pool = default!;
+            PortfolioFact portfolio = default!;
             ModelFact model = default!;
+            IndexModelFact index = default!;
             IEnumerable<WeightFact> weights = default!;
             IEnumerable<AssetFact> assets = default!;
             IEnumerable<SymbolFact> symbols = default!;
@@ -27,7 +32,10 @@ namespace AtlasLedger.Server.Orders
             IEnumerable<DividendFact> dividends = default!;
             IEnumerable<SplitFact> splits = default!;
             this.When()
-                .Match(() => model, candidate => candidate.ModelKind == ModelKind.FixedWeights, candidate => candidate.CashRule == CashRule.VolatilityTarget)
+                .Match(() => pool)
+                .Match(() => portfolio, candidate => candidate.PortfolioId == pool.PortfolioId)
+                .Match(() => model, candidate => candidate.ModelId == pool.ModelId, candidate => candidate.ModelKind == ModelKind.ConstantWeightIndex || candidate.ModelKind == ModelKind.IndexWeightIndex)
+                .Match(() => index, candidate => candidate.ModelId == model.ModelId)
                 .Query(() => weights, query => query.Match<WeightFact>(item => item.ModelId == model.ModelId).Collect())
                 .Query(() => assets, query => query.Match<AssetFact>().Collect())
                 .Query(() => symbols, query => query.Match<SymbolFact>().Collect())
@@ -35,7 +43,7 @@ namespace AtlasLedger.Server.Orders
                 .Query(() => dividends, query => query.Match<DividendFact>().Collect())
                 .Query(() => splits, query => query.Match<SplitFact>().Collect());
             this.Then()
-                .Yield(_ => CashShares.MeasureAll(model, weights, assets, symbols, closes, dividends, splits));
+                .Yield(_ => CashShares.MeasureAll(index, pool.PortfolioId, portfolio.ReserveAssetId, weights, assets, symbols, closes, dividends, splits));
         }
     }
 }

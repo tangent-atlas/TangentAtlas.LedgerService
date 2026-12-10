@@ -9,7 +9,6 @@ namespace AtlasLedger.Server.Holdings
     using System.Linq;
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
-    using AtlasLedger.Server.Orders;
     using Microsoft.AspNetCore.Authorization;
     using Microsoft.AspNetCore.Http;
     using Microsoft.AspNetCore.Mvc;
@@ -84,9 +83,12 @@ namespace AtlasLedger.Server.Holdings
             var accountFacts = snapshot.Accounts.ToDictionary(account => account.AccountId);
             var governed = snapshot.Governances.Where(governance => governance.ModelId is not null).ToDictionary(governance => governance.AccountId, governance => governance.ModelId!.Value);
             var models = snapshot.Models.ToDictionary(model => model.ModelId);
+            var governing = snapshot.Governances.Where(governance => governance.GoverningPortfolioId is not null).ToDictionary(governance => governance.AccountId, governance => governance.GoverningPortfolioId!.Value);
             var weights = accountIds.ToDictionary(
                 accountId => accountId,
-                accountId => governed.TryGetValue(accountId, out var modelId) ? Rebalancing.WeightsOf(snapshot.Weights, modelId) : new Dictionary<Guid, decimal>());
+                accountId => governing.TryGetValue(accountId, out var portfolioId)
+                    ? snapshot.Targets.Where(target => target.PortfolioId == portfolioId).ToDictionary(target => target.AssetId, target => target.Fraction)
+                    : new Dictionary<Guid, decimal>());
 
             var holdings = held
                 .OrderBy(position => position.AccountId)
@@ -126,7 +128,9 @@ namespace AtlasLedger.Server.Holdings
                     var total = totals[book];
                     Guid? modelId = governed.TryGetValue(accountId, out var governing) ? governing : null;
                     var named = weights[accountId].Where(pair => assets.GetValueOrDefault(pair.Key) == currency).ToArray();
-                    var proposal = snapshot.Proposals.FirstOrDefault(item => item.AccountId == accountId);
+                    var trades = snapshot.Allocations.Count(allocation => allocation.AccountId == accountId && allocation.Currency == currency);
+                    var waiting = snapshot.Governances.FirstOrDefault(item => item.AccountId == accountId)?.GoverningPortfolioId is { } portfolioId
+                        && snapshot.Breaches.Any(breach => breach.NodeId == portfolioId && breach.Rule == Trading.BreachRules.Named(Trading.BreachRules.CurrencyWaits, currency));
                     return new AccountSummaryDto(
                         accountId,
                         currency,
@@ -137,8 +141,8 @@ namespace AtlasLedger.Server.Holdings
                         modelId,
                         modelId is { } id && models.TryGetValue(id, out var model) ? model.Name : null,
                         modelId is { } fixedId && models.TryGetValue(fixedId, out var kind) && kind.ModelKind == ModelKind.FixedWeights && named.Length > 0 ? 1m - named.Sum(pair => pair.Value) : null,
-                        proposal?.Trades.Count,
-                        proposal?.IsWaiting ?? false);
+                        modelId is null ? null : trades,
+                        waiting);
                 })
                 .ToArray();
 

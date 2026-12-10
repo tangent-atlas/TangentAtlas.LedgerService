@@ -12,6 +12,6 @@ namespace AtlasLedger.Server.Orders
     /// </summary>
     /// <param name="AsOf">When the rules last ran.</param>
     /// <param name="Orders">Every order's state, by order ID.</param>
-    /// <param name="Proposals">Every account's proposed allocations: what its model calls for now, not yet ordered.</param>
-    public sealed record OrdersDto(DateTimeOffset AsOf, IReadOnlyList<OrderState> Orders, IReadOnlyList<ProposedAllocations> Proposals);
+    /// <param name="Allocations">Every allocation: what each model still calls for, as balanced pairs with the settlement asset; what is placed is on its way in orders.</param>
+    public sealed record OrdersDto(DateTimeOffset AsOf, IReadOnlyList<OrderState> Orders, IReadOnlyList<Trading.Allocation> Allocations);
 }

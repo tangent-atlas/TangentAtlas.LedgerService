@@ -73,6 +73,12 @@ namespace AtlasLedger.Tests
                     "--Logging:LogLevel:Bellerophon.Runtime=None",   // appsettings.json raises it; tests stay quiet
                     "--Logging:LogLevel:Microsoft.Hosting.Lifetime=None",
                     "--Logging:LogLevel:AtlasLedger=None",
+
+                    // appsettings.json runs Play Money after the close and fills it at the day's close (state-machine design
+                    // §15); tests trade in the default window (15 minutes before the close) and fill at once, unless they say.
+                    "--Broker:Schedules:Simulator:Run=-00:15:00",
+                    "--Broker:Schedules:Simulator:Cutoff=00:00:00",
+                    "--Broker:SimulatedFills=Immediately",
                 }.Concat(this.extraArgs).ToArray(),
                 this.configureServices);
             await this.application.StartAsync().ConfigureAwait(false);

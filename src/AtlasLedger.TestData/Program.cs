@@ -36,13 +36,11 @@ namespace AtlasLedger.TestData
                                      each filled in two parts); the rules post the fills to the holdings.
                                      Load the history or the trading script, not both.
               joe10-opening.json     the deposit only, for an account the rules rebalance: with the
-                                     the weights, the rules propose buying the Joe 10, and the order
-                                     generator (its scheduled job, or ledger-operator trade) orders it
+                                     the weights, the rules allocate the Joe 10 and order it when the
+                                     trading window opens (3:45 pm New York, while the trading switch is on)
               joe10-weights.json     the close's weights (each company's own weight, fully invested) as
                                      the Joe 10 model's weights: load it once, then each day replace them with
                                      ledger-operator weights <tenant> joe10-weights.json
-              joe10-jobs.json        the schedule that generates the account's orders: 3:45 pm New York on
-                                     market days, while the trading switch is on (ledger-operator jobs <tenant>)
               household-reference.json  the rest of the household (after joe10-reference.json): the SPY Benchmark
                                      portfolio beside the Joe 10, with its model and its Play Money account
               household-weights.json the SPY Benchmark's weight: all SPY, fully invested
@@ -136,7 +134,6 @@ namespace AtlasLedger.TestData
             var tradingPath = Path.Combine(folder, "joe10-trading.json");
             var openingPath = Path.Combine(folder, "joe10-opening.json");
             var weightsPath = Path.Combine(folder, "joe10-weights.json");
-            var jobsPath = Path.Combine(folder, "joe10-jobs.json");
 
             // Both models are fixed weights, fully invested (founder, December 7, 2026: only a personal index has a volatility
             // target): each company's own weight, adding up to one.
@@ -148,7 +145,6 @@ namespace AtlasLedger.TestData
             await WriteAsync(Joe10Account.Trading(state, deposit, PlayMoney), tradingPath).ConfigureAwait(false);
             await WriteAsync(Joe10Account.Opening(state, deposit, PlayMoney), openingPath).ConfigureAwait(false);
             await WriteAsync(Joe10Account.Weights(state, PlayMoney, relative: true), weightsPath).ConfigureAwait(false);
-            await WriteAsync(Joe10Account.Jobs(), jobsPath).ConfigureAwait(false);
             var householdReferencePath = Path.Combine(folder, "household-reference.json");
             var householdWeightsPath = Path.Combine(folder, "household-weights.json");
             var householdHistoryPath = Path.Combine(folder, "household-history.json");
@@ -188,7 +184,7 @@ namespace AtlasLedger.TestData
                     deposit - (spyShares * spy.Price)));
             }
 
-            Console.WriteLine($"Wrote {referencePath}, {historyPath}, {tradingPath}, {openingPath}, {weightsPath}, {jobsPath}, {householdReferencePath}, {householdWeightsPath}, {householdHistoryPath} and {listingsPath}. Tenant (suggested): {Joe10Account.DefaultTenantId}");
+            Console.WriteLine($"Wrote {referencePath}, {historyPath}, {tradingPath}, {openingPath}, {weightsPath}, {householdReferencePath}, {householdWeightsPath}, {householdHistoryPath} and {listingsPath}. Tenant (suggested): {Joe10Account.DefaultTenantId}");
             return 0;
         }
 

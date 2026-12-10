@@ -132,12 +132,16 @@ namespace AtlasLedger.Server.Brokers
                 return;
             }
 
-            // At the next close: the close of the market day the order was accepted before, once it is loaded.
+            // At the next close (the close of the market day the order was accepted before), or at the close of the day it was
+            // placed on (Play Money's run after the close); either once it is loaded.
             var fillTime = this.timeProvider.GetUtcNow();
             Func<BrokerLegRequest, decimal?> priceOf = leg => this.LatestPrice(order.TenantId, leg);
-            if (this.options.SimulatedFills == SimulatedFills.AtNextClose)
+            if (this.options.SimulatedFills is SimulatedFills.AtNextClose or SimulatedFills.AtTheDaysClose)
             {
-                var day = MarketCalendar.NextCloseDay(known.Reports[0].ReportTime);
+                var placed = known.Reports[0].ReportTime;
+                var day = this.options.SimulatedFills == SimulatedFills.AtTheDaysClose && MarketCalendar.IsMarketDay(Trading.TradingWindow.DayOf(placed))
+                    ? Trading.TradingWindow.DayOf(placed)
+                    : MarketCalendar.NextCloseDay(placed);
                 fillTime = MarketCalendar.CloseTime(day);
                 priceOf = leg => this.ledger.FindPartition(order.TenantId)?.FindClosingPrice(SymbolScheme.Ticker, leg.Ticker, leg.QuoteCurrency, day)?.Close;
             }
@@ -150,7 +154,7 @@ namespace AtlasLedger.Server.Brokers
 
             // A market order (or market on close) fills at once; a limit order (one leg) when the price reaches its limit.  Each
             // leg fills at its own price; the fees ride on the first.  Market on close fills at the close when fills wait for
-            // the close (AtNextClose), and at the latest price otherwise, as the simulated feed has no close of its own.
+            // the close (AtNextClose, AtTheDaysClose), and at the latest price otherwise, as the simulated feed has no close of its own.
             var isMarketable = order.OrderType is OrderType.Market or OrderType.MarketOnClose
                 || (prices.Length == 1 && order.LimitPrice is { } limit && (prices[0].Leg.Side == OrderSide.Buy ? prices[0].Price <= limit : prices[0].Price >= limit));
             if (isMarketable)

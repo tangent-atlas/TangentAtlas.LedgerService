@@ -65,15 +65,18 @@ on rebuilds them from the log.
 
 The household is a tree: the household at the root, portfolios beneath it to any depth, each account in exactly one
 portfolio.  Models belong to portfolios: a portfolio's model governs every account beneath it unless a lower portfolio
-has its own, and a node whose place in the tree is wrong carries a `PortfolioTree` alert.  For now only a fixed-weights
-model with no cash rule, governing a single account, trades; any other carries a `ModelNotTrading` alert saying why.
-The rules propose, continuously, the trades the model governing each account calls for; nothing is ordered until a scheduled
-`GenerateOrders` job or an operator (`ledger-operator trade <tenant>`) turns the proposals into orders.  The `trading`
-switch stops the whole system's scheduled order generation: while it is off, a scheduled run does nothing.  The `broker`
-service is the order router: it sends broker orders to their brokers and records what they report; nothing is sent to a
-broker while it is off.  Both start off unless `Services:StartOn` names them.  To run an account that trades itself every
-market day against the simulated broker: `Services__StartOn=rules,market-feed,trading,broker`, and load
-`joe10-jobs.json` from the test data.
+has its own, and a node whose place in the tree is wrong carries a `PortfolioTree` alert.
+
+Trading is a state machine (`state-machine-design.md`): the rules derive, continuously, each portfolio's pool, its targets
+(from its weights, or for a personal index from the ranking in force and the thermostat), and an allocation for every asset
+away from its target, each a balanced pair with the broker's settlement asset.  A model trades through its primary broker;
+other accounts are counted, never traded.  When the trading window opens (3:45 pm New York on a market day) and the
+`trading` switch is on, the rules write the allocations not yet placed as market-on-close orders in the cycle's
+transaction; nothing needs to be scheduled.  Each breach (a currency waiting for prices, no primary broker, a target the
+trading account can't reach, a restricted holding) is a derived fact, reconciled each cycle into one alert.  The `broker`
+service is the order router: it sends broker orders to their brokers once they are durable and records what they report;
+nothing is sent to a broker while it is off.  Both start off unless `Services:StartOn` names them.  To run an account that
+trades itself every market day against the simulated broker: `Services__StartOn=rules,market-feed,trading,broker`.
 
 ```
 dotnet run --project src/AtlasLedger.Operator -- services                  # which are on, and until when
@@ -106,8 +109,8 @@ it runs on daily closes, not a live feed:
   no tenant has yet.  They are ephemeral tables (`ClosingPrice`, `Dividend`, `Split`, `InterestRate`): never persisted,
   reloaded at startup.  The latest close is also each ticker's price, unless a live feed has priced it since.  The EODHD
   token is a secret: `MarketHistory__EodhdApiToken` in the environment (or user secrets, or Key Vault), never in a file.
-- **Fills at the close:** with `Broker__SimulatedFills=AtNextClose`, the simulated broker fills a market order at the close
-  of the market day it was placed before (after the close, the next day's), once that close is loaded.
+- **Fills at the close:** with `Broker__SimulatedFills=AtTheDaysClose` (the setting in `appsettings.json`), the simulated broker fills a market order at the close
+  of the market day it was placed on, even after that close, once it is loaded; `AtNextClose` fills at the next one.
 - **Dividends and splits:** the rules credit a paper account with each dividend and split of a stock it held at the close
   before the ex-date, as events from the paper broker (`Income`, `ReceiveAndDeliver` with reason `Split`), recorded once.
   Accounts at real brokers get theirs from the broker.
@@ -118,7 +121,7 @@ it runs on daily closes, not a live feed:
   `ledger-operator statistics <tenant> [--days]`.
 
 ```
-MarketHistory__EodhdApiToken=<token> Broker__SimulatedFills=AtNextClose \
+MarketHistory__EodhdApiToken=<token> Broker__SimulatedFills=AtTheDaysClose \
   Services__StartOn=rules,market-history,trading,broker dotnet run --project src/AtlasLedger.Server
 ```
 
@@ -190,13 +193,21 @@ kind's own fields (IDs, not tickers).  `EventMessages` (in `src/TangentAtlas/Eve
 `script-loader` takes a transaction script (a JSON array of transactions, or a `.jsonl` file) as readily as a table
 script, and loading one again changes nothing.  `ledger-operator events <tenant> --json` writes the log as JSON Lines,
 which load as they are; `--follow` keeps showing new transactions.  The server's own writers use transactions too: each
-order-generator run is one, and so is each batch of a broker order's answers.
+rules cycle is one, and so is each batch of a broker order's answers.
+
+Only an allowed tool writes events, by any route (this one, the batch, the Event table's own): a person's token is
+refused with 403, whatever its scopes.  What a person may do has a request of its own, and the server writes the event:
+
+- `POST v1/tenants/{tenantId}/failed-trades/{tradeAllocationId}/clear` clears a trade that didn't fill.
+- `POST v1/tenants/{tenantId}/accounts/{accountId}/opening-balance` (`{ "transactionId", "amount" }`) and
+  `.../holdings` (`{ "transactionId", "holdings": [ { "assetId", "quantity" } ], "cash" }`) enter what a Play Money
+  account starts with and should hold.  An account at a real institution is refused.
 
 ## Jobs
 
 A job is a class with a `[Job("key")]` attribute (`src/AtlasLedger.Server/Jobs`), of one of two kinds:
 
-- a **task** (`ITenantJob`) runs to completion, such as `GenerateOrders`;
+- a **task** (`ITenantJob`) runs to completion;
 - a **service** (`ITenantService`) runs until stopped, such as a stream of a customer's prices.  One that ends or fails
   while it should be on is started again after `Jobs:RestartDelay` (30 seconds).
 
@@ -232,7 +243,7 @@ commits, so a crash between them leaves the work done and the run `Interrupted`.
 
 ```
 ledger-operator jobs <tenant>                            # every job, every schedule, and the latest runs
-ledger-operator jobs run <tenant> GenerateOrders         # run a task now (unless it is off); recorded in JobRun
+ledger-operator jobs run <tenant> <job>                  # run a task now (unless it is off); recorded in JobRun
 ledger-operator jobs set <tenant> <job> off|on|scheduled # set the status of every schedule of the job
 ```
 
@@ -240,7 +251,7 @@ The API is `v1/tenants/{id}/jobs`; schedules and runs are written through the `J
 
 | Job | Kind | Market days | Does |
 | --- | --- | --- | --- |
-| `GenerateOrders` | task | yes | Turns the tenant's proposed trades into orders (while the `trading` switch is on). |
+| (none yet) | | | Orders are no longer a job: the rules send them when the trading window opens. |
 
 ## License
 

@@ -164,45 +164,42 @@ namespace AtlasLedger.Server.Portfolios
                 .ToArray();
 
         /// <summary>
-        /// The accounts a portfolio's model governs (<c>model-rules.md</c> rule 2): every active account in an active portfolio
-        /// whose nearest portfolio with a model is this one, read-only included; and which of them it may trade.
+        /// The pool an account belongs to: the portfolio whose model governs it (its nearest portfolio with a model) and
+        /// whether that model may trade it.  Every active account in an active portfolio belongs to one, read-only included.
         /// </summary>
-        /// <param name="portfolioId">The portfolio.</param>
-        /// <returns>The pool; null when the portfolio has no model or isn't active.</returns>
-        public Orders.ModelPool? PoolOf(Guid portfolioId)
+        /// <param name="accountId">The account.</param>
+        /// <returns>The governing portfolio, its model, and whether the account is tradable; null when no model governs it.</returns>
+        public (Guid PortfolioId, Guid ModelId, bool IsTradable)? MembershipOf(Guid accountId)
         {
-            if (!this.IsActivePortfolio(portfolioId) || !this.models.TryGetValue(portfolioId, out var model) || model is not { } modelId)
+            if (!this.nodes.TryGetValue(accountId, out var node) || node.NodeType != NodeType.Account || node.NodeStatus != NodeStatus.Active
+                || this.ParentOf(accountId) is not { } parent || !this.IsActivePortfolio(parent)
+                || this.GoverningPortfolioOf(accountId) is not { } governing || !this.models.TryGetValue(governing, out var model) || model is not { } modelId)
             {
                 return null;
             }
 
-            var members = this.nodes.Values
-                .Where(node => node.NodeType == NodeType.Account && node.NodeStatus == NodeStatus.Active)
-                .Select(node => node.NodeId)
-                .Where(accountId => this.ParentOf(accountId) is { } parent && this.IsActivePortfolio(parent) && this.GoverningPortfolioOf(accountId) == portfolioId)
-                .Order()
-                .ToArray();
-            return new Orders.ModelPool(portfolioId, modelId, members, this.BookOf(portfolioId));
+            return (governing, modelId, this.IsTradedAccount(accountId));
         }
 
         /// <summary>
         /// The portfolios whose restrictions a model's pool honours (founder, November 27): the portfolio, every portfolio
         /// above it, and every portfolio between it and the accounts it governs.  A restriction set on a portfolio beneath it
-        /// that has no model of its own covers the whole pool, since the pool trades one target per security: a "no" is never
+        /// that has no model of its own covers the whole pool, since the pool holds one target per security: a "no" is never
         /// held anywhere it reaches.
         /// </summary>
-        /// <param name="pool">The pool.</param>
+        /// <param name="portfolioId">The governing portfolio.</param>
+        /// <param name="members">The accounts in its pool.</param>
         /// <returns>The portfolios, without repeats.</returns>
-        public IReadOnlySet<Guid> RestrictingPortfoliosOf(Orders.ModelPool pool)
+        public IReadOnlySet<Guid> RestrictingPortfoliosOf(Guid portfolioId, IEnumerable<Guid> members)
         {
-            ArgumentNullException.ThrowIfNull(pool);
-            var found = new HashSet<Guid> { pool.PortfolioId };
-            found.UnionWith(this.AncestorsOf(pool.PortfolioId));
-            foreach (var accountId in pool.Members)
+            ArgumentNullException.ThrowIfNull(members);
+            var found = new HashSet<Guid> { portfolioId };
+            found.UnionWith(this.AncestorsOf(portfolioId));
+            foreach (var accountId in members)
             {
                 foreach (var ancestor in this.AncestorsOf(accountId))
                 {
-                    if (ancestor == pool.PortfolioId)
+                    if (ancestor == portfolioId)
                     {
                         break;
                     }

@@ -36,7 +36,7 @@ namespace AtlasLedger.Server.Holdings
         /// <param name="flows">Every account's net contributions.</param>
         /// <param name="histories">Every account's history and statistics.</param>
         /// <param name="portfolios">Every portfolio's history and statistics.</param>
-        /// <param name="thermostats">Every volatility-target model's invested share, by currency.</param>
+        /// <param name="thermostats">Every personal index's invested share, by currency.</param>
         /// <returns>The change.</returns>
         public static Action<LedgerTransaction> Materialize(
             IReadOnlyList<PositionState> positions,
@@ -45,7 +45,7 @@ namespace AtlasLedger.Server.Holdings
             IReadOnlyList<AccountFlow> flows,
             IReadOnlyList<AccountHistory> histories,
             IReadOnlyList<Accounting.PortfolioBooksSet> portfolios,
-            IReadOnlyList<Orders.CashShareSet>? thermostats = null)
+            IReadOnlyList<Trading.InvestedShare>? thermostats = null)
         {
             ArgumentNullException.ThrowIfNull(positions);
             ArgumentNullException.ThrowIfNull(prices);
@@ -152,18 +152,18 @@ namespace AtlasLedger.Server.Holdings
 
                 // Each thermostat as the rules last measured it: what the website says about the portfolio's risk setting.
                 transaction.ReplacePortfolioThermostats((thermostats ?? [])
-                    .Where(set => partition.FindPortfolio(set.PortfolioId) is not null)
-                    .SelectMany(set => set.Shares.Select(pair => new PortfolioThermostat
+                    .Where(share => partition.FindPortfolio(share.PortfolioId) is not null)
+                    .Select(share => new PortfolioThermostat
                     {
-                        PortfolioId = set.PortfolioId,
-                        Currency = pair.Key,
-                        InvestedShare = Round(pair.Value.Share, PricePlaces),
-                        Volatility = Round(pair.Value.Volatility, PricePlaces),
-                        ReserveVolatility = Round(pair.Value.ReserveVolatility, PricePlaces),
-                        Correlation = Round(pair.Value.Correlation, PricePlaces),
-                        Through = pair.Value.Through,
-                        Reason = pair.Value.Reason is { Length: > 256 } reason ? reason[..256] : pair.Value.Reason,
-                    })));
+                        PortfolioId = share.PortfolioId,
+                        Currency = share.Currency,
+                        InvestedShare = Round(share.Share, PricePlaces),
+                        Volatility = Round(share.Volatility, PricePlaces),
+                        ReserveVolatility = Round(share.ReserveVolatility, PricePlaces),
+                        Correlation = Round(share.Correlation, PricePlaces),
+                        Through = share.Through,
+                        Reason = share.Reason is { Length: > 256 } reason ? reason[..256] : share.Reason,
+                    }));
             };
         }
 

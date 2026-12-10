@@ -57,13 +57,14 @@ namespace AtlasLedger.Server.Market
         /// <param name="ledger">The ledger.</param>
         /// <param name="options">The feed's settings.</param>
         /// <param name="switchboard">The services' switches.</param>
+        /// <param name="timeProvider">The clock its prices are stamped with.</param>
         /// <param name="logger">The logger.</param>
-        public SimulatedMarketFeed(Ledger ledger, IOptions<MarketFeedOptions> options, ServiceSwitchboard switchboard, ILogger<SimulatedMarketFeed> logger)
+        public SimulatedMarketFeed(Ledger ledger, IOptions<MarketFeedOptions> options, ServiceSwitchboard switchboard, TimeProvider timeProvider, ILogger<SimulatedMarketFeed> logger)
         {
             this.ledger = ledger;
             this.options = options.Value;
             this.serviceSwitch = switchboard[ServiceSwitchboard.MarketFeed];
-            this.timeProvider = TimeProvider.System;
+            this.timeProvider = timeProvider;
             this.logger = logger;
         }
 

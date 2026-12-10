@@ -12,8 +12,10 @@ namespace AtlasLedger.Server.Holdings
     using Bellerophon.Rules.NRules;
 
     /// <summary>
-    /// Makes each tenant's NRules session, and after every cycle publishes what the holdings rules derived.  It also keeps
-    /// the session's clock fact, moved on once a minute, so overrides expire.
+    /// Makes each tenant's NRules session and runs its cycle: it keeps the session's facts from outside the ledger (the clock,
+    /// moved on once a minute so overrides expire; the trading window; the rankings in force),
+    /// fires the rules, publishes what they derived, and records the cycle's decisions: the derived tables, and the alerts
+    /// brought in line with the breaches.
     /// </summary>
     public sealed class HoldingsSessionFactory : IRulesSessionFactory
     {
@@ -21,18 +23,31 @@ namespace AtlasLedger.Server.Holdings
 
         private readonly HoldingsStore store;
 
+        private readonly Trading.RankingBook rankings;
+
+        private readonly Switches.ServiceSwitch trading;
+
         private readonly TimeProvider timeProvider;
+
+        private readonly Trading.TradingSchedule schedule;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="HoldingsSessionFactory"/> class.
         /// </summary>
-        /// <param name="inner">The factory of the NRules sessions, holding every rule (compliance and holdings).</param>
+        /// <param name="inner">The factory of the NRules sessions, holding every rule.</param>
         /// <param name="store">Where snapshots are published.</param>
+        /// <param name="rankings">The rankings in force.</param>
+        /// <param name="switchboard">The services' switches: the trading switch opens the trading window.</param>
+        /// <param name="schedule">Each broker's run and cutoff.</param>
         /// <param name="timeProvider">The clock.</param>
-        public HoldingsSessionFactory(NRulesSessionFactory inner, HoldingsStore store, TimeProvider timeProvider)
+        public HoldingsSessionFactory(NRulesSessionFactory inner, HoldingsStore store, Trading.RankingBook rankings, Switches.ServiceSwitchboard switchboard, Trading.TradingSchedule schedule, TimeProvider timeProvider)
         {
+            ArgumentNullException.ThrowIfNull(switchboard);
+            this.schedule = schedule;
             this.inner = inner;
             this.store = store;
+            this.rankings = rankings;
+            this.trading = switchboard[Switches.ServiceSwitchboard.Trading];
             this.timeProvider = timeProvider;
         }
 
@@ -41,7 +56,7 @@ namespace AtlasLedger.Server.Holdings
         {
             ArgumentNullException.ThrowIfNull(tenant);
             var actions = (LedgerRuleActions?)tenant.GetService(typeof(LedgerRuleActions)) ?? throw new InvalidOperationException("The rules tenant serves no rule actions.");
-            return new HoldingsSession((NRulesSession)this.inner.CreateSession(tenant), tenant.TenantId, this.store, actions, this.timeProvider);
+            return new HoldingsSession((NRulesSession)this.inner.CreateSession(tenant), tenant.TenantId, actions, this);
         }
 
         private sealed class HoldingsSession : IRulesSession
@@ -50,28 +65,89 @@ namespace AtlasLedger.Server.Holdings
 
             private readonly Guid tenantId;
 
-            private readonly HoldingsStore store;
+            private readonly HoldingsSessionFactory factory;
 
             private readonly LedgerRuleActions actions;
 
-            private readonly TimeProvider timeProvider;
-
             private ClockFact? clock;
 
-            public HoldingsSession(NRulesSession inner, Guid tenantId, HoldingsStore store, LedgerRuleActions actions, TimeProvider timeProvider)
+            private Trading.TradingWindowFact? window;
+
+            private IReadOnlyList<Trading.RankedCompanyFact> ranked = [];
+
+            public HoldingsSession(NRulesSession inner, Guid tenantId, LedgerRuleActions actions, HoldingsSessionFactory factory)
             {
                 this.inner = inner;
                 this.tenantId = tenantId;
-                this.store = store;
                 this.actions = actions;
-                this.timeProvider = timeProvider;
+                this.factory = factory;
             }
 
             public void Apply(IReadOnlyList<FactChange> changes) => this.inner.Apply(changes);
 
             public int Fire()
             {
-                var now = this.timeProvider.GetUtcNow();
+                var now = this.factory.timeProvider.GetUtcNow();
+                this.KeepTime(now);
+                this.KeepRankings();
+                var fired = this.inner.Fire();
+
+                var session = this.inner.Session;
+                var breaches = session.Query<Trading.Breach>().ToArray();
+                this.factory.store.Publish(new HoldingsSnapshot(
+                    this.tenantId,
+                    now,
+                    session.Query<PositionState>().ToArray(),
+                    session.Query<EffectivePrice>().ToArray(),
+                    session.Query<CurrencyRate>().ToArray(),
+                    session.Query<Orders.OrderState>().ToArray(),
+                    session.Query<AccountFlowSet>().SelectMany(set => set.Flows).ToArray(),
+                    session.Query<AccountFact>().ToArray(),
+                    session.Query<Portfolios.Governance>().ToArray(),
+                    session.Query<ModelFact>().ToArray(),
+                    session.Query<WeightFact>().ToArray(),
+                    session.Query<Trading.TargetSet>().AsEnumerable().SelectMany(set => set.Targets).ToArray(),
+                    session.Query<Trading.Allocation>().ToArray(),
+                    breaches,
+                    session.Query<EventProblem>().ToArray(),
+                    session.Query<AccountHistorySet>().SelectMany(set => set.Histories).ToArray()));
+                this.actions.Add(DerivedTables.Materialize(
+                    session.Query<PositionState>().ToArray(),
+                    session.Query<EffectivePrice>().ToArray(),
+                    session.Query<CurrencyRate>().ToArray(),
+                    session.Query<AccountFlowSet>().SelectMany(set => set.Flows).ToArray(),
+                    session.Query<AccountHistorySet>().SelectMany(set => set.Histories).ToArray(),
+                    session.Query<Accounting.PortfolioBooksSet>().ToArray(),
+                    session.Query<Trading.InvestedShare>().ToArray()));
+
+                // The run (state-machine design §15), on the facts the rules settled on: never from a rule's action, which can
+                // fire on a state the cycle only passes through.
+                var run = Trading.PortfolioRuns.Of(now, this.factory.trading.IsOn, this.factory.schedule, new Trading.RunFacts(
+                    [.. session.Query<Trading.TargetSet>()],
+                    [.. session.Query<Trading.Balance>()],
+                    [.. session.Query<Trading.Allocation>()],
+                    [.. session.Query<Orders.OrderState>()],
+                    [.. session.Query<TradeAllocationFact>()],
+                    [.. session.Query<AtlasLedger.Model.AllocationClearedEvent>()],
+                    [.. session.Query<PortfolioRunFact>()],
+                    [.. session.Query<Trading.TradingAccount>()],
+                    [.. session.Query<AccountFact>()],
+                    [.. session.Query<InstitutionFact>()]));
+                if (!run.IsEmpty)
+                {
+                    this.actions.Add(transaction => Trading.PortfolioRuns.Write(transaction, run, now));
+                }
+
+                if (Trading.BreachReconciler.Reconcile(breaches, session.Query<AlertFact>()) is { } reconcile)
+                {
+                    this.actions.Add(reconcile);
+                }
+
+                return fired;
+            }
+
+            private void KeepTime(DateTimeOffset now)
+            {
                 var minute = new DateTimeOffset(now.Ticks - (now.Ticks % TimeSpan.TicksPerMinute), TimeSpan.Zero);
                 if (this.clock is null)
                 {
@@ -84,32 +160,32 @@ namespace AtlasLedger.Server.Holdings
                     this.inner.Session.Update(this.clock);
                 }
 
-                var fired = this.inner.Fire();
-                var session = this.inner.Session;
-                this.store.Publish(new HoldingsSnapshot(
-                    this.tenantId,
-                    now,
-                    session.Query<PositionState>().ToArray(),
-                    session.Query<EffectivePrice>().ToArray(),
-                    session.Query<CurrencyRate>().ToArray(),
-                    session.Query<Orders.OrderState>().ToArray(),
-                    session.Query<AccountFlowSet>().SelectMany(set => set.Flows).ToArray(),
-                    session.Query<AccountFact>().ToArray(),
-                    session.Query<Portfolios.Governance>().ToArray(),
-                    session.Query<ModelFact>().ToArray(),
-                    session.Query<WeightFact>().ToArray(),
-                    session.Query<Orders.ProposedAllocations>().ToArray(),
-                    session.Query<EventProblem>().ToArray(),
-                    session.Query<AccountHistorySet>().SelectMany(set => set.Histories).ToArray()));
-                this.actions.Add(DerivedTables.Materialize(
-                    session.Query<PositionState>().ToArray(),
-                    session.Query<EffectivePrice>().ToArray(),
-                    session.Query<CurrencyRate>().ToArray(),
-                    session.Query<AccountFlowSet>().SelectMany(set => set.Flows).ToArray(),
-                    session.Query<AccountHistorySet>().SelectMany(set => set.Histories).ToArray(),
-                    session.Query<Accounting.PortfolioBooksSet>().ToArray(),
-                    session.Query<Orders.CashShareSet>().ToArray()));
-                return fired;
+                // The window changes twice a day, and when the trading switch turns: only then do the rules that read it fire.
+                var window = new Trading.TradingWindowFact(Trading.TradingWindow.DayOf(now), minute, this.factory.trading.IsOn && this.factory.schedule.IsAnyOpen(now));
+                if (this.window is null)
+                {
+                    this.window = window;
+                    this.inner.Session.Insert(window);
+                }
+                else if (this.window.TradingDay != window.TradingDay || this.window.IsOpen != window.IsOpen)
+                {
+                    this.inner.Session.Retract(this.window);
+                    this.window = window;
+                    this.inner.Session.Insert(window);
+                }
+            }
+
+            private void KeepRankings()
+            {
+                var current = this.factory.rankings.Companies;
+                if (ReferenceEquals(current, this.ranked))
+                {
+                    return;
+                }
+
+                this.inner.Session.RetractAll(this.ranked);
+                this.inner.Session.InsertAll(current);
+                this.ranked = current;
             }
         }
     }

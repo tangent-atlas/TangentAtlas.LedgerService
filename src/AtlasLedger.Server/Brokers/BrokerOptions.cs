@@ -5,6 +5,7 @@
 namespace AtlasLedger.Server.Brokers
 {
     using System;
+    using System.Collections.Generic;
 
     /// <summary>
     /// Settings for the order router and the simulated broker.
@@ -39,5 +40,13 @@ namespace AtlasLedger.Server.Brokers
         /// in any other environment, so a real Schwab account can never be traded against a simulation.
         /// </summary>
         public bool SimulateSchwab { get; set; }
+
+        /// <summary>
+        /// Gets the run time and cutoff of each broker, by its source's name (Simulator, Schwab); a broker not named uses the
+        /// default (<see cref="BrokerSchedule"/>: 15 minutes before the close to the close).  Play Money runs after the close
+        /// on the day's prices: <c>"Simulator": { "Run": "00:45:00", "Cutoff": "04:00:00" }</c>.  Changing either is a setting,
+        /// not code (founder, December 9, 2026).
+        /// </summary>
+        public Dictionary<string, BrokerSchedule> Schedules { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
 }

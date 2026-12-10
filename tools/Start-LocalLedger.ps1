@@ -12,7 +12,7 @@
     real (Set-Joe10.ps1 does).
 
     The services: rules, broker and trading are on; with -MarketHistory, market-history too, and the paper broker fills
-    at the next close.  The EODHD token comes from the EODHD_API_TOKEN environment variable if it is set (as
+    at the run day's close.  The EODHD token comes from the EODHD_API_TOKEN environment variable if it is set (as
     TangentAtlas.BackTest reads it); otherwise from %APPDATA%\TangentAtlas\eodhd-token.xml, where it is kept encrypted
     by Windows for this user on this computer (DPAPI: no other account or computer can read it); otherwise it is asked
     for once (typed hidden) and kept there.  It is given to the server's process only.
@@ -114,7 +114,7 @@ if ($MarketHistory) {
     if (-not $plain) { throw 'The EODHD token is empty: run again with -ReplaceToken.' }
     $environment.MarketHistory__EodhdApiToken = $plain
     $environment.Services__StartOn = 'rules,broker,trading,market-history'
-    $environment.Broker__SimulatedFills = 'AtNextClose'
+    $environment.Broker__SimulatedFills = 'AtTheDaysClose'
 }
 
 if (-not $NoBuild) {

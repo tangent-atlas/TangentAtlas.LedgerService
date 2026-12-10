@@ -375,7 +375,7 @@ namespace AtlasLedger.Tests
                 cancellationToken);
             await WaitForAsync(tool, theirs, found => found.Holdings.Count == 3, cancellationToken);
 
-            string[] website = ["Position", "EffectivePrice", "CurrencyRate", "AccountFlow", "AccountDay", "AccountStatistic", "Weight", "Symbol", "Institution", "Edge", "Portfolio", "PortfolioDay", "PortfolioStatistic", "Favorite", "Restriction"];
+            string[] website = ["Position", "EffectivePrice", "CurrencyRate", "AccountFlow", "AccountDay", "AccountStatistic", "Weight", "Symbol", "Institution", "Edge", "Portfolio", "PortfolioDay", "PortfolioStatistic", "Favorite", "Restriction", "TradeAllocation"];
             var sync = person.Sync(new client::AtlasLedger.Model.Ledger(), theirs, website);
             var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
             while (sync.Partition.Positions.Count < 3 && DateTimeOffset.UtcNow < deadline)

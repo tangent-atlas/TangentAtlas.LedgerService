@@ -154,22 +154,6 @@ namespace AtlasLedger.Client
         }
 
         /// <summary>
-        /// Turns a tenant's proposed allocations into orders now, as the scheduled run would.
-        /// </summary>
-        /// <param name="api">The API.</param>
-        /// <param name="tenantId">The tenant.</param>
-        /// <param name="output">Where to write.</param>
-        /// <param name="cancellationToken">Cancels the command.</param>
-        /// <returns>A task that completes when the orders are written.</returns>
-        public static async Task TradeAsync(LedgerApiClient api, Guid tenantId, TextWriter output, CancellationToken cancellationToken)
-        {
-            ArgumentNullException.ThrowIfNull(api);
-            ArgumentNullException.ThrowIfNull(output);
-            var result = await api.GenerateOrdersAsync(tenantId, cancellationToken).ConfigureAwait(false);
-            output.WriteLine($"Wrote {result.Orders} order(s) and {result.BrokerOrders} broker order(s) for {tenantId}; {result.Waiting} account(s) waiting for prices.");
-        }
-
-        /// <summary>
         /// Shows a tenant's event log in the order it was committed, transaction by transaction: each event's sequence,
         /// kind, source, what it belongs to and what caused it, then its payload.  As JSON, one transaction per line, in the
         /// format the events endpoint takes.
@@ -462,15 +446,13 @@ namespace AtlasLedger.Client
             string SecurityName(Guid id) => quoteCurrencies.TryGetValue(id, out var currency) ? $"{Name(id)} in {currency}" : Name(id);
             var english = CultureInfo.GetCultureInfo("en-US");
             output.WriteLine($"Orders of {tenantId}, as the rules derived them at {orders.AsOf.ToString("u", CultureInfo.InvariantCulture)}");
-            foreach (var proposal in orders.Proposals)
+            foreach (var account in orders.Allocations.GroupBy(allocation => allocation.AccountId))
             {
                 output.WriteLine();
-                output.WriteLine(proposal.IsWaiting
-                    ? $"Proposed for {AccountName(proposal.AccountId)}: waiting for current prices"
-                    : $"Proposed for {AccountName(proposal.AccountId)}: {proposal.Trades.Count} trade(s)");
-                foreach (var trade in proposal.Trades)
+                output.WriteLine($"Allocations for {AccountName(account.Key)}: {account.Count()}");
+                foreach (var allocation in account)
                 {
-                    output.WriteLine(string.Format(english, "  {0} {1:#,0.######} {2}", trade.Side, trade.Quantity, SecurityName(trade.AssetId)));
+                    output.WriteLine(string.Format(english, "  {0} {1:#,0.######} {2}  placed {3:#,0.######}, settles {4:#,0.00} in {5}", allocation.Side, allocation.Quantity, SecurityName(allocation.AssetId), allocation.Placed, allocation.SettlementValue, Name(allocation.SettlementAssetId)));
                 }
             }
 
@@ -568,7 +550,7 @@ namespace AtlasLedger.Client
                         summary.Gain is { } gain ? gain.ToString("#,0.00", english) : "-",
                         summary.ModelName ?? "none",
                         summary.TargetCash is { } cash ? cash.ToString("P1", english) : "-",
-                        summary.IsWaiting ? "waiting for current prices" : summary.ProposedTrades is { } count ? $"{count} trade(s) proposed" : "not rebalanced"));
+                        summary.IsWaiting ? "waiting for current prices" : summary.Allocations is { } count ? $"{count} allocation(s)" : "not managed"));
                 }
             }
 

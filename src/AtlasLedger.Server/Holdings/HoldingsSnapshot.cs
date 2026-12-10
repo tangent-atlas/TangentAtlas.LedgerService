@@ -23,7 +23,9 @@ namespace AtlasLedger.Server.Holdings
     /// <param name="Governances">Every account's governance: the model that governs it, and its book.</param>
     /// <param name="Models">Every model.</param>
     /// <param name="Weights">Every model's weights.</param>
-    /// <param name="Proposals">Every account's proposed allocations.</param>
+    /// <param name="Targets">Every pool's targets: each asset's fraction of its currency's pool.</param>
+    /// <param name="Allocations">Every allocation the rules hold: what each model still calls for, placed or not.</param>
+    /// <param name="Breaches">Every breach the rules hold now.</param>
     /// <param name="Problems">Every event the log holds that is left out of what is derived, and why.</param>
     public sealed record HoldingsSnapshot(
         Guid TenantId,
@@ -37,7 +39,9 @@ namespace AtlasLedger.Server.Holdings
         IReadOnlyList<Portfolios.Governance> Governances,
         IReadOnlyList<ModelFact> Models,
         IReadOnlyList<WeightFact> Weights,
-        IReadOnlyList<Orders.ProposedAllocations> Proposals,
+        IReadOnlyList<Trading.TargetWeight> Targets,
+        IReadOnlyList<Trading.Allocation> Allocations,
+        IReadOnlyList<Trading.Breach> Breaches,
         IReadOnlyList<EventProblem> Problems,
         IReadOnlyList<AccountHistory> Histories);
 }

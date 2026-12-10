@@ -9,7 +9,7 @@ namespace AtlasLedger.Server.Holdings
     using System.Linq;
 
     /// <summary>
-    /// Exchange rates, for showing values in a base currency (<c>currency-design.md</c>, <c>model-rules.md</c>).  Rates are
+    /// Exchange rates, for showing values in a base currency (<c>currency-design.md</c>).  Rates are
     /// data: used as published, never inverted or chained, and never in trading.  An account has no currency: nothing here
     /// says what currency an account is in.
     /// </summary>

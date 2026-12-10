@@ -15,7 +15,6 @@ namespace AtlasLedger.Server
     using AtlasLedger.Server.Holdings;
     using AtlasLedger.Server.Jobs;
     using AtlasLedger.Server.Market;
-    using AtlasLedger.Server.Orders;
     using AtlasLedger.Server.Persistence;
     using AtlasLedger.Server.Security;
     using AtlasLedger.Server.Switches;
@@ -101,6 +100,9 @@ namespace AtlasLedger.Server
             // The ledger: every write answers only once the flusher has made it durable.
             builder.Services.AddSingleton(new Ledger { UsesWriteBehind = true });
             builder.Services.AddLedger();
+
+            // Only tools write to the event log; what a person may do has a request of its own (Customers).
+            builder.Services.AddEventWritesForToolsOnly();
             builder.Services.Configure<BatchOptions>(configuration.GetSection(BatchOptions.SectionName));
             builder.Services.AddControllers().AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
             builder.Services.AddHealthChecks();
@@ -132,6 +134,9 @@ namespace AtlasLedger.Server
             // engine and one NRules session holding every rule.  After each cycle the holdings the rules derived are published for the API to read.
             builder.Services.Configure<ComplianceOptions>(configuration.GetSection(ComplianceOptions.SectionName));
             builder.Services.AddSingleton<HoldingsStore>();
+            builder.Services.AddSingleton<Trading.RulesWakeups>();
+            builder.Services.AddSingleton<Trading.RankingBook>();
+            builder.Services.AddSingleton<Trading.TradingSchedule>();
             builder.Services.AddSingleton(services =>
             {
                 var compliance = services.GetRequiredService<IOptions<ComplianceOptions>>().Value;
@@ -139,12 +144,20 @@ namespace AtlasLedger.Server
                     new HoldingsSessionFactory(
                         new NRulesSessionFactory(ComplianceRules.Compile()),
                         services.GetRequiredService<HoldingsStore>(),
+                        services.GetRequiredService<Trading.RankingBook>(),
+                        services.GetRequiredService<ServiceSwitchboard>(),
+                        services.GetRequiredService<Trading.TradingSchedule>(),
                         services.GetRequiredService<TimeProvider>()),
                     new RulesEngineOptions { MinimumInterval = compliance.MinimumInterval },
                     compliance.MaximumConcurrentCycles);
             });
             builder.Services.AddHostedService<RulesService>();
             builder.Services.AddHostedService<DerivedTablesGate>();   // after the rules start: no traffic until each tenant's tables are derived
+
+            // The state machine's inputs from outside a tenant: the rankings in force (public, read once per server) and the
+            // trading window, which wakes every tenant's rules at each broker's run and cutoff.  The run sends the orders.
+            builder.Services.AddHostedService(services => services.GetRequiredService<Trading.RankingBook>());
+            builder.Services.AddHostedService<Trading.TradingClock>();
 
             // Market data: simulated until a real feed is connected.  Its switch decides whether it runs.
             builder.Services.Configure<MarketFeedOptions>(configuration.GetSection(MarketFeedOptions.SectionName));
@@ -207,9 +220,6 @@ namespace AtlasLedger.Server
             }
 
             builder.Services.AddHostedService<OrderRouter>();
-
-            // The order generator: turns the rules' proposed allocations into orders, when its job runs or on demand.
-            builder.Services.AddSingleton<OrderGenerator>();
 
             // Jobs: tasks and services, each a class with a [Job("key")] attribute, found here.  Each tenant's JobSchedule
             // rows say which are off, on or scheduled; the scheduler acts on them after every commit, from after recovery.

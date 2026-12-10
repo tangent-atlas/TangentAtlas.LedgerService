@@ -8,7 +8,7 @@ namespace AtlasLedger.Server.Holdings
     using System.Collections.Generic;
 
     /// <summary>
-    /// An account's books in each currency it has held (<c>model-rules.md</c>): an account has no currency of its own, so
+    /// An account's books in each currency it has held (<c>currency-design.md</c>): an account has no currency of its own, so
     /// what it holds in each currency is measured on its own, never converted.  And the dividends and splits due to it, once.
     /// </summary>
     /// <param name="AccountId">The account.</param>

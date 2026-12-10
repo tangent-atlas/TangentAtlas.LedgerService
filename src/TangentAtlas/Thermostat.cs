@@ -18,6 +18,35 @@ namespace AtlasLedger.Model
         /// <summary>The daily returns in the measure: the Joe 10's.</summary>
         public const int DefaultWindow = 21;
 
+        /// <summary>
+        /// The thermostat's band (§20, founder December 5): every holding is traded to the new share only when it differs from
+        /// the share in stocks by more than two points.
+        /// </summary>
+        public const decimal ShareBand = 0.02m;
+
+        /// <summary>The holdings' band (§20): inside the thermostat's band, a holding is traded back to its weight only when it is more than 0.5% of the portfolio off it.</summary>
+        public const decimal WeightBand = 0.005m;
+
+        /// <summary>The SEC fee on sales in the backtests and the forward test: 0.21 basis points.</summary>
+        public const decimal SaleFee = 0.000021m;
+
+        /// <summary>
+        /// §20's decision at a close: past the band, the measured share, and every holding traded to it; otherwise the share
+        /// in stocks is left where it drifted.
+        /// </summary>
+        /// <param name="measured">The share the thermostat measured.</param>
+        /// <param name="current">The share in stocks now.</param>
+        /// <returns>The share the holdings' targets use, and whether every holding is traded to it.</returns>
+        public static (double Share, bool TradeAll) Settle(double measured, double current) =>
+            Math.Abs(measured - current) > (double)ShareBand ? (measured, true) : (current, false);
+
+        /// <summary>§20's decision at a close, in the ledger's decimals (<see cref="Settle(double, double)"/>).</summary>
+        /// <param name="measured">The share the thermostat measured.</param>
+        /// <param name="current">The share in stocks now.</param>
+        /// <returns>The share the holdings' targets use, and whether every holding is traded to it.</returns>
+        public static (decimal Share, bool TradeAll) Settle(decimal measured, decimal current) =>
+            Math.Abs(measured - current) > ShareBand ? (measured, true) : (current, false);
+
         /// <summary>The annualized sample standard deviation of daily returns.</summary>
         /// <param name="returns">The daily returns.</param>
         /// <returns>The volatility; NaN with fewer than two.</returns>

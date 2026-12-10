@@ -31,12 +31,15 @@
     "nodeStatus": "AtlasLedger.Model.NodeStatus",
     "nodeType": "AtlasLedger.Model.NodeType",
     "optionRight": "AtlasLedger.Model.OptionRight",
+    "orderSide": "AtlasLedger.Model.OrderSide",
+    "portfolioRunOutcome": "AtlasLedger.Model.PortfolioRunOutcome",
     "price": { "precision": 18, "scale": 6, "type": "System.Decimal" },
     "priceSource": "AtlasLedger.Model.PriceSource",
     "quantity": { "precision": 19, "scale": 6, "type": "System.Decimal" },
     "rate": { "precision": 9, "scale": 6, "type": "System.Decimal" },
     "string": "System.String",
     "time": "System.DateTimeOffset",
+    "tradeAllocationStatus": "AtlasLedger.Model.TradeAllocationStatus",
     "userType": "AtlasLedger.Model.UserType"
   },
   "name": "Ledger",
@@ -642,6 +645,44 @@
         "Portfolio": { "columns": ["PortfolioId"], "onDelete": "Cascade" }
       }
     },
+    "TradeAllocation": {
+      "description": "A trade decided at a portfolio's run (state-machine design §15), stored so the decision is resumed, not made again, after a restart: one row per balanced pair, the asset leg (Quantity of AssetId, bought or sold by Side, in AccountId) and its settlement leg (Quantity × Price of SettlementAssetId, the other way). Price is what one share was worth when it was decided: a fact about the decision, as a limit price is part of an order; no price feed reads it. OrderId is the order it was sent as; Filled is how much of it has filled. Deleted when it fills: the order and execution events, and the broker's records, are the record of what traded. A failed one (Status Failed) stays until the person or the operator clears it (an AllocationCleared event). Written only by the server.",
+      "key": ["TradeAllocationId"],
+      "columns": {
+        "AccountId": "guid",
+        "AssetId": "guid",
+        "Currency": { "maxLength": 3, "type": "string" },
+        "Filled": "quantity",
+        "OrderId": "guid",
+        "PortfolioId": "guid",
+        "Price": "price",
+        "Quantity": "quantity",
+        "SettlementAssetId": "guid",
+        "Side": "orderSide",
+        "Status": "tradeAllocationStatus",
+        "TradeAllocationId": "guid",
+        "TradingDay": "date"
+      },
+      "writeMode": "ServerOnly",
+      "references": {
+        "Portfolio": { "columns": ["PortfolioId"], "onDelete": "Cascade" }
+      }
+    },
+    "PortfolioRun": {
+      "description": "A portfolio's last run in a currency (state-machine design §15): the trading day, whether its trades were decided (Decided; none if it was at its targets) or the broker's cutoff passed with it out of balance and nothing decided (Missed), and when. A portfolio decides once a day: a run already decided today is not made again, a restart included. Written only by the server.",
+      "key": ["PortfolioId", "Currency"],
+      "columns": {
+        "Currency": { "maxLength": 3, "type": "string" },
+        "Outcome": "portfolioRunOutcome",
+        "PortfolioId": "guid",
+        "Time": "time",
+        "TradingDay": "date"
+      },
+      "writeMode": "ServerOnly",
+      "references": {
+        "Portfolio": { "columns": ["PortfolioId"], "onDelete": "Cascade" }
+      }
+    },
     "PortfolioStatistic": {
       "description": "A portfolio's performance measured from its daily returns, as an account's is: total and annualized return, volatility, Sharpe ratio and worst drawdown; ranked after 20 returns. Currency is the currency they are measured in, one row per currency the portfolio holds. Derived by the rules; ephemeral, written only by the server.",
       "key": ["PortfolioId", "Currency"],
@@ -717,5 +758,5 @@
       "facts": false
     }
   },
-  "version": "1.2"
+  "version": "1.3"
 }

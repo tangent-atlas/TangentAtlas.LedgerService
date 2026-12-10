@@ -77,11 +77,6 @@ namespace AtlasLedger.Client.TestData
         /// </summary>
         public static readonly Guid InstitutionId = KeyFor("institution/simulator");
 
-        /// <summary>
-        /// The schedule that generates the tenant's orders: 3:45 pm in New York on market days.
-        /// </summary>
-        public static readonly Guid GenerateOrdersScheduleId = KeyFor("job/GenerateOrders");
-
         private const string ExternalAccountNumber = "PAPER-100010";
 
         /// <summary>
@@ -270,16 +265,6 @@ namespace AtlasLedger.Client.TestData
         public static IReadOnlyList<TransactionMessage> Opening(Joe10State state, decimal deposit, string currency = CurrencyCode.UnitedStatesDollar) => [Deposit(state, deposit, currency)];
 
         /// <summary>
-        /// Builds the jobs script: the schedule that rebalances the tenant, generating its orders at 3:45 pm in New York on
-        /// market days (while the trading switch is on).  Separate from the reference, so it can be added to a tenant that
-        /// already has its reference rows.
-        /// </summary>
-        /// <returns>The script.</returns>
-        public static LedgerScript Jobs() =>
-            new LedgerScript()
-                .Insert("JobSchedule", new JobScheduleDto { JobScheduleId = GenerateOrdersScheduleId, Job = "GenerateOrders", CronSchedule = "0 45 15 ? * MON-FRI", TimeZone = "America/New_York", Status = JobStatus.Scheduled, Description = "Rebalance: turn the proposed trades into orders, fifteen minutes before the close." });
-
-        /// <summary>
         /// Builds a weights script: the Joe 10's weights at a close (each company's weight times the share in stocks) as the
         /// Joe 10 model's weights; the rest stays in cash.  Load it once with script-loader; after that, each day, replace the
         /// model's weights with it (<c>ledger-operator weights &lt;tenant&gt; joe10-weights.json</c>), which changes,
@@ -288,7 +273,7 @@ namespace AtlasLedger.Client.TestData
         /// <param name="state">The Joe 10 at a close.</param>
         /// <param name="currency">The currency the Play Money account holds (as its reference): the weights name its listings.
         /// A weight names a security, and each currency's weights are a fraction of what the portfolio holds in that currency
-        /// (<c>model-rules.md</c>).</param>
+        /// (<c>state-machine-design.md</c>).</param>
         /// <param name="alsoInDollars">True to name the dollar listings too, at the same fractions, for a portfolio that also
         /// holds dollars in another account (a Schwab account beside Play Money).</param>
         /// <param name="relative">True for each company's weight alone (adding up to one), for a model with a volatility

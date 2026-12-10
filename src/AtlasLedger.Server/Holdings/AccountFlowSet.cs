@@ -8,7 +8,7 @@ namespace AtlasLedger.Server.Holdings
     using System.Collections.Generic;
 
     /// <summary>
-    /// What has been paid into an account, in each currency it was paid in (<c>model-rules.md</c>): an account has no
+    /// What has been paid into an account, in each currency it was paid in (<c>currency-design.md</c>): an account has no
     /// currency of its own, so nothing is converted.
     /// </summary>
     /// <param name="AccountId">The account.</param>

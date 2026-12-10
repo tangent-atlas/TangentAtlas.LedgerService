@@ -44,7 +44,7 @@
 
 .PARAMETER Generic
     Load the generic Joe 10 instead: $1,000,000 of Play Money in cash, as is the SPY Benchmark's; their models buy at the
-    first rebalance (ledger-operator trade, or the 3:45 pm job), at real prices.
+    first trading window (3:45 pm New York, while the trading switch is on), at real prices.
 
 .PARAMETER Account
     Only create the household, the Joe 10 portfolio and its account (with the model, assets, jobs and weights), empty.
@@ -337,7 +337,6 @@ try {
         Invoke-Program $programs.Loader @("$TenantId", (Join-Path $work 'playmoney-listings.json'))
 
         Add-Favorites $identity
-        Invoke-Program $programs.Loader @("$TenantId", (Join-Path $work 'joe10-jobs.json'))
         Invoke-Program $programs.Loader @("$TenantId", (Join-Path $work 'joe10-weights.json'))
         Invoke-Program $programs.Loader @("$TenantId", (Join-Path $work 'household-weights.json'))
         Write-Host "`nThe household's accounts are in tenant $TenantId, empty, and $($identity.subject) is their user." -ForegroundColor Green

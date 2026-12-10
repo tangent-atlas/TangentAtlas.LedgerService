@@ -53,6 +53,8 @@ namespace AtlasLedger.Server.Compliance
         /// <summary>A tenant whose cycles keep failing is logged once, then once an hour, not on every cycle.</summary>
         private readonly RepeatedProblems problems;
 
+        private readonly Trading.RulesWakeups wakeups;
+
         private bool isRunning;
 
         /// <summary>
@@ -63,13 +65,14 @@ namespace AtlasLedger.Server.Compliance
         /// <param name="options">The compliance settings.</param>
         /// <param name="switchboard">The services' switches.</param>
         /// <param name="logger">The logger.</param>
-        public RulesService(Ledger ledger, RulesEngineHost host, IOptions<ComplianceOptions> options, ServiceSwitchboard switchboard, HoldingsStore holdings, TimeProvider time, ILogger<RulesService> logger)
+        public RulesService(Ledger ledger, RulesEngineHost host, IOptions<ComplianceOptions> options, ServiceSwitchboard switchboard, HoldingsStore holdings, Trading.RulesWakeups wakeups, TimeProvider time, ILogger<RulesService> logger)
         {
             this.ledger = ledger;
             this.host = host;
             this.options = options.Value;
             this.serviceSwitch = switchboard[ServiceSwitchboard.Rules];
             this.holdings = holdings;
+            this.wakeups = wakeups;
             this.time = time;
             this.journalWindow = new JournalWindow(this.options.JournalWindow);
             this.logger = logger;
@@ -151,6 +154,7 @@ namespace AtlasLedger.Server.Compliance
                 var count = this.host.Tenants.Count;
                 foreach (var tenantId in this.host.Tenants)
                 {
+                    this.wakeups.Remove(tenantId);
                     await this.host.StopAsync(tenantId).ConfigureAwait(false);
                 }
 
@@ -168,7 +172,10 @@ namespace AtlasLedger.Server.Compliance
             {
                 // Already running.
                 tenant.Dispose();
+                return;
             }
+
+            this.wakeups.Add(tenant);
         }
 
         /// <summary>

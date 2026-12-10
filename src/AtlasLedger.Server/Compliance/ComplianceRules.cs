@@ -36,14 +36,14 @@ namespace AtlasLedger.Server.Compliance
         public const string InvalidPriceRule = "InvalidPrice";
 
         /// <summary>
-        /// Compiles the rules in this assembly.  Compile once; every tenant's session comes from the result.
+        /// Compiles the rules in this assembly.  Compile once; every tenant's session comes from the result (<see cref="FactComparers"/>).
         /// </summary>
         /// <returns>The compiled rules.</returns>
         public static ISessionFactory Compile()
         {
             var repository = new RuleRepository();
             repository.Load(spec => spec.From(typeof(ComplianceRules).Assembly));
-            return repository.Compile();
+            return FactComparers.Fill(repository.Compile());
         }
 
         /// <summary>

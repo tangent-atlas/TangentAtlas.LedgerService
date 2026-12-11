@@ -67,18 +67,18 @@ namespace AtlasLedger.Tests
                     "--environment", "Development",
                     "--urls", "http://127.0.0.1:0",
                     "--MarketFeed:TickInterval=00:00:00.300",
-                    "--MarketFeed:BadPrintInterval=00:00:01",
                     "--Services:StartOn=",   // every test starts with every service off, and turns on what it needs
                     "--Logging:LogLevel:Default=None",
                     "--Logging:LogLevel:Bellerophon.Runtime=None",   // appsettings.json raises it; tests stay quiet
                     "--Logging:LogLevel:Microsoft.Hosting.Lifetime=None",
                     "--Logging:LogLevel:AtlasLedger=None",
 
-                    // appsettings.json runs Play Money after the close and fills it at the day's close (state-machine design
-                    // §15); tests trade in the default window (15 minutes before the close) and fill at once, unless they say.
+                    // Tests trade in the default window (15 minutes before the close), and never reach a Play Money Brokerage
+                    // running on this machine: a test that trades puts its own in the server (TestBrokerage).
                     "--Broker:Schedules:Simulator:Run=-00:15:00",
                     "--Broker:Schedules:Simulator:Cutoff=00:00:00",
-                    "--Broker:SimulatedFills=Immediately",
+                    "--Broker:PlayMoneyAddress=",
+                    "--Broker:ImportInterval=00:00:00.100",
                 }.Concat(this.extraArgs).ToArray(),
                 this.configureServices);
             await this.application.StartAsync().ConfigureAwait(false);

@@ -287,16 +287,17 @@ namespace AtlasLedger.Tests
         }
 
         /// <summary>
-        /// The simulated market feed moves prices a few pennies at a time from where they stand, and each move reaches a
-        /// client's Replica through sync like any other change: what the website's pages show as prices tick.  It is the
-        /// simulated broker's feed: the same account at a real broker (Schwab) is not priced by it.
+        /// The market feed prices what a broker could trade from the broker's quotes, and each move reaches a client's Replica
+        /// through sync like any other change: what the website's pages show as prices tick.  The same account at a broker
+        /// the ledger doesn't reach (Schwab, here) is not priced by it.
         /// </summary>
         /// <returns>A task.</returns>
         [Fact]
-        public async Task TheMarketFeedMovesPricesByPenniesThroughSync()
+        public async Task TheMarketFeedPricesFromTheBrokersQuotesThroughSync()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = ServerFixture.With(["--Services:StartOn=rules,market-feed", "--MarketFeed:TickInterval=00:00:00.100", "--MarketFeed:MoveChance=1", "--MarketFeed:MaximumMove=0.05"]);
+            var brokerage = new TestBrokerage(new MarketHoursClock(), ("AAA", 100m), ("BBB", 100m));
+            await using var server = ServerFixture.With(["--Services:StartOn=rules,market-feed", "--MarketFeed:TickInterval=00:00:00.100"], services => brokerage.AddTo(services));
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var (tenantId, atSchwab) = (Guid.NewGuid(), Guid.NewGuid());
@@ -310,30 +311,20 @@ namespace AtlasLedger.Tests
             var real = tool.Sync(new client::AtlasLedger.Model.Ledger(), atSchwab, new[] { "EffectivePrice" });
             var aaa = Joe10Account.AssetIdOf("AAA");
             decimal? PriceOf(Guid assetId) => sync.Partition.EffectivePrices.SingleOrDefault(price => price.AssetId == assetId)?.Price;
-            var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
-            while (PriceOf(aaa) is null && DateTimeOffset.UtcNow < deadline)
-            {
-                await sync.SyncAsync(TimeSpan.FromSeconds(2), cancellationToken);
-            }
 
-            var seen = new List<decimal> { PriceOf(aaa) ?? throw new InvalidOperationException("AAA was never priced.") };
-            var started = DateTimeOffset.UtcNow;
-            deadline = started.AddSeconds(15);
-            while (seen.Count < 6 && DateTimeOffset.UtcNow < deadline)
+            // Each price the broker quotes reaches the Replica.
+            foreach (var price in new[] { 100m, 100.05m, 99.98m })
             {
-                await sync.SyncAsync(TimeSpan.FromSeconds(2), cancellationToken);
-                if (PriceOf(aaa) is { } now && now != seen[^1])
+                brokerage.Book.SetPrice("AAA", price);
+                var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+                while (PriceOf(aaa) != price && DateTimeOffset.UtcNow < deadline)
                 {
-                    seen.Add(now);
+                    await sync.SyncAsync(TimeSpan.FromSeconds(2), cancellationToken);
                 }
+
+                Assert.Equal(price, PriceOf(aaa));
             }
 
-            // Several moves arrived, each a whole number of pennies, and the price stayed within a few pennies a tick of
-            // where it started (sync can fold several ticks into one change, so a change may be more than one move).
-            Assert.True(seen.Count >= 6, $"Only {seen.Count - 1} price changes reached the Replica: {string.Join(", ", seen)}.");
-            var ticks = (decimal)Math.Ceiling((DateTimeOffset.UtcNow - started).TotalMilliseconds / 100) + 2;
-            Assert.All(seen.Zip(seen.Skip(1)), pair => Assert.Equal(0m, (pair.Second - pair.First) % 0.01m));
-            Assert.All(seen, price => Assert.InRange(Math.Abs(price - seen[0]), 0m, ticks * 0.05m));
             Assert.Equal(1m, PriceOf(Joe10Account.DollarId));   // a currency's price is fixed: one dollar is a dollar
 
             // At Schwab, the feed leaves AAA alone: its price is its last trade's, as it was, however long the feed runs.

@@ -8,7 +8,6 @@ namespace AtlasLedger.Tests
     extern alias server;
 
     using System;
-    using System.Collections.Generic;
     using System.Linq;
     using System.Net;
     using System.Threading;
@@ -19,7 +18,6 @@ namespace AtlasLedger.Tests
     using client::AtlasLedger.Client.TestData;
     using client::AtlasLedger.Model;
     using Microsoft.Extensions.DependencyInjection;
-    using server::AtlasLedger.Server.Brokers;
     using Xunit;
 
     /// <summary>
@@ -78,9 +76,12 @@ namespace AtlasLedger.Tests
         [Fact]
         public async Task APlayMoneyAccountOpensOnceAndHoldsWhatItsOwnerEnters()
         {
+            // What the owner enters goes to the Play Money Brokerage, and comes back as its records.
             var cancellationToken = TestContext.Current.CancellationToken;
-            var (tool, person, tenantId, _) = await TenantAsync(this.server, EventSource.Simulator, PlayMoney, cancellationToken);
-            await tool.SetServiceAsync("rules", isOn: true, cancellationToken: cancellationToken);
+            var brokerage = new TestBrokerage(new MarketHoursClock(), ("AAA", 100m));
+            await using var entering = ServerFixture.With(["--Services:StartOn=rules"], services => brokerage.AddTo(services));
+            await entering.InitializeAsync();
+            var (tool, person, tenantId, _) = await TenantAsync(entering, EventSource.Simulator, PlayMoney, cancellationToken);
             var account = Joe10Account.AccountId;
 
             await RefusedAsync(HttpStatusCode.UnprocessableEntity, () => person.EnterOpeningBalanceAsync(tenantId, account, new(Guid.NewGuid(), -1m), cancellationToken));
@@ -101,6 +102,19 @@ namespace AtlasLedger.Tests
             await RefusedAsync(HttpStatusCode.UnprocessableEntity, () => person.EnterHoldingsAsync(tenantId, account, new(Guid.NewGuid(), [], -1m), cancellationToken));
             await RefusedAsync(HttpStatusCode.UnprocessableEntity, () => person.EnterHoldingsAsync(tenantId, account, new(Guid.NewGuid(), [new(Guid.NewGuid(), 1m)]), cancellationToken));
             await RefusedAsync(HttpStatusCode.NotFound, () => person.EnterHoldingsAsync(tenantId, Guid.NewGuid(), new(Guid.NewGuid(), [], 1m), cancellationToken));
+
+            // The Brokerage holds what the ledger shows.
+            var connection = await brokerage.Book.OpenCustomerAsync(tenantId.ToString("N"), cancellationToken);
+            var state = await brokerage.Book.GetAccountStateAsync(connection, new TangentAtlas.Brokers.BrokerAccountId(Joe10Account.ExternalAccountNumber), cancellationToken);
+            Assert.Equal((12_000m, 150m), (state.Cash, state.Positions.Single(position => position.SecurityId == "AAA").Quantity));
+        }
+
+        [Fact]
+        public async Task APlayMoneyBrokerageAccountIsntEnteredWithoutTheBrokerage()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var (_, person, tenantId, _) = await TenantAsync(this.server, EventSource.Simulator, PlayMoney, cancellationToken);
+            await RefusedAsync(HttpStatusCode.UnprocessableEntity, () => person.EnterOpeningBalanceAsync(tenantId, Joe10Account.AccountId, new(Guid.NewGuid(), 10_000m), cancellationToken));
         }
 
         [Fact]
@@ -126,15 +140,20 @@ namespace AtlasLedger.Tests
         public async Task APersonClearsATradeTheBrokerRejected()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
+
+            // A broker on Schwab's path that holds the account but none of its cash, so it refuses every buy (its preview says
+            // why), as a real broker would.
+            var brokerage = new TestBrokerage(new TradingWindowClock(), ("AAA", 100m), ("BBB", 100m));
             await using var trading = ServerFixture.With(
-                ["--Services:StartOn=rules,market-feed,broker,trading", "--MarketFeed:TickInterval=00:00:00.100", "--MarketFeed:BadPrintInterval=1.00:00:00", "--Broker:PollInterval=00:00:00.100"],
-                services => services.AddSingleton<TimeProvider>(new TradingWindowClock()).AddSingleton<IBroker>(new RejectingBroker()));
+                ["--Services:StartOn=rules,market-feed,broker,trading", "--MarketFeed:TickInterval=00:00:00.100", "--Broker:PollInterval=00:00:00.100"],
+                services => brokerage.AddTo(services, EventSource.Schwab));
             await trading.InitializeAsync();
             var (tool, person, tenantId, userId) = await TenantAsync(trading, EventSource.Schwab, CurrencyCode.UnitedStatesDollar, cancellationToken);
+            await brokerage.OpenAsync(tenantId, Joe10Account.ExternalAccountNumber, 0m);
             var state = OrderRoutingTests.ReadState();
             await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
 
-            // The simulated feed leaves a Schwab account's listings alone: their prices come from the market.
+            // The prices, at once, as the broker quotes them (the market feed isn't waited for).
             var partition = trading.Services.GetRequiredService<server::AtlasLedger.Model.Ledger>().FindPartition(tenantId)!;
             var now = trading.Services.GetRequiredService<TimeProvider>().GetUtcNow();
             foreach (var ticker in new[] { "AAA", "BBB" })
@@ -175,22 +194,6 @@ namespace AtlasLedger.Tests
             await tool.ApplyAsync(tenantId, Joe10Account.Reference(OrderRoutingTests.ReadState(), broker, currency), cancellationToken);
             await tool.ApplyAsync(tenantId, new LedgerScript().Insert("User", new UserDto { UserId = userId, IdentityIssuer = DevelopmentCallers.Issuer, IdentitySubject = DevelopmentCallers.AdvisorSubject }), cancellationToken);
             return (tool, new LedgerApiClient(server.HttpClient, DevelopmentCallers.Advisor), tenantId, userId);
-        }
-
-        /// <summary>A broker that rejects every order.</summary>
-        private sealed class RejectingBroker : IBroker
-        {
-            private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, IReadOnlyList<BrokerReport>> reports = new();
-
-            public EventSource Source => EventSource.Schwab;
-
-            public Task<IReadOnlyList<BrokerReport>> PlaceAsync(BrokerOrderRequest order, CancellationToken cancellationToken) =>
-                Task.FromResult(this.reports.GetOrAdd(order.BrokerOrderId, id => [new BrokerReport($"rejected-{id:N}", ExecutionReportType.Rejected, null, null, null, DateTimeOffset.UtcNow, "Not today.")]));
-
-            public Task<IReadOnlyList<BrokerReport>> CancelAsync(BrokerOrderRequest order, CancellationToken cancellationToken) => this.GetReportsAsync(order, cancellationToken);
-
-            public Task<IReadOnlyList<BrokerReport>> GetReportsAsync(BrokerOrderRequest order, CancellationToken cancellationToken) =>
-                Task.FromResult(this.reports.TryGetValue(order.BrokerOrderId, out var found) ? found : []);
         }
     }
 }

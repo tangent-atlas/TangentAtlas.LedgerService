@@ -18,7 +18,6 @@ namespace AtlasLedger.Tests
     using client::AtlasLedger.Client.TestData;
     using Microsoft.Extensions.DependencyInjection;
     using server::AtlasLedger.Model.Primary;
-    using server::AtlasLedger.Server.Brokers;
     using server::AtlasLedger.Server.Holdings;
     using server::AtlasLedger.Server.Jobs;
     using server::AtlasLedger.Server.Market;
@@ -28,8 +27,8 @@ namespace AtlasLedger.Tests
     using SymbolDto = server::AtlasLedger.Model.SymbolDto;
 
     /// <summary>
-    /// An account's history at the closes, its statistics, the paper broker's corporate actions and fills at the close, and
-    /// the market history service that feeds them.
+    /// An account's history at the closes (with its broker's dividends and splits), its statistics, and the market history
+    /// service that feeds them.
     /// </summary>
     public sealed class AccountHistoryTests
     {
@@ -49,7 +48,7 @@ namespace AtlasLedger.Tests
         [Fact]
         public void TheHistoryAndStatisticsMatchTheHandCalculation()
         {
-            var history = Build(Lines(), isPaper: false);
+            var history = Build(Lines());
 
             Assert.Equal([1000m, 1050m, 2020m, 2060m, 2040m], history.Days.Select(day => day.Value!.Value));
             Assert.Equal([1000m, 0m, 1000m, 0m, 0m], history.Days.Select(day => day.Flow));
@@ -77,41 +76,21 @@ namespace AtlasLedger.Tests
         public void AnAccountFundedAfterTheCloseStartsAtTheNextClose()
         {
             var deposit = Guid.NewGuid();
-            var afterThursday = Build([Line(deposit, Dollar, 1000m, 1000m, MarketCalendar.CloseTime(Monday.AddDays(3)).AddMinutes(30), EventType.CashMovement, isExternal: true)], isPaper: false);
+            var afterThursday = Build([Line(deposit, Dollar, 1000m, 1000m, MarketCalendar.CloseTime(Monday.AddDays(3)).AddMinutes(30), EventType.CashMovement, isExternal: true)]);
 
             // Friday is its first day, with the deposit as its flow; there is no Thursday holding nothing.
             Assert.Equal([(Monday.AddDays(4), 1000m, 1000m)], afterThursday.Days.Select(day => (day.Date, day.Value!.Value, day.Flow)));
             Assert.Equal((Monday.AddDays(4), 1000m), (afterThursday.Statistics.From!.Value, afterThursday.Statistics.NetFlows));
 
             // After the last close loaded (Friday's): no day yet, so no statistics to show; the cards fall back to what was paid in.
-            var afterFriday = Build([Line(deposit, Dollar, 1000m, 1000m, MarketCalendar.CloseTime(Monday.AddDays(4)).AddMinutes(30), EventType.CashMovement, isExternal: true)], isPaper: false);
+            var afterFriday = Build([Line(deposit, Dollar, 1000m, 1000m, MarketCalendar.CloseTime(Monday.AddDays(4)).AddMinutes(30), EventType.CashMovement, isExternal: true)]);
             Assert.Empty(afterFriday.Days);
             Assert.Null(afterFriday.Statistics.From);
 
             // At the close itself, it counts that day.
-            var atClose = Build([Line(deposit, Dollar, 1000m, 1000m, MarketCalendar.CloseTime(Monday.AddDays(3)), EventType.CashMovement, isExternal: true)], isPaper: false);
+            var atClose = Build([Line(deposit, Dollar, 1000m, 1000m, MarketCalendar.CloseTime(Monday.AddDays(3)), EventType.CashMovement, isExternal: true)]);
             Assert.Equal(Monday.AddDays(3), atClose.Days[0].Date);
             Assert.Equal(1000m, atClose.Days[0].Flow);
-        }
-
-        [Fact]
-        public void APaperAccountIsOwedTheCorporateActionsOfWhatItHeldTheCloseBefore()
-        {
-            var history = Build(Lines(), isPaper: true);
-
-            Assert.Collection(
-                history.Due,
-                dividend => Assert.Equal((new DateOnly(2026, 11, 5), false, 10m, 0.25m, (Guid?)Dollar), (dividend.Date, dividend.IsSplit, dividend.SharesHeld, dividend.Value, dividend.CashAssetId)),
-                split => Assert.Equal((new DateOnly(2026, 11, 6), true, 10m, 2m), (split.Date, split.IsSplit, split.SharesHeld, split.Value)));
-            var income = Assert.IsType<IncomeEvent>(AccountHistoryFold.Event(history.Due[0]));
-            Assert.Equal((Dollar, 2.50m, 2.50m, IncomeType.Dividend, (Guid?)Stock), (income.Items[0].AssetId, income.Items[0].Quantity, income.Items[0].Amount!.Value, income.IncomeType, income.PaidByAssetId));
-            var split = Assert.IsType<ReceiveAndDeliverEvent>(AccountHistoryFold.Event(history.Due[1]));
-            Assert.Equal((Stock, 10m, 0m, DeliveryReason.Split), (split.Items[0].AssetId, split.Items[0].Quantity, split.Items[0].Amount!.Value, split.Reason));
-
-            // Once the dividend's event is posted, it is no longer owed; an account held elsewhere is owed nothing (its broker reports them).
-            var credited = Lines().Append(Line(AccountHistoryFold.EventId(history.Due[0].SourceId), Dollar, 2.50m, 2.50m, AccountHistoryFold.OpenTime(new DateOnly(2026, 11, 5)), EventType.Income));
-            Assert.Equal([true], Build(credited, isPaper: true).Due.Select(item => item.IsSplit));
-            Assert.Empty(Build(Lines(), isPaper: false).Due);
         }
 
         [Fact]
@@ -134,37 +113,7 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public async Task ThePaperBrokerFillsAtTheNextCloseOnceItIsLoaded()
-        {
-            var cancellationToken = TestContext.Current.CancellationToken;
-            var ledger = new server::AtlasLedger.Model.Ledger();
-            var tenantId = Guid.NewGuid();
-            var partition = ledger.GetPartition(tenantId);
-            var day = new DateOnly(2026, 11, 12);
-            var clock = new SettableClock(MarketCalendar.CloseTime(day).AddMinutes(-15));
-            partition.PublishPrice(new Price { Scheme = SymbolScheme.Ticker, Code = "X", Currency = "USD", Last = 49m, AsOf = clock.GetUtcNow() });
-            var broker = new SimulatedBroker(ledger, clock, Microsoft.Extensions.Options.Options.Create(new BrokerOptions { SimulatedFills = SimulatedFills.AtNextClose }));
-            var order = new BrokerOrderRequest(tenantId, Guid.NewGuid(), Guid.NewGuid(), [new BrokerLegRequest(1, Instruction.Buy, "X", "USD", 10m)], OrderType.Market, null, TimeInForce.Day, "paper");
-
-            var placed = await broker.PlaceAsync(order, cancellationToken);
-            clock.Now = MarketCalendar.CloseTime(day).AddHours(1);
-            var before = await broker.GetReportsAsync(order, cancellationToken);
-            partition.PublishClosingPrice(new ClosingPrice { Scheme = SymbolScheme.Ticker, Code = "X", Currency = "USD", Date = day, Close = 50m, AsOf = MarketCalendar.CloseTime(day) });
-            var after = await broker.GetReportsAsync(order, cancellationToken);
-
-            Assert.Equal([ExecutionReportType.Accepted], placed.Select(report => report.ReportType));
-            Assert.Equal([ExecutionReportType.Accepted], before.Select(report => report.ReportType));   // not at the live price
-            var fill = after[^1];
-            Assert.Equal((ExecutionReportType.Fill, (decimal?)10m, (decimal?)50m, MarketCalendar.CloseTime(day)), (fill.ReportType, fill.Quantity, fill.Price, fill.ReportTime));
-        }
-
-        /// <summary>
-        /// End to end: the Joe 10 bought at a close eight market days back; the market history service loads the closes, a
-        /// dividend, a split and the bill rate from a stand-in vendor; the rules credit the dividend and split to the paper
-        /// account and measure it at every close.
-        /// </summary>
-        [Fact]
-        public async Task APaperAccountIsValuedAtEveryCloseAndCreditedItsDividendsAndSplits()
+        public async Task APaperAccountIsValuedAtEveryCloseWithItsBrokersDividendsAndSplits()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
             var latest = MarketCalendar.LatestClosedDay(DateTimeOffset.UtcNow, new TimeOnly(16, 30));
@@ -187,9 +136,22 @@ namespace AtlasLedger.Tests
             await tool.CommitTransactionsAsync(tenantId, Joe10Account.History(state, 1_000_000m), cancellationToken);
             await tool.SetServiceAsync("market-history", isOn: true, cancellationToken: cancellationToken);
 
+            // The broker's records of the dividend and the split, as the importer brings them in, effective at the open.
+            var purchases = Joe10Account.Purchases(state, 1_000_000m);
+            var (nvda, msft) = (purchases.Single(purchase => purchase.Ticker == "NVDA"), purchases.Single(purchase => purchase.Ticker == "MSFT"));
+            var dividend = new IncomeEvent { AccountId = Joe10Account.AccountId, TradeDate = marketDays[3], IncomeType = IncomeType.Dividend, PaidByAssetId = Joe10Account.AssetIdOf("NVDA"), Items = [new ActivityItem(Joe10Account.DollarId, nvda.Shares * StandInVendor.Dividend, nvda.Shares * StandInVendor.Dividend)] };
+            var split = new ReceiveAndDeliverEvent { AccountId = Joe10Account.AccountId, TradeDate = marketDays[5], Reason = DeliveryReason.Split, Items = [new ActivityItem(Joe10Account.AssetIdOf("MSFT"), msft.Shares, 0m)] };
+            DateTimeOffset Open(DateOnly day) => MarketCalendar.CloseTime(day).AddHours(-6.5);
+            await tool.CommitTransactionsAsync(
+                tenantId,
+                [
+                    new TransactionMessage { TransactionId = Guid.NewGuid(), Events = [EventMessages.From(dividend, Guid.NewGuid(), EventSource.Simulator, "transaction:dividend", Open(marketDays[3]))] },
+                    new TransactionMessage { TransactionId = Guid.NewGuid(), Events = [EventMessages.From(split, Guid.NewGuid(), EventSource.Simulator, "transaction:split", Open(marketDays[5]))] },
+                ],
+                cancellationToken);
+
             // What the account should be worth at each close, worked out directly: the cash left, each holding at the day's
             // price (MSFT's shares doubled and its price halved from the split), and the dividend from its ex-date on.
-            var purchases = Joe10Account.Purchases(state, 1_000_000m);
             var cashLeft = 1_000_000m - purchases.Sum(purchase => purchase.Shares * purchase.Price);
             var nvdaShares = purchases.Single(purchase => purchase.Ticker == "NVDA").Shares;
             var expected = marketDays.Select((day, k) =>
@@ -228,16 +190,11 @@ namespace AtlasLedger.Tests
             var sharpe = mean / Math.Sqrt(excess.Sum(item => (item - mean) * (item - mean)) / (excess.Length - 1)) * Math.Sqrt(252);
             Assert.Equal(sharpe, (double)account.Statistics.SharpeRatio!.Value, sharpe * 1e-6);   // the server's daily returns are kept to 10 places
 
-            // The credits are events in the log, from the paper broker, recorded once.
-            var events = await tool.ListAsync<client::AtlasLedger.Model.EventDto>(tenantId, "Event", cancellationToken);
-            Assert.Single(events, row => row.EventType == EventType.Income && row.Source == EventSource.Simulator);
-            Assert.Single(events, row => row.EventType == EventType.ReceiveAndDeliver && row.Source == EventSource.Simulator);
-
             // The vendor was asked for each ticker's closes, not once per pass.
             Assert.All(vendor.CloseRequests, pair => Assert.True(pair.Value <= 2, $"{pair.Key}: {pair.Value} requests"));
         }
 
-        private static AccountHistory Build(IEnumerable<PostedLine> lines, bool isPaper)
+        private static AccountHistory Build(IEnumerable<PostedLine> lines)
         {
             var institution = Guid.NewGuid();
             var account = new AccountFact(new AccountDto { AccountId = Account, AccountType = AccountType.Brokerage, InstitutionId = institution });
@@ -254,9 +211,7 @@ namespace AtlasLedger.Tests
             var prices = new[] { 50m, 55m, 52m, 56m, 54m };
             var closes = prices.Select((price, index) => new ClosingPriceFact(new ClosingPrice { Scheme = SymbolScheme.Ticker, Code = "X", Currency = "USD", Date = Monday.AddDays(index), Close = price, AsOf = MarketCalendar.CloseTime(Monday.AddDays(index)) }));
             var rates = new[] { 0.0504m, 0.0504m, 0.0252m, 0.0252m, 0.0252m }.Select((rate, index) => new InterestRateFact(new InterestRate { Code = AccountHistoryFold.RiskFreeRate, Date = Monday.AddDays(index), Rate = rate, AsOf = DateTimeOffset.UtcNow }));
-            var dividends = new[] { new DividendFact(new Dividend { Scheme = SymbolScheme.Ticker, Code = "X", Currency = "USD", ExDate = Monday.AddDays(3), PaymentDate = Monday.AddDays(10), Amount = 0.25m, AsOf = DateTimeOffset.UtcNow }) };
-            var splits = new[] { new SplitFact(new Split { Scheme = SymbolScheme.Ticker, Code = "X", Date = Monday.AddDays(4), Ratio = 2m, AsOf = DateTimeOffset.UtcNow }) };
-            return AccountHistoryFold.Build(account, isPaper, lines, assets, symbols, closes, rates, dividends, splits);
+            return AccountHistoryFold.Build(account, lines, assets, symbols, closes, rates);
         }
 
         private static IEnumerable<PostedLine> Lines()

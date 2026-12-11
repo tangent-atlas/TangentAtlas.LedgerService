@@ -46,7 +46,7 @@ namespace AtlasLedger.Tests
         {
             var tool = new LedgerApiClient(this.server.HttpClient, DevelopmentCallers.Tool);
             var advisor = new LedgerApiClient(this.server.HttpClient, DevelopmentCallers.Advisor);
-            var (passed, report) = await WalkthroughSteps.RunAsync(tool, tool, advisor, new LedgerApiClient(this.server.HttpClient, null), (DevelopmentCallers.Issuer, DevelopmentCallers.AdvisorSubject), TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            var (passed, report) = await WalkthroughSteps.RunAsync(tool, tool, advisor, new LedgerApiClient(this.server.HttpClient, null), (DevelopmentCallers.Issuer, DevelopmentCallers.AdvisorSubject), TimeSpan.Zero, TestContext.Current.CancellationToken);
             Assert.True(passed, report);
         }
 

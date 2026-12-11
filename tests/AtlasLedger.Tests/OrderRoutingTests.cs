@@ -8,7 +8,6 @@ namespace AtlasLedger.Tests
     extern alias server;
 
     using System;
-    using System.Collections.Concurrent;
     using System.Collections.Generic;
     using System.IO;
     using System.Linq;
@@ -20,13 +19,14 @@ namespace AtlasLedger.Tests
     using client::AtlasLedger.Client.TestData;
     using client::AtlasLedger.Model;
     using Microsoft.Extensions.DependencyInjection;
-    using server::AtlasLedger.Server.Brokers;
+    using TangentAtlas.Brokers;
     using Xunit;
 
     /// <summary>
-    /// Orders end to end: the router sends orders to a broker and records its reports, and the rules book the fills (the
-    /// rules' own orders, from their allocations, are tested in StateMachineTradingTests).  The simulated broker trades against the simulated feed's prices; a fake broker stands
-    /// in for a real one that already has an order.
+    /// Orders end to end: the router sends orders to the Play Money Brokerage (its books in the test's process) and records
+    /// what it says, and the rules book the fills (the rules' own orders, from their allocations, are tested in
+    /// StateMachineTradingTests).  Play Money takes market and market-on-close orders: a market-on-close order works until the
+    /// close, so it stands for an order that is open.
     /// </summary>
     public sealed class OrderRoutingTests
     {
@@ -46,63 +46,59 @@ namespace AtlasLedger.Tests
         [
             "--Services:StartOn=rules,market-feed,broker",
             "--MarketFeed:TickInterval=00:00:00.100",
-            "--MarketFeed:BadPrintInterval=1.00:00:00",
             "--Broker:PollInterval=00:00:00.100",
-            "--Broker:SimulatedFees=1",
         ];
 
         [Fact]
         public async Task TwoTenantsWithTheSameKeysAreSeparateOrdersAtTheBroker()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = ServerFixture.With(Trading);
+            var (server, brokerage) = Start();
+            await using var _ = server;
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var state = ReadState();
             var (orderId, brokerOrderId) = (Guid.NewGuid(), Guid.NewGuid());
-            var tenants = new[] { (TenantId: Guid.NewGuid(), Quantity: 10m), (TenantId: Guid.NewGuid(), Quantity: 20m) };
-            foreach (var (tenantId, _) in tenants)
+            var tenants = new[] { (TenantId: Guid.NewGuid(), Quantity: 10m, Number: "PAPER-200010"), (TenantId: Guid.NewGuid(), Quantity: 20m, Number: "PAPER-200020") };
+            foreach (var (tenantId, _, number) in tenants)
             {
                 await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
-                await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
-            }
 
-            await Task.Delay(1_000, cancellationToken);   // the simulated feed prices AAA
+                // An account number is the broker's, so each household's account has its own.
+                var account = (await tool.ListAsync<AccountDto>(tenantId, "Account", cancellationToken)).Single();
+                account.ExternalAccountId = number;
+                await tool.ApplyAsync(tenantId, new LedgerScript().Update("Account", new { account.AccountId }, account), cancellationToken);
+                await brokerage.OpenAsync(tenantId, number, 1_000_000m);
+                await FundedAsync(tool, tenantId, 1_000_000m, cancellationToken);
+            }
 
             // The same order, allocation and broker order keys in both tenants (tenants share nothing), for different quantities.
             var now = DateTimeOffset.UtcNow;
-            foreach (var (tenantId, quantity) in tenants)
+            foreach (var (tenantId, quantity, _) in tenants)
             {
                 await tool.ApplyAsync(tenantId, ManualOrder(orderId, quantity, brokerOrders: [(brokerOrderId, quantity, OrderType.Market, null)]), cancellationToken);
             }
 
             // Each fills for its own quantity: the broker saw two orders, not one sent twice.
-            foreach (var (tenantId, quantity) in tenants)
+            foreach (var (tenantId, quantity, number) in tenants)
             {
                 var orders = await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.SingleOrDefault()?.Status == "Filled");
                 Assert.Equal(quantity, orders.Orders.Single().Legs.Single().Filled);
+                Assert.Equal([quantity], (await OrdersAtBrokerAsync(brokerage, tenantId, number)).Select(order => order.Quantity));
             }
-
-            Assert.NotEqual(BrokerOrderRequest.ClientOrderIdFor(tenants[0].TenantId, brokerOrderId), BrokerOrderRequest.ClientOrderIdFor(tenants[1].TenantId, brokerOrderId));
         }
 
         [Fact]
         public async Task AnOpenOrderCanBeCancelled()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = ServerFixture.With(Trading);
-            await server.InitializeAsync();
-            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
-            var tenantId = Guid.NewGuid();
-            var state = ReadState();
-            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
-            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
+            var (server, brokerage) = Start();
+            await using var _ = server;
+            var (tool, tenantId) = await PricedTenantAsync(server, brokerage, cancellationToken);
 
-            await Task.Delay(1_000, cancellationToken);   // the simulated feed prices AAA, so the simulated broker accepts orders for it
-
-            // A limit far below the market: accepted, never filled.
+            // Market on close, in the middle of the day: accepted, and not filled until the close.
             var (orderId, brokerOrderId) = (Guid.NewGuid(), Guid.NewGuid());
-            await tool.ApplyAsync(tenantId, ManualOrder(orderId, 10m, brokerOrders: [(brokerOrderId, 10m, OrderType.Limit, 0.01m)]), cancellationToken);
+            await tool.ApplyAsync(tenantId, ManualOrder(orderId, 10m, brokerOrders: [(brokerOrderId, 10m, OrderType.MarketOnClose, null)]), cancellationToken);
             await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.SingleOrDefault()?.BrokerOrders.Single().Status == "Working");
 
             await tool.ApplyAsync(tenantId, new LedgerScript().AppendEvent(new CancelRequestedEvent { OrderId = orderId, BrokerOrderId = brokerOrderId }, Guid.NewGuid(), EventSource.Operator, $"cancel-{brokerOrderId:N}", DateTimeOffset.UtcNow, correlationId: orderId), cancellationToken);
@@ -115,37 +111,37 @@ namespace AtlasLedger.Tests
         public async Task AnOrderTheBrokerAlreadyHasIsRecordedNotSentAgain()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            var broker = new RememberingBroker();
-            await using var server = ServerFixture.With(Trading, services => services.AddSingleton<IBroker>(broker));
-            await server.InitializeAsync();
-            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
-            var tenantId = Guid.NewGuid();
-            var state = ReadState();
-            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state, EventSource.Schwab), cancellationToken);
-            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
+            var (server, brokerage) = Start();
+            await using var _ = server;
+            var (tool, tenantId) = await PricedTenantAsync(server, brokerage, cancellationToken);
 
-            // As after a restart: the broker filled the order, and our ledger never heard back.
+            // As after a lost answer: the broker took one of our orders, and the ledger never heard back.  Play Money doesn't
+            // keep our order ID, so the router finds it by what it is.
+            var connection = await brokerage.Book.OpenCustomerAsync(tenantId.ToString("N"), cancellationToken);
+            var account = new BrokerAccountId(Joe10Account.ExternalAccountNumber);
+            var previews = await brokerage.Book.PreviewAsync(connection, account, [new BrokerOrderRequest("lost", "AAA", BrokerSide.Buy, 10m, BrokerOrderType.Market)], cancellationToken);
+            await brokerage.Book.PlaceAsync(connection, account, previews, cancellationToken);
             var (orderId, known, fresh) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
-            broker.Already[known] = [new BrokerReport("schwab-1", ExecutionReportType.Accepted, null, null, null, DateTimeOffset.UtcNow, null), new BrokerReport("schwab-2", ExecutionReportType.Fill, 10m, 120m, 0.5m, DateTimeOffset.UtcNow, null)];
             await tool.ApplyAsync(tenantId, ManualOrder(orderId, 20m, brokerOrders: [(known, 10m, OrderType.Market, null), (fresh, 10m, OrderType.Market, null)]), cancellationToken);
 
             var orders = await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.SingleOrDefault()?.Status == "Filled");
-            Assert.Equal([fresh], broker.Placed);   // the order the broker had was recorded, not sent again
-            Assert.Equal((20m, 1m), (orders.Orders.Single().Legs.Single().Filled, orders.Orders.Single().Fees));
+            Assert.Equal(2, (await OrdersAtBrokerAsync(brokerage, tenantId, Joe10Account.ExternalAccountNumber)).Count);   // the order it had was recorded, not sent again
+            Assert.Equal((20m, 0m), (orders.Orders.Single().Legs.Single().Filled, orders.Orders.Single().Fees));
             var holdings = await WaitForAsync(() => tool.GetHoldingsAsync(tenantId, cancellationToken), found => found.Holdings.Any(holding => holding.AssetId == Joe10Account.AssetIdOf("AAA") && holding.Quantity == 20m));
-            Assert.Equal(2_401m, holdings.Holdings.Single(holding => holding.AssetId == Joe10Account.AssetIdOf("AAA")).CostBasis);   // 10 at $120 and 10 at $120, plus $1 in fees
+            Assert.Equal(2_400m, holdings.Holdings.Single(holding => holding.AssetId == Joe10Account.AssetIdOf("AAA")).CostBasis);   // 20 at $120
         }
 
         [Fact]
         public async Task AReplacedOrderStopsWorkingAndItsReplacementTrades()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = ServerFixture.With(Trading);
-            var (tool, tenantId) = await PricedTenantAsync(server, cancellationToken);
+            var (server, brokerage) = Start();
+            await using var _ = server;
+            var (tool, tenantId) = await PricedTenantAsync(server, brokerage, cancellationToken);
 
-            // A limit far below the market works; replaced by a market order for less, it is cancelled and the new one fills.
+            // Market on close works until the close; replaced by a market order for less, it is cancelled and the new one fills.
             var (original, replacement) = (Guid.NewGuid(), Guid.NewGuid());
-            await tool.ApplyAsync(tenantId, ManualOrder(original, 10m, brokerOrders: [(Guid.NewGuid(), 10m, OrderType.Limit, 0.01m)]), cancellationToken);
+            await tool.ApplyAsync(tenantId, ManualOrder(original, 10m, brokerOrders: [(Guid.NewGuid(), 10m, OrderType.MarketOnClose, null)]), cancellationToken);
             await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.SingleOrDefault()?.BrokerOrders.Single().Status == "Working");
             await tool.ApplyAsync(tenantId, ManualOrder(replacement, 6m, replaces: original, brokerOrders: [(Guid.NewGuid(), 6m, OrderType.Market, null)]), cancellationToken);
 
@@ -160,12 +156,13 @@ namespace AtlasLedger.Tests
         public async Task OneCancelsOtherAndOneTriggersOther()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = ServerFixture.With(Trading);
-            var (tool, tenantId) = await PricedTenantAsync(server, cancellationToken);
+            var (server, brokerage) = Start();
+            await using var _ = server;
+            var (tool, tenantId) = await PricedTenantAsync(server, brokerage, cancellationToken);
 
-            // One cancels other: a market order and a limit far below; the market order fills, so the limit is cancelled.
+            // One cancels other: a market order and one on the close; the market order fills, so the other is cancelled.
             var (market, resting) = (Guid.NewGuid(), Guid.NewGuid());
-            await tool.ApplyAsync(tenantId, ManualOrder(resting, 5m, brokerOrders: [(Guid.NewGuid(), 5m, OrderType.Limit, 0.01m)]), cancellationToken);
+            await tool.ApplyAsync(tenantId, ManualOrder(resting, 5m, brokerOrders: [(Guid.NewGuid(), 5m, OrderType.MarketOnClose, null)]), cancellationToken);
             await tool.ApplyAsync(tenantId, ManualOrder(market, 5m, link: new OrderLink(OrderLinkType.OneCancelsOther, [resting]), brokerOrders: [(Guid.NewGuid(), 5m, OrderType.Market, null)]), cancellationToken);
 
             // The cancellation and the fill arrive in separate rules cycles: wait for both, then check them.
@@ -175,9 +172,9 @@ namespace AtlasLedger.Tests
             Assert.Equal("Filled", orders.Orders.Single(order => order.OrderId == market).Status);
 
             // Both in one batch: sent by itself first, the child could fill before its trigger arrived to hold it.
-            // One triggers other: the child is held while its trigger (a limit far below) works, and is never sent.
+            // One triggers other: the child is held while its trigger (on the close) works, and is never sent.
             var (trigger, child) = (Guid.NewGuid(), Guid.NewGuid());
-            await tool.ApplyAsync(tenantId, Together(ManualOrder(child, 3m, brokerOrders: [(Guid.NewGuid(), 3m, OrderType.Market, null)]), ManualOrder(trigger, 3m, link: new OrderLink(OrderLinkType.OneTriggersOther, [child]), brokerOrders: [(Guid.NewGuid(), 3m, OrderType.Limit, 0.01m)])), cancellationToken);
+            await tool.ApplyAsync(tenantId, Together(ManualOrder(child, 3m, brokerOrders: [(Guid.NewGuid(), 3m, OrderType.Market, null)]), ManualOrder(trigger, 3m, link: new OrderLink(OrderLinkType.OneTriggersOther, [child]), brokerOrders: [(Guid.NewGuid(), 3m, OrderType.MarketOnClose, null)])), cancellationToken);
             await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.SingleOrDefault(order => order.OrderId == trigger)?.BrokerOrders.Single().Status == "Working");
             await Task.Delay(1_000, cancellationToken);
             Assert.Equal("Pending", (await tool.GetOrdersAsync(tenantId, cancellationToken)).Orders.Single(order => order.OrderId == child).BrokerOrders.Single().Status);
@@ -196,13 +193,14 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public async Task AnOrderWithTwoLegsTradesBoth()
+        public async Task AnOrderWithTwoLegsIsRefusedAtABrokerThatTakesOne()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = ServerFixture.With(Trading);
-            var (tool, tenantId) = await PricedTenantAsync(server, cancellationToken);
+            var (server, brokerage) = Start();
+            await using var _ = server;
+            var (tool, tenantId) = await PricedTenantAsync(server, brokerage, cancellationToken);
 
-            // Buy 100 AAA and 50 BBB, in one order and one broker order: each leg fills at its own price, the fees on the first.
+            // Buy 100 AAA and 50 BBB, in one order and one broker order: Play Money takes one security an order, so it is refused.
             var (orderId, brokerOrderId) = (Guid.NewGuid(), Guid.NewGuid());
             var (aaa, bbb) = (Joe10Account.AssetIdOf("AAA"), Joe10Account.AssetIdOf("BBB"));
             var order = new OrderPlacedEvent
@@ -224,11 +222,19 @@ namespace AtlasLedger.Tests
                     .AppendEvent(sent, brokerOrderId, EventSource.Operator, $"sent-{brokerOrderId:N}", now, correlationId: orderId, causationId: orderId),
                 cancellationToken);
 
-            var orders = await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.SingleOrDefault()?.Status == "Filled");
-            Assert.Equal([(1, 100m), (2, 50m)], orders.Orders.Single().BrokerOrders.Single().Legs.Select(leg => (leg.LegId, leg.Filled)));
-            var holdings = await WaitForAsync(() => tool.GetHoldingsAsync(tenantId, cancellationToken), found => found.Holdings.Count == 3);
-            Assert.Equal((100m, 50m), (holdings.Holdings.Single(holding => holding.AssetId == aaa).Quantity, holdings.Holdings.Single(holding => holding.AssetId == bbb).Quantity));
+            await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.SingleOrDefault()?.BrokerOrders.Single().Status == "Rejected");
+            Assert.Empty(await OrdersAtBrokerAsync(brokerage, tenantId, Joe10Account.ExternalAccountNumber));
         }
+
+        /// <summary>Waits until the Joe 10's account holds this much cash: the Brokerage's deposit, brought in by the importer.</summary>
+        /// <param name="tool">The tool.</param>
+        /// <param name="tenantId">The household.</param>
+        /// <param name="cash">The cash.</param>
+        /// <param name="cancellationToken">Cancels the wait.</param>
+        /// <param name="accountId">The account, if not the Joe 10's.</param>
+        /// <returns>A task.</returns>
+        internal static Task FundedAsync(LedgerApiClient tool, Guid tenantId, decimal cash, CancellationToken cancellationToken, Guid? accountId = null) =>
+            WaitForAsync(() => tool.GetHoldingsAsync(tenantId, cancellationToken), found => found.Holdings.Where(holding => holding.AccountId == (accountId ?? Joe10Account.AccountId) && holding.AssetType == AssetType.Cash).Sum(holding => holding.Quantity) == cash);
 
         internal static async Task<int> OrderCountAsync(LedgerApiClient tool, Guid tenantId, CancellationToken cancellationToken) =>
             (await tool.ListAsync<EventDto>(tenantId, "Event", cancellationToken)).Count(row => row.EventType is EventType.OrderPlaced or EventType.OrderReplaced);
@@ -300,25 +306,45 @@ namespace AtlasLedger.Tests
             return script;
         }
 
+        /// <summary>A server trading with a Play Money Brokerage in the test's process, both in the middle of a market day.</summary>
+        private static (ServerFixture Server, TestBrokerage Brokerage) Start()
+        {
+            var brokerage = new TestBrokerage(new MarketHoursClock(), ("AAA", 120m), ("BBB", 60m));
+            return (ServerFixture.With(Trading, services => brokerage.AddTo(services)), brokerage);
+        }
+
+        /// <summary>The household's orders today at the Brokerage, as it has them.</summary>
+        private static async Task<IReadOnlyList<BrokerOrder>> OrdersAtBrokerAsync(TestBrokerage brokerage, Guid tenantId, string accountNumber)
+        {
+            var connection = await brokerage.Book.OpenCustomerAsync(tenantId.ToString("N"), CancellationToken.None);
+            var today = brokerage.Book.Today;
+            var orders = new List<BrokerOrder>();
+            string? pageToken = null;
+            do
+            {
+                var page = await brokerage.Book.GetOrdersAsync(connection, new BrokerAccountId(accountNumber), BrokerDateRange.Of(today), pageToken, CancellationToken.None);
+                orders.AddRange(page.Items);
+                pageToken = page.NextPageToken;
+            }
+            while (pageToken is not null);
+            return orders;
+        }
+
         /// <summary>
-        /// A Joe 10 tenant with its deposit, once the simulated feed has priced its assets (so the simulated broker accepts).
+        /// A Joe 10 tenant with its deposit at the Brokerage, once the ledger has brought it in.
         /// </summary>
-        private static async Task<(LedgerApiClient Tool, Guid TenantId)> PricedTenantAsync(ServerFixture server, CancellationToken cancellationToken)
+        private static async Task<(LedgerApiClient Tool, Guid TenantId)> PricedTenantAsync(ServerFixture server, TestBrokerage brokerage, CancellationToken cancellationToken)
         {
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
             var state = ReadState();
             await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
-            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
-            await WaitForAsync(() => tool.GetHoldingsAsync(tenantId, cancellationToken), found => found.Accounts.Count > 0);
-            await Task.Delay(1_000, cancellationToken);
+            await brokerage.OpenAsync(tenantId, Joe10Account.ExternalAccountNumber, 1_000_000m);
+            await FundedAsync(tool, tenantId, 1_000_000m, cancellationToken);
             return (tool, tenantId);
         }
 
-        /// <summary>
-        /// A broker that already has some orders (as after a restart) and fills anything new at $120, $0.50 in fees.
-        /// </summary>
         private static LedgerScript Together(LedgerScript first, LedgerScript second)
         {
             foreach (var operation in second.Operations)
@@ -327,32 +353,6 @@ namespace AtlasLedger.Tests
             }
 
             return first;
-        }
-
-        private sealed class RememberingBroker : IBroker
-        {
-            public ConcurrentDictionary<Guid, IReadOnlyList<BrokerReport>> Already { get; } = new ConcurrentDictionary<Guid, IReadOnlyList<BrokerReport>>();
-
-            public List<Guid> Placed { get; } = new List<Guid>();
-
-            public EventSource Source => EventSource.Schwab;
-
-            public Task<IReadOnlyList<BrokerReport>> PlaceAsync(BrokerOrderRequest order, CancellationToken cancellationToken)
-            {
-                lock (this.Placed)
-                {
-                    this.Placed.Add(order.BrokerOrderId);
-                }
-
-                var reports = new[] { new BrokerReport($"new-{order.BrokerOrderId:N}-0", ExecutionReportType.Accepted, null, null, null, DateTimeOffset.UtcNow, null), new BrokerReport($"new-{order.BrokerOrderId:N}-1", ExecutionReportType.Fill, order.Legs.Single().Quantity, 120m, 0.5m, DateTimeOffset.UtcNow, null) };
-                this.Already[order.BrokerOrderId] = reports;
-                return Task.FromResult<IReadOnlyList<BrokerReport>>(reports);
-            }
-
-            public Task<IReadOnlyList<BrokerReport>> CancelAsync(BrokerOrderRequest order, CancellationToken cancellationToken) => this.GetReportsAsync(order, cancellationToken);
-
-            public Task<IReadOnlyList<BrokerReport>> GetReportsAsync(BrokerOrderRequest order, CancellationToken cancellationToken) =>
-                Task.FromResult(this.Already.TryGetValue(order.BrokerOrderId, out var reports) ? reports : (IReadOnlyList<BrokerReport>)Array.Empty<BrokerReport>());
         }
     }
 }

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The Play Money Brokerage's wire records: its API exactly as it goes over HTTP, values as text.  The Brokerage writes them and
+    its adapter reads them; nothing else uses them (broker-design.md section 7, two layers).
+  -->
+  <PropertyGroup>
+    <RootNamespace>TangentAtlas.PlayMoney.Wire</RootNamespace>
+  </PropertyGroup>
+
+</Project>

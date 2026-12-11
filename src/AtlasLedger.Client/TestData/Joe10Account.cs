@@ -37,6 +37,9 @@ namespace AtlasLedger.Client.TestData
         /// </summary>
         public const string PaperAccountName = "Play Money";
 
+        /// <summary>The account's number at the Play Money Brokerage.</summary>
+        public const string ExternalAccountNumber = "PAPER-100010";
+
         /// <summary>The default tenant for the Joe 10 test account.</summary>
         public static readonly Guid DefaultTenantId = KeyFor("tenant");
 
@@ -76,8 +79,6 @@ namespace AtlasLedger.Client.TestData
         /// only; no real firm).
         /// </summary>
         public static readonly Guid InstitutionId = KeyFor("institution/simulator");
-
-        private const string ExternalAccountNumber = "PAPER-100010";
 
         /// <summary>
         /// Builds the reference script: rows that say how things are.

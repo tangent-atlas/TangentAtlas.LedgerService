@@ -147,6 +147,7 @@ namespace AtlasLedger.Server
                         services.GetRequiredService<Trading.RankingBook>(),
                         services.GetRequiredService<ServiceSwitchboard>(),
                         services.GetRequiredService<Trading.TradingSchedule>(),
+                        services.GetRequiredService<BrokerDifferences>(),
                         services.GetRequiredService<TimeProvider>()),
                     new RulesEngineOptions { MinimumInterval = compliance.MinimumInterval },
                     compliance.MaximumConcurrentCycles);
@@ -159,9 +160,9 @@ namespace AtlasLedger.Server
             builder.Services.AddHostedService(services => services.GetRequiredService<Trading.RankingBook>());
             builder.Services.AddHostedService<Trading.TradingClock>();
 
-            // Market data: simulated until a real feed is connected.  Its switch decides whether it runs.
+            // Market data: the brokers' quotes (the Play Money Brokerage's, real time or made up).  Its switch decides whether it runs.
             builder.Services.Configure<MarketFeedOptions>(configuration.GetSection(MarketFeedOptions.SectionName));
-            builder.Services.AddHostedService<SimulatedMarketFeed>();
+            builder.Services.AddHostedService<BrokerQuoteFeed>();
 
             // Closing prices, dividends and splits (EODHD) and the risk-free rate (the Treasury), loaded into each tenant on the
             // market-history switch.  Kept in our own database (the market schema) when there is one: fetched from the vendor
@@ -201,25 +202,27 @@ namespace AtlasLedger.Server
             builder.Services.AddSingleton<SecurityList>();
             builder.Services.AddHostedService<SecurityListService>();
 
-            // Brokers: the order router sends broker orders and records the reports, while its switch is on.  The simulated
-            // broker trades against each tenant's own prices; a real broker is another IBroker.
+            // Brokers: the order router sends broker orders and records the brokers' answers, while its switch is on.  Each
+            // broker is reached through one interface (TangentAtlas.Brokers.IBroker); Play Money is its own service, over HTTP,
+            // connected on first use so the ledger starts whether or not it is up (broker-design.md §4).
             builder.Services.Configure<BrokerOptions>(configuration.GetSection(BrokerOptions.SectionName));
-            builder.Services.AddSingleton<IBroker, SimulatedBroker>();
-            if (configuration.GetSection(BrokerOptions.SectionName).GetValue<bool>(nameof(BrokerOptions.SimulateSchwab)))
+            var brokerOptions = configuration.GetSection(BrokerOptions.SectionName).Get<BrokerOptions>() ?? new BrokerOptions();
+            if (brokerOptions.PlayMoneyAddress is { Length: > 0 } playMoneyAddress)
             {
-                if (!builder.Environment.IsDevelopment())
-                {
-                    throw new InvalidOperationException($"{BrokerOptions.SectionName}:{nameof(BrokerOptions.SimulateSchwab)} is for Development only: in '{builder.Environment.EnvironmentName}' a Schwab account is never traded against a simulation.");
-                }
-
-                builder.Services.AddSingleton<IBroker>(services => new SimulatedBroker(
-                    services.GetRequiredService<Ledger>(),
-                    services.GetRequiredService<TimeProvider>(),
-                    services.GetRequiredService<IOptions<BrokerOptions>>(),
-                    EventSource.Schwab));
+                var playMoneyHttp = new System.Net.Http.HttpClient { BaseAddress = new Uri(playMoneyAddress), Timeout = TimeSpan.FromSeconds(30) };
+                builder.Services.AddSingleton<IBrokerRoute>(new PlayMoneyRoute(async cancellationToken =>
+                    new TangentAtlas.Brokers.PlayMoney.PlayMoneyHttpBroker(
+                        playMoneyHttp,
+                        await TangentAtlas.Brokers.PlayMoney.PlayMoneyHttpBroker.GetLimitsAsync(playMoneyHttp, cancellationToken).ConfigureAwait(false),
+                        brokerOptions.PlayMoneyOperatorKey)));
             }
 
+            builder.Services.AddSingleton<BrokerConnections>();
+            builder.Services.AddSingleton<BrokerDifferences>();
+            builder.Services.AddSingleton<ActivityImporter>();
+            builder.Services.AddSingleton<Customers.BrokerEntries>();
             builder.Services.AddHostedService<OrderRouter>();
+            builder.Services.AddHostedService(services => services.GetRequiredService<ActivityImporter>());
 
             // Jobs: tasks and services, each a class with a [Job("key")] attribute, found here.  Each tenant's JobSchedule
             // rows say which are off, on or scheduled; the scheduler acts on them after every commit, from after recovery.

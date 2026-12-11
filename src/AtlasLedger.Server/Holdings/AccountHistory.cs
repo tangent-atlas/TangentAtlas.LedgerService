@@ -15,7 +15,6 @@ namespace AtlasLedger.Server.Holdings
     /// <param name="AccountId">The account.</param>
     /// <param name="Days">Each market day from its first activity through the latest close loaded.</param>
     /// <param name="Statistics">The statistics.</param>
-    /// <param name="Due">The corporate actions owed (paper accounts only).</param>
     /// <param name="Currency">The currency it is measured in: the currency of the cash the account holds.</param>
-    public sealed record AccountHistory(Guid AccountId, IReadOnlyList<AccountDay> Days, AccountStatistics Statistics, IReadOnlyList<CorporateActionDue> Due, string Currency = CurrencyCode.UnitedStatesDollar);
+    public sealed record AccountHistory(Guid AccountId, IReadOnlyList<AccountDay> Days, AccountStatistics Statistics, string Currency = CurrencyCode.UnitedStatesDollar);
 }

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The Play Money Brokerage (broker-design.md): a broker of its own, with its own securities, customers, accounts, orders and
+    transactions.  It knows nothing of the ledger; it references only the broker interface it implements.
+  -->
+  <PropertyGroup>
+    <RootNamespace>TangentAtlas.PlayMoney</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TangentAtlas.Brokers\TangentAtlas.Brokers.csproj" />
+  </ItemGroup>
+
+</Project>

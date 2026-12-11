@@ -148,7 +148,7 @@ namespace AtlasLedger.Tests
                 this.Client(this.server.PersonToken(Person, "Ledger.Read Ledger.Write")),
                 this.Client(null),
                 (Authority, Person),
-                TimeSpan.FromSeconds(10),
+                TimeSpan.Zero,
                 TestContext.Current.CancellationToken);
             Assert.True(passed, report);
         }
@@ -310,7 +310,6 @@ namespace AtlasLedger.Tests
                     $"--Tools:ClientIds:1={LoaderClientId}",
                     $"--Tools:ClientIds:2={OperatorClientId}",
                     "--MarketFeed:TickInterval=00:00:00.300",
-                    "--MarketFeed:BadPrintInterval=00:00:01",
                 };
 
                 // The issuer's metadata and keys, as the server would fetch them from Entra.

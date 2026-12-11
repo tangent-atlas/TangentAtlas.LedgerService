@@ -33,9 +33,11 @@ namespace AtlasLedger.Server.Customers
         /// <param name="accountId">The account.</param>
         /// <param name="request">The balance.</param>
         /// <param name="now">The time.</param>
-        /// <returns>What became of it; null when the tenant has no such account.</returns>
-        public static TransactionOutcome? Open(LedgerPartition partition, Guid accountId, OpeningBalanceRequest request, DateTimeOffset now)
+        /// <param name="hasBroker">Whether the ledger reaches a broker.</param>
+        /// <returns>What became of it, or what to send to the broker; null when the tenant has no such account.</returns>
+        public static EntryDecision? Open(LedgerPartition partition, Guid accountId, OpeningBalanceRequest request, DateTimeOffset now, Func<EventSource, bool> hasBroker)
         {
+            ArgumentNullException.ThrowIfNull(hasBroker);
             ArgumentNullException.ThrowIfNull(partition);
             ArgumentNullException.ThrowIfNull(request);
             lock (partition.SyncRoot)
@@ -48,32 +50,40 @@ namespace AtlasLedger.Server.Customers
                 var activity = ActivityOf(partition, accountId);
                 if (Sent(partition, request.TransactionId, activity) is { } sent)
                 {
-                    return sent;
+                    return Decided(sent);
                 }
 
                 if (NotByHand(account, activity) is { } reason)
                 {
-                    return Refused(request.TransactionId, reason);
+                    return Decided(Refused(request.TransactionId, reason));
                 }
 
                 if (request.Amount <= 0m || request.Amount > MaximumOpeningBalance || decimal.Round(request.Amount, 2) != request.Amount)
                 {
-                    return Refused(request.TransactionId, $"An opening balance is above zero, at most {MaximumOpeningBalance:N0}, to the cent.");
+                    return Decided(Refused(request.TransactionId, $"An opening balance is above zero, at most {MaximumOpeningBalance:N0}, to the cent."));
                 }
 
                 if (activity.Length > 0)
                 {
-                    return Refused(request.TransactionId, "The account already has entries: only a new account has an opening balance.", isConflict: true);
+                    return Decided(Refused(request.TransactionId, "The account already has entries: only a new account has an opening balance.", isConflict: true));
                 }
 
                 if (CashOf(partition) is not { } cashId)
                 {
-                    return Refused(request.TransactionId, "The household has no Play Money to hold.");
+                    return Decided(Refused(request.TransactionId, "The household has no Play Money to hold."));
+                }
+
+                // A Play Money brokerage account is held at the Play Money Brokerage: its opening balance is a deposit there.
+                if (IsAtBroker(account))
+                {
+                    return ToBroker(account, hasBroker) is { } refused
+                        ? Decided(Refused(request.TransactionId, refused))
+                        : new EntryDecision(null, account.ExternalAccountId, account.Node.DisplayName, [new BrokerMove($"{request.TransactionId:N}/cash", null, request.Amount)]);
                 }
 
                 // What a card or a loan owes is held below zero.
                 var amount = account.AccountType is AccountType.CreditCard or AccountType.Loan ? -request.Amount : request.Amount;
-                return Write(partition, request.TransactionId, [Cash(account, cashId, amount, now)], now);
+                return Decided(Write(partition, request.TransactionId, [Cash(account, cashId, amount, now)], now));
             }
         }
 
@@ -82,14 +92,16 @@ namespace AtlasLedger.Server.Customers
         /// <param name="accountId">The account.</param>
         /// <param name="request">What it should hold.</param>
         /// <param name="now">The time.</param>
-        /// <returns>What became of it; null when the tenant has no such account.</returns>
+        /// <param name="hasBroker">Whether the ledger reaches a broker.</param>
+        /// <returns>What became of it, or what to send to the broker; null when the tenant has no such account.</returns>
         /// <remarks>
         /// What the account holds now is added up from the log, under the tenant's lock, not read from the Position table:
         /// that is the rules' and can be a cycle behind, and a second change sent at once would be measured from the holdings
         /// before the first.
         /// </remarks>
-        public static TransactionOutcome? Change(LedgerPartition partition, Guid accountId, HoldingsChangeRequest request, DateTimeOffset now)
+        public static EntryDecision? Change(LedgerPartition partition, Guid accountId, HoldingsChangeRequest request, DateTimeOffset now, Func<EventSource, bool> hasBroker)
         {
+            ArgumentNullException.ThrowIfNull(hasBroker);
             ArgumentNullException.ThrowIfNull(partition);
             ArgumentNullException.ThrowIfNull(request);
             var wanted = request.Holdings ?? [];
@@ -103,12 +115,12 @@ namespace AtlasLedger.Server.Customers
                 var activity = ActivityOf(partition, accountId);
                 if (Sent(partition, request.TransactionId, activity) is { } sent)
                 {
-                    return sent;
+                    return Decided(sent);
                 }
 
                 if (NotByHand(account, activity) is { } reason)
                 {
-                    return Refused(request.TransactionId, reason);
+                    return Decided(Refused(request.TransactionId, reason));
                 }
 
                 var held = HeldOf(partition, accountId, activity, now);
@@ -116,7 +128,15 @@ namespace AtlasLedger.Server.Customers
                 var problems = Problems(partition, account, wanted, request.Cash, held, cashId);
                 if (problems.Count > 0)
                 {
-                    return new TransactionOutcome(new TransactionResult(request.TransactionId, TransactionStatus.Refused, null, problems));
+                    return Decided(new TransactionOutcome(new TransactionResult(request.TransactionId, TransactionStatus.Refused, null, problems)));
+                }
+
+                // A Play Money brokerage account's shares and cash move at the Play Money Brokerage, and come back from it.
+                if (IsAtBroker(account))
+                {
+                    return ToBroker(account, hasBroker) is { } refused
+                        ? Decided(Refused(request.TransactionId, refused))
+                        : MovesAtBroker(partition, account, request, wanted, held, cashId);
                 }
 
                 // Shares come in and go out as transfers (in kind: a flow, not a gain or loss), at the latest price if there is one.
@@ -143,11 +163,58 @@ namespace AtlasLedger.Server.Customers
                 }
 
                 // Already as asked: nothing to write.
-                return events.Count == 0
+                return Decided(events.Count == 0
                     ? new TransactionOutcome(new TransactionResult(request.TransactionId, TransactionStatus.AlreadyCommitted, null, []))
-                    : Write(partition, request.TransactionId, events, now);
+                    : Write(partition, request.TransactionId, events, now));
             }
         }
+
+        /// <summary>Whether an account's activity is the broker's: a brokerage account, not one entered as a balance.</summary>
+        private static bool IsAtBroker(Account account) => account.AccountType == AccountType.Brokerage && !account.IsReadOnly;
+
+        /// <summary>Why a brokerage account's entry can't go to its broker; null when it can.</summary>
+        private static string? ToBroker(Account account, Func<EventSource, bool> hasBroker)
+        {
+            if (!hasBroker(account.Institution!.Source))
+            {
+                return "The Play Money Brokerage isn't reached from here: nothing was entered.";
+            }
+
+            return account.ExternalAccountId is { Length: > 0 } ? null : "The account has no number at the Play Money Brokerage.";
+        }
+
+        /// <summary>The transfers that make a broker's account hold what was entered, each keyed on the request so a retry moves it once.</summary>
+        private static EntryDecision MovesAtBroker(LedgerPartition partition, Account account, HoldingsChangeRequest request, IReadOnlyList<HoldingQuantity> wanted, Dictionary<Guid, decimal> held, Guid? cashId)
+        {
+            var moves = new List<BrokerMove>();
+            var problems = new List<string>();
+            foreach (var holding in wanted.Where(holding => holding.Quantity != held.GetValueOrDefault(holding.AssetId)))
+            {
+                if (partition.Symbols.FirstOrDefault(symbol => symbol.NodeId == holding.AssetId && symbol.Scheme == SymbolScheme.Ticker)?.Code is not { } ticker)
+                {
+                    problems.Add($"Asset {holding.AssetId} has no ticker: the broker can't hold it.");
+                    continue;
+                }
+
+                moves.Add(new BrokerMove($"{request.TransactionId:N}/{holding.AssetId:N}", ticker, holding.Quantity - held.GetValueOrDefault(holding.AssetId)));
+            }
+
+            if (request.Cash is { } cash && cash - held.GetValueOrDefault(cashId!.Value) is var moved and not 0m)
+            {
+                moves.Add(new BrokerMove($"{request.TransactionId:N}/cash", null, moved));
+            }
+
+            if (problems.Count > 0)
+            {
+                return Decided(new TransactionOutcome(new TransactionResult(request.TransactionId, TransactionStatus.Refused, null, problems)));
+            }
+
+            return moves.Count == 0
+                ? Decided(new TransactionOutcome(new TransactionResult(request.TransactionId, TransactionStatus.AlreadyCommitted, null, [])))
+                : new EntryDecision(null, account.ExternalAccountId, account.Node.DisplayName, moves);
+        }
+
+        private static EntryDecision Decided(TransactionOutcome outcome) => new(outcome, null, null, []);
 
         private static List<string> Problems(LedgerPartition partition, Account account, IReadOnlyList<HoldingQuantity> wanted, decimal? cash, Dictionary<Guid, decimal> held, Guid? cashId)
         {

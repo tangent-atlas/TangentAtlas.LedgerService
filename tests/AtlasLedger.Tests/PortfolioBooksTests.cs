@@ -165,7 +165,7 @@ namespace AtlasLedger.Tests
                 previous = value;
             }
 
-            return new AccountHistory(accountId, list, AccountHistoryFold.Statistics(accountId, list, []), []);
+            return new AccountHistory(accountId, list, AccountHistoryFold.Statistics(accountId, list, []));
         }
     }
 }

@@ -24,19 +24,20 @@ namespace AtlasLedger.Tests
     /// <summary>
     /// The state machine end to end (state-machine design): the rules derive each pool's targets and an allocation for every
     /// asset away from its target; in the trading window, with the trading switch on, they send what isn't placed as
-    /// orders; the simulated broker fills them and the allocations go away.  The servers that trade run on a clock moved
+    /// orders; the Play Money Brokerage (in the test's process) fills them and the allocations go away.  The servers that trade run on a clock moved
     /// into a trading window.
     /// </summary>
     public sealed class StateMachineTradingTests
     {
+        /// <summary>The Schwab account's number.</summary>
+        private const string SchwabAccountNumber = "6044-5517";
+
         /// <summary>The rules, the feed and the router, but not the trading switch: allocations, never orders.</summary>
         private static readonly string[] Allocating =
         [
             "--Services:StartOn=rules,market-feed,broker",
             "--MarketFeed:TickInterval=00:00:00.100",
-            "--MarketFeed:BadPrintInterval=1.00:00:00",
             "--Broker:PollInterval=00:00:00.100",
-            "--Broker:SimulatedFees=1",
         ];
 
         /// <summary>The same, with the trading switch on.</summary>
@@ -44,28 +45,28 @@ namespace AtlasLedger.Tests
         [
             "--Services:StartOn=rules,market-feed,broker,trading",
             "--MarketFeed:TickInterval=00:00:00.100",
-            "--MarketFeed:BadPrintInterval=1.00:00:00",
             "--Broker:PollInterval=00:00:00.100",
-            "--Broker:SimulatedFees=1",
         ];
 
         [Fact]
         public async Task TheRulesOrderWhatTheModelCallsForInTheWindowAndNothingTwice()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = InTheWindow(Trading);
+            var brokerage = Brokerage("AAA", "BBB");
+            await using var server = InTheWindow(Trading, brokerage);
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
             var state = OrderRoutingTests.ReadState();
             await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
-            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
+            await brokerage.OpenAsync(tenantId, Joe10Account.ExternalAccountNumber, 1_000_000m);
+            await OrderRoutingTests.FundedAsync(tool, tenantId, 1_000_000m, cancellationToken);
             await tool.ApplyAsync(tenantId, Joe10Account.Weights(state), cancellationToken);
 
             // The window is open and trading is on: the rules order both companies, one market-on-close order each, and the
-            // simulated broker fills them, $1 in fees.
+            // Brokerage fills them at its close, without fees.
             var orders = await OrderRoutingTests.WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.Count == 2 && found.Orders.All(order => order.Status == "Filled"));
-            Assert.All(orders.Orders, order => Assert.Equal((OrderSide.Buy, OrderOrigin.Rebalance, 1m), (order.Legs.Single().Side, order.Origin, order.Fees)));
+            Assert.All(orders.Orders, order => Assert.Equal((OrderSide.Buy, OrderOrigin.Rebalance, 0m), (order.Legs.Single().Side, order.Origin, order.Fees)));
             var events = await tool.ListAsync<EventDto>(tenantId, "Event", cancellationToken);
             Assert.All(events.Where(row => row.EventType is EventType.OrderPlaced or EventType.BrokerOrderSent), row => Assert.Equal(EventSource.Rules, row.Source));
             Assert.Equal(2, events.Count(row => row.EventType == EventType.BrokerOrderSent));
@@ -92,7 +93,8 @@ namespace AtlasLedger.Tests
             var clock = new TradingWindowClock();
 
             // The router is off: the orders stay open while the rules run again and again on every tick.
-            await using var server = ServerFixture.With(["--Services:StartOn=rules,market-feed,trading", "--MarketFeed:TickInterval=00:00:00.100", "--MarketFeed:BadPrintInterval=1.00:00:00"], services => services.AddSingleton<TimeProvider>(clock));
+            var brokerage = new TestBrokerage(clock, ("AAA", 100m), ("BBB", 100m));
+            await using var server = ServerFixture.With(["--Services:StartOn=rules,market-feed,trading", "--MarketFeed:TickInterval=00:00:00.100"], services => brokerage.AddTo(services));
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
@@ -117,7 +119,7 @@ namespace AtlasLedger.Tests
         public async Task OutsideTheTradingWindowTheRulesAllocateAndOrderNothing()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = ServerFixture.With(Allocating);
+            await using var server = Priced(Allocating);
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
@@ -142,7 +144,7 @@ namespace AtlasLedger.Tests
         public async Task ARestrictionOnThePortfolioKeepsItsCompanyOutAndLeavesItsWeightToCash()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = ServerFixture.With(Allocating);
+            await using var server = Priced(Allocating);
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
@@ -162,7 +164,7 @@ namespace AtlasLedger.Tests
         public async Task ALineWithNoWeightIsNeitherBoughtNorSold()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = ServerFixture.With(Allocating);
+            await using var server = Priced(Allocating);
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
@@ -184,7 +186,7 @@ namespace AtlasLedger.Tests
         public async Task AnAccountWithoutAModelIsNotAllocated()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = ServerFixture.With(Allocating);
+            await using var server = Priced(Allocating);
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
@@ -208,7 +210,7 @@ namespace AtlasLedger.Tests
             // it, so about 12,000 BBB should be sold, but the trading account holds none: a breach.  AAA is bought to its
             // target from the whole pool, more than the trading account's cash: there is no special logic for cash.
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = ServerFixture.With(Allocating);
+            await using var server = Priced(Allocating);
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
@@ -249,13 +251,15 @@ namespace AtlasLedger.Tests
         public async Task APersonalIndexHoldsTheRankingsCompaniesOnceTheThermostatCanMeasureThem()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = InTheWindow(Trading);
+            var brokerage = Brokerage("CCC", "DDD", "EEE");
+            await using var server = InTheWindow(Trading, brokerage);
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
             var state = OrderRoutingTests.ReadState();
             await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
-            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
+            await brokerage.OpenAsync(tenantId, Joe10Account.ExternalAccountNumber, 1_000_000m);
+            await OrderRoutingTests.FundedAsync(tool, tenantId, 1_000_000m, cancellationToken);
             await MakeIndexAsync(tool, tenantId, companies: 2, cancellationToken);
 
             // No ranking: no members, no targets, nothing traded, and no error.
@@ -303,14 +307,16 @@ namespace AtlasLedger.Tests
             // its reserve asset: the thermostat puts about half in stocks, and the rest is bought as BIL, not left in cash.
             const string PlayMoney = CurrencyCode.PlayMoney;
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = InTheWindow(Trading);
+            var brokerage = Brokerage("AAA", "BBB", "CCC", "DDD", "BIL");
+            await using var server = InTheWindow(Trading, brokerage);
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
             var state = OrderRoutingTests.ReadState();
             await tool.ApplyAsync(tenantId, Joe10Account.Reference(state, currency: PlayMoney), cancellationToken);
             await tool.ApplyAsync(tenantId, Joe10Account.PlayMoneyListings(Joe10Account.InstitutionId), cancellationToken);
-            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m, PlayMoney), cancellationToken);
+            await brokerage.OpenAsync(tenantId, Joe10Account.ExternalAccountNumber, 1_000_000m);
+            await OrderRoutingTests.FundedAsync(tool, tenantId, 1_000_000m, cancellationToken);
             var bills = Joe10Account.AssetIdOf("BIL", PlayMoney);
             await MakeIndexAsync(tool, tenantId, companies: 2, cancellationToken);
             await SetReserveAsync(tool, tenantId, bills, cancellationToken);
@@ -345,15 +351,24 @@ namespace AtlasLedger.Tests
             // is counted and left alone.
             const string PlayMoney = CurrencyCode.PlayMoney;
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = InTheWindow([.. Trading, "--Broker:SimulateSchwab=true"]);
+            var brokerage = Brokerage("AAA", "BBB");
+            var schwabBrokerage = new TestBrokerage(brokerage.Clock, ("AAA", 100m), ("BBB", 100m));
+            await using var server = ServerFixture.With(Trading, services =>
+            {
+                brokerage.AddTo(services, fillsAtOnce: true);
+                schwabBrokerage.AddTo(services, EventSource.Schwab, fillsAtOnce: true);
+            });
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
             var state = OrderRoutingTests.ReadState();
             await tool.ApplyAsync(tenantId, Joe10Account.Reference(state, currency: PlayMoney), cancellationToken);
-            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m, PlayMoney), cancellationToken);
+            await brokerage.OpenAsync(tenantId, Joe10Account.ExternalAccountNumber, 1_000_000m);
+            await OrderRoutingTests.FundedAsync(tool, tenantId, 1_000_000m, cancellationToken);
             await tool.ApplyAsync(tenantId, Joe10Account.Weights(state, PlayMoney, alsoInDollars: true), cancellationToken);
-            var schwab = await AddSchwabAsync(tool, tenantId, 250_000m, cancellationToken);
+            var schwab = await AddSchwabAsync(tool, tenantId, 0m, cancellationToken);   // its deposit is at its broker
+            await schwabBrokerage.OpenAsync(tenantId, SchwabAccountNumber, 250_000m);
+            await OrderRoutingTests.FundedAsync(tool, tenantId, 250_000m, cancellationToken, schwab);
 
             // The Play Money account is the primary: it buys the Play Money listings; Schwab is left alone, and the dollar
             // listings are a breach, not traded.
@@ -383,13 +398,15 @@ namespace AtlasLedger.Tests
         public async Task TwoAccountsInOneCurrencyTradeThroughThePrimaryAndTheOtherIsCounted()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = InTheWindow([.. Trading, "--Broker:SimulateSchwab=true"]);
+            var brokerage = Brokerage("AAA", "BBB");
+            await using var server = InTheWindow(Trading, brokerage);
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
             var state = OrderRoutingTests.ReadState();
             await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
-            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
+            await brokerage.OpenAsync(tenantId, Joe10Account.ExternalAccountNumber, 1_000_000m);
+            await OrderRoutingTests.FundedAsync(tool, tenantId, 1_000_000m, cancellationToken);
 
             // Beside the Joe 10's account, a Schwab account with $250,000, in dollars too: the primary trades for the pool,
             // which is $1,250,000, half of it invested: one order per security, all of it for the primary.
@@ -422,6 +439,15 @@ namespace AtlasLedger.Tests
         }
 
         private static ServerFixture InTheWindow(string[] args) => ServerFixture.With(args, services => services.AddSingleton<TimeProvider>(new TradingWindowClock()));
+
+        /// <summary>A server priced by the Brokerage's quotes, which never fills an order (the router is off).</summary>
+        private static ServerFixture Priced(string[] args) => ServerFixture.With(args, services => Brokerage("AAA", "BBB").AddTo(services));
+
+        /// <summary>A server in the trading window, trading with the Brokerage, whose day closes at once.</summary>
+        private static ServerFixture InTheWindow(string[] args, TestBrokerage brokerage) => ServerFixture.With(args, services => brokerage.AddTo(services, fillsAtOnce: true));
+
+        /// <summary>A Brokerage in the trading window listing these securities at $100.</summary>
+        private static TestBrokerage Brokerage(params string[] tickers) => new(new TradingWindowClock(), [.. tickers.Select(ticker => (ticker, 100m))]);
 
         private static async Task MakeIndexAsync(LedgerApiClient tool, Guid tenantId, int companies, CancellationToken cancellationToken)
         {
@@ -479,10 +505,15 @@ namespace AtlasLedger.Tests
                 new LedgerScript()
                     .Insert("Institution", new InstitutionDto { InstitutionId = institution, Name = "Charles Schwab", Source = EventSource.Schwab, SettlementAssetId = CurrencyAssets.UnitedStatesDollarId })
                     .Insert("Node", new NodeDto { NodeId = schwab, DisplayName = "Schwab", FullName = "Schwab individual", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
-                    .Insert("Account", new AccountDto { AccountId = schwab, AccountType = AccountType.Brokerage, InstitutionId = institution, ExternalAccountId = "6044-5517" })
-                    .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Custodian, Code = "6044-5517", NodeId = schwab })
+                    .Insert("Account", new AccountDto { AccountId = schwab, AccountType = AccountType.Brokerage, InstitutionId = institution, ExternalAccountId = SchwabAccountNumber })
+                    .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Custodian, Code = SchwabAccountNumber, NodeId = schwab })
                     .Insert("Edge", new EdgeDto { ChildNodeId = schwab, ParentNodeId = Joe10Account.PortfolioId, Position = 1, Since = since }),
                 cancellationToken);
+            if (deposit == 0m)
+            {
+                return schwab;
+            }
+
             await tool.CommitTransactionsAsync(
                 tenantId,
                 [new TransactionMessage { TransactionId = Guid.NewGuid(), Events = [EventMessages.From(new CashMovementEvent { AccountId = schwab, TradeDate = since, Method = CashMethod.Ach, Items = [new ActivityItem(Joe10Account.DollarId, deposit, deposit)] }, Guid.NewGuid(), EventSource.Schwab, "schwab-deposit", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow)] }],

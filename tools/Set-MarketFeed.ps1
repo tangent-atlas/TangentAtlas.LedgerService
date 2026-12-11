@@ -1,13 +1,12 @@
 <#
 .SYNOPSIS
-    Starts or stops the simulated price feed on the ledger (the one on this computer, or with -Production the one in Azure).
+    Starts or stops the market feed on the ledger (the one on this computer, or with -Production the one in Azure).
 
 .DESCRIPTION
-    The feed moves the prices of the tenants' holdings a few pennies at a time (MarketFeed:MoveChance and MaximumMove),
-    and the website's pages show each move as it happens.  It is the ledger's market-feed service, switched by the web
-    service PUT v1/system/services/market-feed (a tool with Services.Manage only), which ledger-operator calls; turned on,
-    it turns itself off after -Hours (at most a day, Services:MaximumDuration).  Prices start from where the market left
-    them (the last close), and the next close resets them.
+    The feed prices what each broker could trade from the broker's quotes (the Play Money Brokerage's: real time, or made
+    up from the last real close), and the website's pages show each move as it happens.  It is the ledger's market-feed
+    service, switched by the web service PUT v1/system/services/market-feed (a tool with Services.Manage only), which
+    ledger-operator calls; turned on, it turns itself off after -Hours (at most a day, Services:MaximumDuration).
 
 .PARAMETER On
     Start it.

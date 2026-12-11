@@ -11,12 +11,14 @@ namespace AtlasLedger.Server.Customers
     using AtlasLedger.Model.Primary;
     using AtlasLedger.Server.Events;
     using Microsoft.AspNetCore.Authorization;
+    using Microsoft.AspNetCore.Http;
     using Microsoft.AspNetCore.Mvc;
 
     /// <summary>
     /// Takes what a person enters by hand in a Play Money account (<see cref="AccountEntries"/>): 200 when committed (or
     /// already as asked), 404 for an account the tenant doesn't have, 409 when the request conflicts with what the log has,
-    /// 422 listing every problem.
+    /// 422 listing every problem, 503 when the account's broker doesn't answer.  A brokerage account's entry goes to the Play
+    /// Money Brokerage and comes back as its records (<see cref="BrokerEntries"/>).
     /// </summary>
     [ApiController]
     [Authorize]
@@ -27,15 +29,19 @@ namespace AtlasLedger.Server.Customers
 
         private readonly TimeProvider timeProvider;
 
+        private readonly BrokerEntries entries;
+
         /// <summary>
         /// Initializes a new instance of the <see cref="AccountEntriesController"/> class.
         /// </summary>
         /// <param name="ledger">The ledger.</param>
         /// <param name="timeProvider">The clock: when an entry was made is the server's to say.</param>
-        public AccountEntriesController(Ledger ledger, TimeProvider timeProvider)
+        /// <param name="entries">Sends a brokerage account's entries to its broker.</param>
+        public AccountEntriesController(Ledger ledger, TimeProvider timeProvider, BrokerEntries entries)
         {
             this.ledger = ledger;
             this.timeProvider = timeProvider;
+            this.entries = entries;
         }
 
         /// <summary>Enters a new account's opening balance.</summary>
@@ -47,7 +53,7 @@ namespace AtlasLedger.Server.Customers
         [HttpPost("opening-balance")]
         [Authorize(Policy = LedgerAccessPolicies.AccountWrite)]
         public Task<IActionResult> OpenAsync(Guid tenantId, Guid accountId, [FromBody] OpeningBalanceRequest request, CancellationToken cancellationToken) =>
-            this.AnswerAsync(tenantId, partition => AccountEntries.Open(partition, accountId, request, this.timeProvider.GetUtcNow()), cancellationToken);
+            this.AnswerAsync(tenantId, accountId, request?.TransactionId ?? Guid.Empty, partition => AccountEntries.Open(partition, accountId, request!, this.timeProvider.GetUtcNow(), this.entries.Has), cancellationToken);
 
         /// <summary>Enters what an account should hold.</summary>
         /// <param name="tenantId">The tenant.</param>
@@ -58,11 +64,27 @@ namespace AtlasLedger.Server.Customers
         [HttpPost("holdings")]
         [Authorize(Policy = LedgerAccessPolicies.AccountWrite)]
         public Task<IActionResult> ChangeAsync(Guid tenantId, Guid accountId, [FromBody] HoldingsChangeRequest request, CancellationToken cancellationToken) =>
-            this.AnswerAsync(tenantId, partition => AccountEntries.Change(partition, accountId, request, this.timeProvider.GetUtcNow()), cancellationToken);
+            this.AnswerAsync(tenantId, accountId, request?.TransactionId ?? Guid.Empty, partition => AccountEntries.Change(partition, accountId, request!, this.timeProvider.GetUtcNow(), this.entries.Has), cancellationToken);
 
-        private async Task<IActionResult> AnswerAsync(Guid tenantId, Func<LedgerPartition, TransactionOutcome?> write, CancellationToken cancellationToken)
+        private async Task<IActionResult> AnswerAsync(Guid tenantId, Guid accountId, Guid transactionId, Func<LedgerPartition, EntryDecision?> decide, CancellationToken cancellationToken)
         {
-            if (this.ledger.FindPartition(tenantId) is not { } partition || write(partition) is not { } outcome)
+            if (this.ledger.FindPartition(tenantId) is not { } partition)
+            {
+                return this.NotFound();
+            }
+
+            TransactionOutcome? outcome;
+            try
+            {
+                outcome = await this.entries.EnterAsync(partition, accountId, transactionId, () => decide(partition), cancellationToken).ConfigureAwait(false);
+            }
+            catch (TangentAtlas.Brokers.BrokerException exception)
+            {
+                // Nothing is lost: each transfer is keyed on the request, so sending it again moves it once.
+                return this.StatusCode(StatusCodes.Status503ServiceUnavailable, new TransactionResult(transactionId, TransactionStatus.Refused, null, [$"The broker didn't answer: {exception.Message} Send it again."]));
+            }
+
+            if (outcome is null)
             {
                 return this.NotFound();
             }

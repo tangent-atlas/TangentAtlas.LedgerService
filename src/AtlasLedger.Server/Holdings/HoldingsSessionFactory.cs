@@ -30,6 +30,7 @@ namespace AtlasLedger.Server.Holdings
         private readonly TimeProvider timeProvider;
 
         private readonly Trading.TradingSchedule schedule;
+        private readonly Brokers.BrokerDifferences differences;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="HoldingsSessionFactory"/> class.
@@ -39,11 +40,13 @@ namespace AtlasLedger.Server.Holdings
         /// <param name="rankings">The rankings in force.</param>
         /// <param name="switchboard">The services' switches: the trading switch opens the trading window.</param>
         /// <param name="schedule">Each broker's run and cutoff.</param>
+        /// <param name="differences">What the brokers say that the log doesn't, shown as alerts.</param>
         /// <param name="timeProvider">The clock.</param>
-        public HoldingsSessionFactory(NRulesSessionFactory inner, HoldingsStore store, Trading.RankingBook rankings, Switches.ServiceSwitchboard switchboard, Trading.TradingSchedule schedule, TimeProvider timeProvider)
+        public HoldingsSessionFactory(NRulesSessionFactory inner, HoldingsStore store, Trading.RankingBook rankings, Switches.ServiceSwitchboard switchboard, Trading.TradingSchedule schedule, Brokers.BrokerDifferences differences, TimeProvider timeProvider)
         {
             ArgumentNullException.ThrowIfNull(switchboard);
             this.schedule = schedule;
+            this.differences = differences;
             this.inner = inner;
             this.store = store;
             this.rankings = rankings;
@@ -91,9 +94,10 @@ namespace AtlasLedger.Server.Holdings
                 this.KeepTime(now);
                 this.KeepRankings();
                 var fired = this.inner.Fire();
-
                 var session = this.inner.Session;
-                var breaches = session.Query<Trading.Breach>().ToArray();
+
+                // The rules' breaches, and what the brokers say that the log doesn't (their records, compared each day).
+                var breaches = session.Query<Trading.Breach>().Concat(this.factory.differences.For(this.tenantId)).ToArray();
                 this.factory.store.Publish(new HoldingsSnapshot(
                     this.tenantId,
                     now,

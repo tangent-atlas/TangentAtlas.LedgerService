@@ -13,6 +13,5 @@ namespace AtlasLedger.Server.Holdings
     /// </summary>
     /// <param name="AccountId">The account.</param>
     /// <param name="Histories">Its history in each currency, in order of currency.</param>
-    /// <param name="Due">The corporate actions due to it (a Play Money account's only).</param>
-    public sealed record AccountHistorySet(Guid AccountId, IReadOnlyList<AccountHistory> Histories, IReadOnlyList<CorporateActionDue> Due);
+    public sealed record AccountHistorySet(Guid AccountId, IReadOnlyList<AccountHistory> Histories);
 }

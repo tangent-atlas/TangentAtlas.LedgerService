@@ -47,6 +47,12 @@ namespace AtlasLedger.Server.Trading
         /// <summary>A pair's legs don't sum to zero.</summary>
         public const string UnbalancedPair = "UnbalancedPair";
 
+        /// <summary>An account's positions or cash at its broker differ from what the log adds up to (the daily comparison).</summary>
+        public const string BrokerDisagrees = "BrokerDisagrees";
+
+        /// <summary>A broker's record names a security the household doesn't know: the record waits.</summary>
+        public const string BrokerSecurityUnknown = "BrokerSecurityUnknown";
+
         /// <summary>A rule's name with its second subject.</summary>
         /// <param name="kind">The kind.</param>
         /// <param name="subject">The second subject.</param>

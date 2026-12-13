@@ -19,7 +19,6 @@ namespace AtlasLedger.Tests
     using Microsoft.Extensions.DependencyInjection;
     using server::AtlasLedger.Model.Primary;
     using server::AtlasLedger.Server.Holdings;
-    using server::AtlasLedger.Server.Jobs;
     using server::AtlasLedger.Server.Market;
     using Xunit;
     using AccountDto = server::AtlasLedger.Model.AccountDto;

@@ -68,6 +68,32 @@ namespace TangentAtlas.Brokers.Tests
             Assert.Equal(2_000m, described.MarginLimit);
         }
 
+        [Fact]
+        public async Task VolumesAreKeptWithTheClosesAndAveragedInDollars()
+        {
+            // Founder, December 11: the made-up prices trade as often as each security does, from its dollar volume.
+            await using var database = await PlayMoneyTestDatabase.CreateAsync(Token);
+            await using (await StartAsync(database, new ManualClock(Day, new TimeOnly(10, 0)), new PlayMoneyOptions(), null))
+            {
+                // Started once, so its migrations are applied.
+            }
+
+            var store = new TangentAtlas.PlayMoney.Service.Storage.SqlPlayMoneyStore(database.ConnectionString);
+            await store.SaveClosesAsync(
+                [
+                    new("AAA", Day.AddDays(-1), 100m, 1_000),
+                    new("AAA", Day, 110m),
+                    new("BBB", Day, 50m),
+                ],
+                Token);
+            await store.SaveClosesAsync([new("AAA", Day, 110m, 3_000)], Token);   // the volume read again later
+
+            var volumes = await store.GetDollarVolumesAsync(Day.AddDays(-5), Token);
+
+            Assert.Equal((100_000.0 + 330_000.0) / 2, volumes["AAA"]);
+            Assert.False(volumes.ContainsKey("BBB"));
+        }
+
         private static async Task<Running> StartAsync(PlayMoneyTestDatabase database, ManualClock clock, PlayMoneyOptions options, Action<PlayMoneyBook>? seed)
         {
             var book = new PlayMoneyBook(clock, options);

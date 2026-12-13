@@ -32,5 +32,14 @@ namespace TangentAtlas.PlayMoney.Service.Market
         /// <param name="cancellationToken">Cancels the request.</param>
         /// <returns>The volatilities, by security.</returns>
         Task<IReadOnlyDictionary<string, double>> GetDailyVolatilitiesAsync(DateOnly since, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Gets each security's average daily dollar volume (its close times its volume) since a day, over the days whose volume
+        /// is kept; securities with none are left out.
+        /// </summary>
+        /// <param name="since">The first day.</param>
+        /// <param name="cancellationToken">Cancels the request.</param>
+        /// <returns>The dollar volumes, by security.</returns>
+        Task<IReadOnlyDictionary<string, double>> GetDollarVolumesAsync(DateOnly since, CancellationToken cancellationToken);
     }
 }

@@ -16,7 +16,6 @@ namespace AtlasLedger.Server.Brokers
     using AtlasLedger.Server.Diagnostics;
     using AtlasLedger.Server.Events;
     using AtlasLedger.Server.Holdings;
-    using AtlasLedger.Server.Jobs;
     using AtlasLedger.Server.Switches;
     using AtlasLedger.Server.Trading;
     using Microsoft.Extensions.Hosting;
@@ -164,9 +163,22 @@ namespace AtlasLedger.Server.Brokers
                     {
                         foreach (var partition in this.ledger.Partitions.ToArray())
                         {
-                            if (!partition.IsFaulted)
+                            if (partition.IsFaulted)
+                            {
+                                continue;
+                            }
+
+                            // Never worth stopping the ledger for: the broker keeps its records, and they are read again next pass.
+                            try
                             {
                                 await this.ImportAllAsync(partition, stoppingToken).ConfigureAwait(false);
+                            }
+                            catch (Exception exception) when (exception is not OperationCanceledException)
+                            {
+                                if (this.problems.ShouldLog($"pass:{partition.TenantId}"))
+                                {
+                                    this.LogPassFailed(exception, partition.TenantId);
+                                }
                             }
                         }
                     }
@@ -318,6 +330,12 @@ namespace AtlasLedger.Server.Brokers
                         this.LogBrokerBack(known);
                     }
                 }
+                catch (BrokerException exception) when (exception.Kind == BrokerFailureKind.TryLater)
+                {
+                    // Not there yet (it starts after the ledger), or busy: read again next pass, quietly.  The ledger and the broker
+                    // don't depend on one another (founder, December 11).
+                    this.LogImportUnavailable(source, exception.Failure.Reason);
+                }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
                     // Read again next pass: nothing is lost, since the broker keeps its records.  One outage fails every account, so
@@ -453,6 +471,12 @@ namespace AtlasLedger.Server.Brokers
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Imports from {Broker} failed (tenant {TenantId}); they are read again next pass.")]
         private partial void LogImportFailed(Exception exception, EventSource? broker, Guid tenantId);
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "The import pass for tenant {TenantId} failed; it is tried again next pass.")]
+        private partial void LogPassFailed(Exception exception, Guid tenantId);
+
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Imports from {Broker} aren't available ({Reason}); read again next pass.")]
+        private partial void LogImportUnavailable(EventSource? broker, string reason);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Imports from {Broker} are working again.")]
         private partial void LogBrokerBack(EventSource broker);

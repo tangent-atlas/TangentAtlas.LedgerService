@@ -242,6 +242,12 @@ namespace AtlasLedger.Server.Brokers
                         this.connections.Forget(route.Source, partition.TenantId, connection);
                     }
                 }
+                catch (BrokerException exception) when (exception.Kind == BrokerFailureKind.TryLater)
+                {
+                    // Not there yet (it starts after the ledger), or busy: asked again next pass, quietly.  The ledger and the broker
+                    // don't depend on one another (founder, December 11); a broker down through a run says so in its alerts.
+                    this.LogBrokerUnavailable(route.Source, exception.Failure.Reason);
+                }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
                     // The broker didn't answer, or answered badly: ask again next pass.  Nothing is lost, since the broker's account
@@ -535,6 +541,9 @@ namespace AtlasLedger.Server.Brokers
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Order router: {Broker} failed (first for tenant {TenantId}); its orders are asked about again each pass. Logged again in an hour if it goes on.")]
         private partial void LogBrokerFailed(Exception exception, EventSource broker, Guid tenantId);
+
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Order router: {Broker} isn't available ({Reason}); asked again next pass.")]
+        private partial void LogBrokerUnavailable(EventSource broker, string reason);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Order router: {Broker} answers again.")]
         private partial void LogBrokerBack(EventSource broker);

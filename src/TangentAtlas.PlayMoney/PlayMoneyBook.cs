@@ -1,4 +1,4 @@
-// <copyright file="PlayMoneyBook.cs" company="Tangent Atlas">
+﻿// <copyright file="PlayMoneyBook.cs" company="Tangent Atlas">
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
@@ -22,8 +22,9 @@ namespace TangentAtlas.PlayMoney
     /// </summary>
     /// <remarks>
     /// One lock guards everything; every operation is short and does no I/O.  Prices and the close come from outside (the price
-    /// engine, or a test): <see cref="SetPrice"/> moves a price, and <see cref="CloseTheDay"/> settles the day's
-    /// market-on-close orders at the last price.
+    /// engine, or a test): <see cref="SetPrice"/> moves a price, and
+    /// <see cref="CloseTheDay(DateOnly, IReadOnlyDictionary{string, decimal})"/> settles a day's market-on-close orders at its
+    /// real closes.
     /// </remarks>
     public sealed class PlayMoneyBook : IBroker, IPlayMoneyAccounts
     {
@@ -198,51 +199,69 @@ namespace TangentAtlas.PlayMoney
 
         /// <summary>
         /// Settles the day: each working market-on-close order fills at its security's last price, which becomes the close; every
-        /// other day order still open expires.
+        /// other day order still open expires.  Without the real closes (no feed), the made-up last price is the close.
         /// </summary>
         public void CloseTheDay()
         {
             lock (this.gate)
             {
-                var now = this.clock.GetUtcNow();
                 foreach (var (securityId, price) in this.prices.ToList())
                 {
                     this.prices[securityId] = price with { Close = price.Last };
                     this.changedPrices.Add(securityId);
                 }
 
-                foreach (var account in this.accounts.Values)
-                {
-                    // Sales first, so their proceeds can pay for the purchases (unless the strict setting says not); a purchase
-                    // the account can't pay for at the closing price is rejected, never left to overdraw it.
-                    var proceeds = 0m;
-                    foreach (var order in account.Orders.Where(o => o.IsOpen).OrderBy(o => o.Side == BrokerSide.Buy ? 1 : 0).ToList())
-                    {
-                        if (order.Type == BrokerOrderType.MarketOnClose && this.prices.TryGetValue(order.SecurityId, out var price))
-                        {
-                            var quantity = order.FillPartly ? Math.Floor(order.Quantity / 2) : order.Quantity;
-                            var available = account.Cash + account.MarginLimit - (this.options.SpendSameDayProceeds ? 0m : proceeds);
-                            if (order.Side == BrokerSide.Buy && quantity * price.Last > available)
-                            {
-                                order.Status = BrokerOrderStatus.Rejected;
-                                order.Reason = Invariant($"Buying {quantity} {this.Symbol(order.SecurityId)} at the close costs {quantity * price.Last:0.00}, but {available:0.00} is available{(account.IsMargin ? ", with the margin limit" : string.Empty)}.");
-                                this.changedOrders.Add(order);
-                            }
-                            else if (quantity > 0)
-                            {
-                                var before = account.Cash;
-                                this.Fill(account, order, quantity, price.Last, now);
-                                proceeds += Math.Max(0m, account.Cash - before);
-                            }
-                        }
+                this.Settle(this.Today);
+            }
+        }
 
-                        if (order.IsOpen && order.Duration == BrokerDuration.Day)
-                        {
-                            order.Status = BrokerOrderStatus.Expired;
-                            this.changedOrders.Add(order);
-                        }
+        /// <summary>
+        /// Settles a day at its real closes (founder, December 12: market-on-close orders fill at the real close, never at a made-up
+        /// price): each security with a close is priced at it, stamped at the day's close, and the day's orders are settled at
+        /// those prices.  A security with no close that day keeps its last price.
+        /// </summary>
+        /// <param name="day">The day, in the market's time zone.</param>
+        /// <param name="closes">The day's real closes, by security.</param>
+        public void CloseTheDay(DateOnly day, IReadOnlyDictionary<string, decimal> closes)
+        {
+            ArgumentNullException.ThrowIfNull(closes);
+            lock (this.gate)
+            {
+                var local = day.ToDateTime(this.options.MarketClose);
+                var at = new DateTimeOffset(local, this.zone.GetUtcOffset(local));
+                foreach (var (securityId, close) in closes)
+                {
+                    if (close > 0m && this.securities.ContainsKey(securityId))
+                    {
+                        this.prices[securityId] = new Price(close, close, at, BrokerQuoteKind.Close);
+                        this.changedPrices.Add(securityId);
                     }
                 }
+
+                this.Settle(day);
+            }
+        }
+
+        /// <summary>
+        /// The earliest day whose close has passed with orders entered on it still open: the day to settle.  A Brokerage that wasn't
+        /// running at the close, or restarted since, settles that day when it next runs, however late, at that day's real closes.
+        /// </summary>
+        /// <returns>The day, or null when every past day is settled.</returns>
+        public DateOnly? UnsettledDay()
+        {
+            lock (this.gate)
+            {
+                var now = this.clock.GetUtcNow();
+                var today = this.LocalDate(now);
+                var afterTheClose = this.LocalTime(now) >= this.options.MarketClose;
+                return this.accounts.Values
+                    .SelectMany(account => account.Orders)
+                    .Where(order => order.IsOpen && (order.Type == BrokerOrderType.MarketOnClose || order.Duration == BrokerDuration.Day))
+                    .Select(order => this.LocalDate(order.EnteredAt))
+                    .Where(day => day < today || (day == today && afterTheClose))
+                    .Order()
+                    .Cast<DateOnly?>()
+                    .FirstOrDefault();
             }
         }
 
@@ -938,6 +957,44 @@ namespace TangentAtlas.PlayMoney
             }
 
             return refusals;
+        }
+
+        private void Settle(DateOnly day)
+        {
+            var now = this.clock.GetUtcNow();
+            foreach (var account in this.accounts.Values)
+            {
+                // Sales first, so their proceeds can pay for the purchases (unless the strict setting says not); a purchase
+                // the account can't pay for at the closing price is rejected, never left to overdraw it.  Only the day's own
+                // orders: one entered since (a later day's) waits for its own close.
+                var proceeds = 0m;
+                foreach (var order in account.Orders.Where(o => o.IsOpen && this.LocalDate(o.EnteredAt) <= day).OrderBy(o => o.Side == BrokerSide.Buy ? 1 : 0).ToList())
+                {
+                    if (order.Type == BrokerOrderType.MarketOnClose && this.prices.TryGetValue(order.SecurityId, out var price))
+                    {
+                        var quantity = order.FillPartly ? Math.Floor(order.Quantity / 2) : order.Quantity;
+                        var available = account.Cash + account.MarginLimit - (this.options.SpendSameDayProceeds ? 0m : proceeds);
+                        if (order.Side == BrokerSide.Buy && quantity * price.Last > available)
+                        {
+                            order.Status = BrokerOrderStatus.Rejected;
+                            order.Reason = Invariant($"Buying {quantity} {this.Symbol(order.SecurityId)} at the close costs {quantity * price.Last:0.00}, but {available:0.00} is available{(account.IsMargin ? ", with the margin limit" : string.Empty)}.");
+                            this.changedOrders.Add(order);
+                        }
+                        else if (quantity > 0)
+                        {
+                            var before = account.Cash;
+                            this.Fill(account, order, quantity, price.Last, now);
+                            proceeds += Math.Max(0m, account.Cash - before);
+                        }
+                    }
+
+                    if (order.IsOpen && order.Duration == BrokerDuration.Day)
+                    {
+                        order.Status = BrokerOrderStatus.Expired;
+                        this.changedOrders.Add(order);
+                    }
+                }
+            }
         }
 
         private void Fill(Account account, Order order, decimal quantity, decimal price, DateTimeOffset now)

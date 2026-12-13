@@ -54,7 +54,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
             {
                 if (Text(row, "code") is { } code && Day(row, "date") is { } day && Number(row, "close") is { } close && close > 0)
                 {
-                    rows.Add(new EodhdClose(code, day, close));
+                    rows.Add(new EodhdClose(code, day, close, Number(row, "volume") is { } volume && volume >= 0 && volume <= long.MaxValue ? (long)volume : null));
                 }
             }
 

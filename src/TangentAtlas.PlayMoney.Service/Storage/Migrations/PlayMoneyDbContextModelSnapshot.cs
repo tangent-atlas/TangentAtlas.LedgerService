@@ -16,7 +16,7 @@ partial class PlayMoneyDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261211012402_MarginAccounts";
+    public override string LastMigrationId => "20261211161720_DailyVolume";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -39,6 +39,9 @@ partial class PlayMoneyDbContextModelSnapshot : ModelSnapshot
                 b.Property<decimal>("Close")
                     .HasPrecision(28, 10)
                     .HasColumnType("decimal(28,10)");
+
+                b.Property<long?>("Volume")
+                    .HasColumnType("bigint");
 
                 b.HasKey("SecurityId", "Day");
 

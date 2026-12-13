@@ -200,6 +200,19 @@ namespace AtlasLedger.Server
                 client.DefaultRequestHeaders.UserAgent.ParseAdd("TangentAtlas-Ledger/1.0");
             });
             builder.Services.AddSingleton<SecurityList>();
+
+            // A security's fundamentals (the holding page): asked of EODHD on demand, held a day for the server, not persisted.
+            // Only with the vendor's token; without it the endpoint answers 503.
+            if (configuration.GetSection(MarketHistoryOptions.SectionName).Get<MarketHistoryOptions>()?.EodhdApiToken is { Length: > 0 })
+            {
+                builder.Services.AddHttpClient<IFundamentalsSource, EodhdFundamentalsSource>(client =>
+                {
+                    client.Timeout = TimeSpan.FromSeconds(30);
+                    client.DefaultRequestHeaders.UserAgent.ParseAdd("TangentAtlas-Ledger/1.0");
+                });
+                builder.Services.AddSingleton<FundamentalsBook>();
+            }
+
             builder.Services.AddHostedService<SecurityListService>();
 
             // Brokers: the order router sends broker orders and records the brokers' answers, while its switch is on.  Each
@@ -287,7 +300,7 @@ namespace AtlasLedger.Server
             // Anonymous like /health: a commit ID reveals nothing about any tenant.
             var commit = BuildCommit;
             application.MapGet("/version", () => commit).AllowAnonymous();
-            application.UseLedgerContract();
+            application.UseLedgerContractPolicy();   // ours, not the generated exact match: an earlier release listed may read
             application.UseAuthentication();
             application.UseAuthorization();
             application.MapControllers();

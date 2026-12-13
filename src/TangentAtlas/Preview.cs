@@ -199,7 +199,8 @@ namespace AtlasLedger.Model
                 Performance.Measure(daily, riskFree),
                 Math.Round((decimal)share[firstDay..].Average(), 4),
                 values,
-                null);
+                null,
+                Math.Round((decimal)share[^1], 4));
         }
 
         /// <summary>The rate on the last day before a day (as the ledger's accounts use it); zero without one.</summary>

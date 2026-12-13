@@ -58,6 +58,31 @@ namespace TangentAtlas.PlayMoney.Service.Storage
         }
 
         /// <inheritdoc/>
+        public async Task<IReadOnlyDictionary<string, double>> GetDollarVolumesAsync(DateOnly since, CancellationToken cancellationToken)
+        {
+            const string Sql = """
+                SELECT SecurityId, AVG(CAST([Close] AS float) * [Volume]) FROM [DailyClose]
+                WHERE [Day] >= @Since AND [Volume] IS NOT NULL
+                GROUP BY SecurityId
+                """;
+            await using var connection = new SqlConnection(connectionString);
+            await connection.OpenAsync(cancellationToken);
+            await using var command = new SqlCommand(Sql, connection);
+            command.Parameters.Add("@Since", SqlDbType.Date).Value = since.ToDateTime(TimeOnly.MinValue);
+            var volumes = new Dictionary<string, double>(StringComparer.Ordinal);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (!reader.IsDBNull(1))
+                {
+                    volumes[reader.GetString(0)] = reader.GetDouble(1);
+                }
+            }
+
+            return volumes;
+        }
+
+        /// <inheritdoc/>
         public async Task<PlayMoneySnapshot> LoadAsync(CancellationToken cancellationToken)
         {
             await using var connection = new SqlConnection(connectionString);
@@ -140,7 +165,7 @@ namespace TangentAtlas.PlayMoney.Service.Storage
             var writer = new Writer(connection, transaction);
             foreach (var r in closes)
             {
-                await writer.UpsertAsync("DailyClose", ["SecurityId", "Day"], [r.SecurityId, r.Day], ["Close"], [r.Close], cancellationToken);
+                await writer.UpsertAsync("DailyClose", ["SecurityId", "Day"], [r.SecurityId, r.Day], ["Close", "Volume"], [r.Close, r.Volume], cancellationToken);
             }
 
             await transaction.CommitAsync(cancellationToken);

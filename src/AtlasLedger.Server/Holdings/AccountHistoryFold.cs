@@ -9,7 +9,6 @@ namespace AtlasLedger.Server.Holdings
     using System.Linq;
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
-    using AtlasLedger.Server.Jobs;
 
     /// <summary>
     /// Builds an account's history from its lines and the market's closes.  Ordinary code, called by the rules.

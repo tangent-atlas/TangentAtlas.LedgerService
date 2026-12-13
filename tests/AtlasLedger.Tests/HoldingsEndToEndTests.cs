@@ -337,6 +337,46 @@ namespace AtlasLedger.Tests
         }
 
         /// <summary>
+        /// A new household, as the website makes one: a Play Money brokerage account in cash only, so the Brokerage has nothing
+        /// of theirs to quote.  The market feed and the importer go on ticking, and the ledger keeps serving (they once stopped
+        /// it: the feed took the first of no securities).
+        /// </summary>
+        /// <returns>A task.</returns>
+        [Fact]
+        public async Task ANewHouseholdInCashLeavesTheLedgerRunning()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var brokerage = new TestBrokerage(new MarketHoursClock(), ("AAA", 100m));
+            await using var server = ServerFixture.With(["--Services:StartOn=rules,market-feed,broker", "--MarketFeed:TickInterval=00:00:00.100"], services => brokerage.AddTo(services));
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var (tenantId, householdId, institutionId, accountId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+            var cashId = CurrencyAssets.PlayMoneyId;
+            await tool.ApplyAsync(
+                tenantId,
+                new LedgerScript()
+                    .Insert("Node", new NodeDto { NodeId = cashId, DisplayName = CurrencyCode.PlayMoney, FullName = "Play Money Dollar", NodeStatus = NodeStatus.Active, NodeType = NodeType.Asset })
+                    .Insert("Asset", new AssetDto { AssetId = cashId, AssetType = AssetType.Cash, QuoteCurrency = CurrencyCode.PlayMoney, QuantityFactor = 1m, PriceFactor = 1m })
+                    .Insert("Cash", new CashDto { AssetId = cashId, CashType = CashType.Currency, CurrencyCode = CurrencyCode.PlayMoney })
+                    .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Currency, Code = CurrencyCode.PlayMoney, Currency = CurrencyCode.PlayMoney, NodeId = cashId })
+                    .Insert("Institution", new InstitutionDto { InstitutionId = institutionId, Name = "Play Money Brokerage", Source = EventSource.Simulator, SettlementAssetId = cashId })
+                    .Insert("Node", new NodeDto { NodeId = householdId, DisplayName = "Household", FullName = "Household", NodeStatus = NodeStatus.Active, NodeType = NodeType.Household })
+                    .Insert("Node", new NodeDto { NodeId = accountId, DisplayName = "Brokerage", FullName = "Brokerage", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
+                    .Insert("Account", new AccountDto { AccountId = accountId, AccountType = AccountType.Brokerage, InstitutionId = institutionId, ExternalAccountId = "PAPER-100010" })
+                    .Insert("Edge", new EdgeDto { ChildNodeId = accountId, ParentNodeId = householdId, Position = 0, Since = new DateOnly(2026, 12, 1) }),
+                cancellationToken);
+            var opened = await tool.EnterOpeningBalanceAsync(tenantId, accountId, new OpeningBalanceRequest(Guid.NewGuid(), 1_000_000m), cancellationToken);
+
+            // Many ticks of the feed and passes of the importer, with nothing to quote.
+            await Task.Delay(TimeSpan.FromSeconds(1.5), cancellationToken);
+            using var health = await server.HttpClient.GetAsync(new Uri("health", UriKind.Relative), cancellationToken);
+
+            Assert.Equal(TransactionStatus.Committed, opened.Status);
+            Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+            Assert.Equal(1_000_000m, (await brokerage.Book.GetAccountStateAsync(await brokerage.Book.OpenCustomerAsync(tenantId.ToString("N"), cancellationToken), new TangentAtlas.Brokers.BrokerAccountId("PAPER-100010"), cancellationToken)).Cash);
+        }
+
+        /// <summary>
         /// The website's sync, as the person it signs in: the tables its pages read (TangentAtlas.Web's LiveLedgers.Tables)
         /// in a tenant where the person is a user, with Ledger.Read; and a 404 for a tenant where they are not.
         /// </summary>

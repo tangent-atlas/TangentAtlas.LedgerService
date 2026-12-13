@@ -12,7 +12,6 @@ namespace AtlasLedger.Tests
     using AtlasLedger.Model;
     using server::AtlasLedger.Model;
     using server::AtlasLedger.Model.Primary;
-    using server::AtlasLedger.Server.Jobs;
     using server::AtlasLedger.Server.Trading;
     using Xunit;
 

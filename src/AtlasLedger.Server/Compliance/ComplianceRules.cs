@@ -4,9 +4,7 @@
 // <author>Donald Airey</author>
 namespace AtlasLedger.Server.Compliance
 {
-    using System;
     using AtlasLedger.Model;
-    using AtlasLedger.Model.Primary;
     using NRules;
     using NRules.Fluent;
 
@@ -53,29 +51,5 @@ namespace AtlasLedger.Server.Compliance
         /// <param name="code">The symbol's code.</param>
         /// <returns>The rule name recorded on the symbol's alert.</returns>
         public static string InvalidPriceRuleFor(string scheme, string code) => $"{InvalidPriceRule} {scheme}:{code}";
-
-        /// <summary>
-        /// Records a decision to raise an alert.  Rule actions are expression trees, which can't name the transaction, so they
-        /// call this ordinary method.
-        /// </summary>
-        /// <param name="actions">The tenant's rule actions.</param>
-        /// <param name="nodeId">The node the alert is about.</param>
-        /// <param name="rule">The rule that is broken.</param>
-        /// <param name="severity">An error (a rule can't be carried out) or a warning (something to look at).</param>
-        /// <param name="message">What is wrong, in one plain sentence (the dashboard shows only this).</param>
-        /// <param name="detail">The particulars, if any (the compliance page shows them under the message).</param>
-        internal static void RaiseAlert(LedgerRuleActions actions, Guid nodeId, string rule, AlertSeverity severity, string message, string? detail = null) =>
-            actions.Add(transaction => transaction.InsertAlert(new Alert { AlertId = Guid.NewGuid(), NodeId = nodeId, Rule = rule, Severity = severity, Message = message, Detail = detail }));
-
-        /// <summary>
-        /// Records a decision to clear an alert.
-        /// </summary>
-        /// <param name="actions">The tenant's rule actions.</param>
-        /// <param name="alert">The alert, as the rules saw it.  If it has changed since, the decision is refused and made again.</param>
-        internal static void ClearAlert(LedgerRuleActions actions, AlertFact alert)
-        {
-            var (alertId, rowVersion) = (alert.AlertId, alert.RowVersion);
-            actions.Add(transaction => transaction.DeleteAlert(alertId, rowVersion));
-        }
     }
 }

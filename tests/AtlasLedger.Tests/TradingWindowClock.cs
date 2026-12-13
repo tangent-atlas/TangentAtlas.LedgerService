@@ -7,7 +7,7 @@ namespace AtlasLedger.Tests
     extern alias server;
 
     using System;
-    using server::AtlasLedger.Server.Jobs;
+    using AtlasLedger.Model;
     using server::AtlasLedger.Server.Trading;
 
     /// <summary>

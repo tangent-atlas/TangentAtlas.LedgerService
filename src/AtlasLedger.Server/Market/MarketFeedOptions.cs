@@ -18,8 +18,9 @@ namespace AtlasLedger.Server.Market
         public const string SectionName = "MarketFeed";
 
         /// <summary>
-        /// Gets or sets how often the brokers are asked for quotes.
+        /// Gets or sets how often the brokers are asked for quotes: four times a second, as a broker's quote screen updates
+        /// (founder, December 11: real-time prices move smoothly, sub-second).  One request a broker covers every household.
         /// </summary>
-        public TimeSpan TickInterval { get; set; } = TimeSpan.FromSeconds(1);
+        public TimeSpan TickInterval { get; set; } = TimeSpan.FromMilliseconds(250);
     }
 }

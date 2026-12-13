@@ -9,7 +9,6 @@ namespace AtlasLedger.Server.Trading
     using System.Linq;
     using AtlasLedger.Model;
     using AtlasLedger.Server.Brokers;
-    using AtlasLedger.Server.Jobs;
     using Microsoft.Extensions.Options;
 
     /// <summary>

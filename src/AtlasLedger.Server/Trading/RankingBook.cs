@@ -10,7 +10,6 @@ namespace AtlasLedger.Server.Trading
     using System.Threading;
     using System.Threading.Tasks;
     using AtlasLedger.Model;
-    using AtlasLedger.Server.Jobs;
     using AtlasLedger.Server.Market;
     using AtlasLedger.Server.Ranking;
     using Microsoft.Extensions.Hosting;
@@ -64,11 +63,6 @@ namespace AtlasLedger.Server.Trading
         /// <summary>Gets the companies of every ranking in force; a new list each time it changes.</summary>
         public IReadOnlyList<RankedCompanyFact> Companies => Volatile.Read(ref this.companies);
 
-        /// <summary>The rebalance day of a ranking: the Friday after the ranking day (the third Friday of its month).</summary>
-        /// <param name="rankingDay">The ranking day.</param>
-        /// <returns>The rebalance day.</returns>
-        public static DateOnly RebalanceDayOf(DateOnly rankingDay) => rankingDay.AddDays(7);
-
         /// <summary>Reads the rankings again, and the market history the rebalance values need, when anything is new.</summary>
         /// <param name="cancellationToken">Stops reading.</param>
         /// <returns>True when the companies changed.</returns>
@@ -83,9 +77,9 @@ namespace AtlasLedger.Server.Trading
                 foreach (var indexCode in Indexes)
                 {
                     var stored = await this.rankings.ReadAsync(indexCode, cancellationToken).ConfigureAwait(false);
-                    var inForce = stored
-                        .Where(ranking => MarketCalendar.CloseTime(RebalanceDayOf(ranking.RankingDay)) <= now)
-                        .MaxBy(ranking => ranking.RankingDay);
+
+                    // The ranking in force by the shared rule, as the website shows it (founder, December 11).
+                    var inForce = IndexRankings.InForce(stored, ranking => ranking.RankingDay, now);
                     var current = this.Companies.Where(company => company.IndexCode == indexCode).ToArray();
                     if (inForce is null)
                     {
@@ -157,7 +151,7 @@ namespace AtlasLedger.Server.Trading
 
         private async Task<(IReadOnlyList<RankedCompanyFact> Companies, bool IsComplete)> ValueAsync(string indexCode, StoredRanking ranking, CancellationToken cancellationToken)
         {
-            var rebalance = RebalanceDayOf(ranking.RankingDay);
+            var rebalance = IndexRankings.RebalanceDayOf(ranking.RankingDay);
             var isComplete = true;
             var companies = new List<RankedCompanyFact>(ranking.Companies.Count);
             foreach (var entry in ranking.Companies.OrderBy(entry => entry.Rank))
@@ -171,7 +165,7 @@ namespace AtlasLedger.Server.Trading
                     closes.ToDictionary(close => close.Date, close => close.Close),
                     dividends.Where(dividend => dividend.ExDate <= rebalance).GroupBy(dividend => dividend.ExDate).ToDictionary(group => group.Key, group => group.Sum(dividend => dividend.Amount)),
                     splits.Where(split => split.Date <= rebalance && split.Ratio > 0m).GroupBy(split => split.Date).ToDictionary(group => group.Key, group => group.Aggregate(1m, (product, split) => product * split.Ratio))).TotalReturns();
-                var value = entry.MarketValue * IndexWeights.Growth(returns, ranking.TradingDay, rebalance);
+                var value = IndexRankings.RebalanceValue(entry.MarketValue, returns, ranking.TradingDay, ranking.RankingDay);
                 companies.Add(new RankedCompanyFact(indexCode, ranking.RankingDay, rebalance, entry.Rank, entry.Cik, entry.Code, entry.Name, value));
             }
 

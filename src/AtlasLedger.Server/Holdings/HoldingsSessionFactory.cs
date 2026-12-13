@@ -122,12 +122,43 @@ namespace AtlasLedger.Server.Holdings
                     session.Query<AccountFlowSet>().SelectMany(set => set.Flows).ToArray(),
                     session.Query<AccountHistorySet>().SelectMany(set => set.Histories).ToArray(),
                     session.Query<Accounting.PortfolioBooksSet>().ToArray(),
-                    session.Query<Trading.InvestedShare>().ToArray()));
+                    session.Query<Trading.InvestedShare>().ToArray(),
+                    session.Query<Trading.Allocation>().ToArray()));
+
+                // Rules decide, the cycle writes (architecture, December 11, 2026): every change the rules call for is read here,
+                // from the facts they settled on, and written in the cycle's transaction; no rule writes from its own action,
+                // which can fire on a state the cycle only passes through.  First the index companies the household has no
+                // asset for yet.
+                var companies = session.Query<Trading.CompanyAssetsDecision>().AsEnumerable().SelectMany(decision => decision.Missing).DistinctBy(member => member.AssetId).OrderBy(member => member.AssetId).ToArray();
+                if (companies.Length > 0)
+                {
+                    this.actions.Add(transaction =>
+                    {
+                        foreach (var member in companies)
+                        {
+                            Trading.CompanyAssetsRule.Create(transaction, member);
+                        }
+                    });
+                }
+
+                // A personal index's weights, as the rules settled on them, written into its model.  A portfolio whose model
+                // changes in this cycle doesn't run on the rows it replaces: it runs in the next cycle, on the new ones.
+                var rewritten = session.Query<Trading.IndexModelWeightsDecision>().ToArray();
+                if (rewritten.Length > 0)
+                {
+                    this.actions.Add(transaction =>
+                    {
+                        foreach (var decision in rewritten)
+                        {
+                            Trading.IndexModelWeights.Write(transaction, decision.Model, decision.Wanted, decision.Stored, now);
+                        }
+                    });
+                }
 
                 // The run (state-machine design §15), on the facts the rules settled on: never from a rule's action, which can
                 // fire on a state the cycle only passes through.
                 var run = Trading.PortfolioRuns.Of(now, this.factory.trading.IsOn, this.factory.schedule, new Trading.RunFacts(
-                    [.. session.Query<Trading.TargetSet>()],
+                    [.. session.Query<Trading.TargetSet>().AsEnumerable().Where(set => rewritten.All(decision => decision.PortfolioId != set.PortfolioId))],
                     [.. session.Query<Trading.Balance>()],
                     [.. session.Query<Trading.Allocation>()],
                     [.. session.Query<Orders.OrderState>()],

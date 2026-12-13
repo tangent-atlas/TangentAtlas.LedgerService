@@ -98,6 +98,26 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public void TheRankingInForceIsTheLatestWhoseRebalanceHasClosed()
+        {
+            // Founder, December 11: the website and the ledger agree at all times, by the shared library's rules.  December 11's
+            // ranking takes effect at the close of December 18 (4:00 pm in New York); until then September's stays in force.
+            var september = new DateOnly(2026, 9, 11);
+            var december = new DateOnly(2026, 12, 11);
+            DateOnly[] rankings = [december, september];
+            var decemberClose = new DateTimeOffset(2026, 12, 18, 21, 0, 0, TimeSpan.Zero);   // 4:00 pm EST
+
+            Assert.Equal(september, IndexRankings.InForce(rankings, day => day, new DateTimeOffset(2026, 12, 11, 17, 0, 0, TimeSpan.Zero)));
+            Assert.Equal(september, IndexRankings.InForce(rankings, day => day, decemberClose.AddMinutes(-1)));
+            Assert.Equal(december, IndexRankings.InForce(rankings, day => day, decemberClose));
+            Assert.Equal(default, IndexRankings.InForce(rankings, day => day, new DateTimeOffset(2026, 9, 18, 19, 59, 0, TimeSpan.Zero)));
+
+            // Weighted by its value at that rebalance: the ranking's trading-day value grown through December 18.
+            var returns = new Dictionary<DateOnly, double> { [new DateOnly(2026, 12, 9)] = 0.1, [new DateOnly(2026, 12, 18)] = 0.1, [new DateOnly(2026, 12, 21)] = 0.5 };
+            Assert.Equal(121m, Math.Round(IndexRankings.RebalanceValue(100m, returns, new DateOnly(2026, 12, 8), december), 10));
+        }
+
+        [Fact]
         public void IndexMembersAreHeldInTheBrokersCurrencyAsAssetsKeyedOnTheirCik()
         {
             var index = new IndexModelFact(new IndexModelDto { ModelId = Guid.NewGuid(), Companies = 2, IndexCode = "TA500", VolatilityTarget = 0.15m });
@@ -134,6 +154,47 @@ namespace AtlasLedger.Tests
             // A line with no weight is left as it is: no target, not even zero.  A currency with no lines is left alone.
             Assert.DoesNotContain(Targets.For(Trading, 0.005m, [Line(Aaa, 0.3m), Line(Bbb, null)], 1m, held: [Bbb], Assets(), _ => false, null)!.Targets, target => target.AssetId == Bbb);
             Assert.Null(Targets.For(Trading, 0.005m, [Line(Pmd, 1m, "PMD")], 1m, held: [Aaa], Assets(), _ => false, null));
+        }
+
+        [Fact]
+        public void APersonalIndexWritesEachCompanyAsAShareOfTheWholePortfolioARestrictionAsZeroAndTheReserveTheRest()
+        {
+            // Founder, December 11: the model holds the weights.  AAA and BBB 60/40 among the stocks, half the portfolio in
+            // stocks: 30% and 20% of the whole; CCC restricted, an explicit zero; BIL, the reserve, the other half.
+            var model = Guid.NewGuid();
+            var rows = IndexModelWeights.Wanted(model, Members((Aaa, 0.6m), (Bbb, 0.4m)), Share(0.5m, 0.5m, tradeAll: true), [], [Ccc], Bills)!.ToDictionary(row => row.AssetId, row => row.Fraction);
+            Assert.Equal((0.3m, 0.2m, 0m, 0.5m), (rows[Aaa], rows[Bbb], rows[Ccc], rows[Bills]));
+            Assert.Equal(1m, rows.Values.Sum());
+            Assert.All(IndexModelWeights.Wanted(model, Members((Aaa, 0.6m), (Bbb, 0.4m)), Share(0.5m, 0.5m, tradeAll: true), [], [], null)!, row => Assert.Equal(model, row.ModelId));
+
+            // No share (too few closes, or no blend reaches the target): the model holds no rows, so nothing trades.
+            var stored = Stored(model, (Aaa, 0.3m), (Bbb, 0.2m), (Ccc, 0m), (Bills, 0.5m));
+            Assert.Empty(IndexModelWeights.Wanted(model, Members((Aaa, 0.6m), (Bbb, 0.4m)), Share(null, null), stored, [Ccc], Bills)!);
+            Assert.Null(IndexModelWeights.Wanted(model, Members((Aaa, 0.6m), (Bbb, 0.4m)), Share(null, null), [], [Ccc], Bills));
+        }
+
+        [Fact]
+        public void AnIndexsRowsStayAsWrittenInsideTheThermostatsBandAndAreRewrittenPastItOrForANewRanking()
+        {
+            var model = Guid.NewGuid();
+            var members = Members((Aaa, 0.6m), (Bbb, 0.4m));
+            var stored = Stored(model, (Aaa, 0.3m), (Bbb, 0.2m), (Bills, 0.5m));
+
+            // Inside the band the share held drifts (51%); the rows stay at 50%.  A rebalance day's trade-all at the share held
+            // is not the thermostat moving, so it changes nothing either.
+            Assert.Null(IndexModelWeights.Wanted(model, members, Share(0.51m, 0.505m), stored, [], Bills));
+            Assert.Null(IndexModelWeights.Wanted(model, members, Share(0.51m, 0.505m, tradeAll: true), stored, [], Bills));
+
+            // Past the band the measure is the share: every row is rewritten at 56%.
+            var past = IndexModelWeights.Wanted(model, members, Share(0.56m, 0.56m, tradeAll: true), stored, [], Bills)!.ToDictionary(row => row.AssetId, row => row.Fraction);
+            Assert.Equal((0.336m, 0.224m, 0.44m), (past[Aaa], past[Bbb], past[Bills]));
+
+            // A new ranking (BBB now 50/50 with CCC; AAA gone), inside the band: written at the share held, AAA's row deleted.
+            var ranked = IndexModelWeights.Wanted(model, Members((Bbb, 0.5m), (Ccc, 0.5m)), Share(0.51m, 0.505m), stored, [], Bills)!.ToDictionary(row => row.AssetId, row => row.Fraction);
+            Assert.Equal((0.255m, 0.255m, 0.49m, false), (ranked[Bbb], ranked[Ccc], ranked[Bills], ranked.ContainsKey(Aaa)));
+
+            // A restriction added: its zero row is new, so the rows are written again.
+            Assert.Contains(IndexModelWeights.Wanted(model, members, Share(0.51m, 0.505m), stored, [Ccc], Bills)!, row => row.AssetId == Ccc && row.Fraction == 0m);
         }
 
         [Fact]
@@ -210,6 +271,15 @@ namespace AtlasLedger.Tests
             Assert.NotNull(BreachReconciler.Reconcile([waiting, noPrimary], [stored]));
             Assert.Null(BreachReconciler.Reconcile([waiting, waiting], [stored]));
         }
+
+        private static IndexMember[] Members(params (Guid AssetId, decimal Weight)[] members) =>
+            [.. members.Select((member, rank) => new IndexMember(PortfolioId, Guid.Empty, rank.ToString(System.Globalization.CultureInfo.InvariantCulture), "T" + rank, "Company", rank + 1, member.Weight, "USD", member.AssetId))];
+
+        private static InvestedShare Share(decimal? share, decimal? measured, bool tradeAll = false) =>
+            new(PortfolioId, "USD", share, 0.2m, null, null, 0m, null, false, measured, share, tradeAll);
+
+        private static WeightFact[] Stored(Guid modelId, params (Guid AssetId, decimal Fraction)[] rows) =>
+            [.. rows.Select(row => new WeightFact(new WeightDto { ModelId = modelId, AssetId = row.AssetId, Fraction = row.Fraction, RowVersion = 1 }))];
 
         private static ModelLine Line(Guid assetId, decimal? fraction, string currency = "USD") => new(PortfolioId, Guid.Empty, assetId, currency, fraction, false, false);
 

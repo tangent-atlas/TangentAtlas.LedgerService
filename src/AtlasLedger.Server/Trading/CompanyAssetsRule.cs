@@ -15,7 +15,8 @@ namespace AtlasLedger.Server.Trading
     /// Creates the rows of a company an index holds that the household has no asset for yet: its node, asset, equity and
     /// ticker, keyed on its CIK and the currency (state-machine design §8).  Nothing is matched on the ticker: a listing whose
     /// ticker already names another asset is left alone, and a breach says so.  One decision for every company missing, so
-    /// two portfolios holding the same company create it once.
+    /// two portfolios holding the same company create it once.  It decides; the cycle writes what the rules settle on (rules
+    /// decide, the cycle writes: architecture, December 11, 2026).
     /// </summary>
     [Name("Trading.CompanyAssets")]
     public sealed class CompanyAssetsRule : Rule
@@ -60,8 +61,6 @@ namespace AtlasLedger.Server.Trading
             IEnumerable<AssetFact> assets = default!;
             IEnumerable<SymbolFact> symbols = default!;
             IReadOnlyList<IndexMember> missing = default!;
-            LedgerRuleActions actions = default!;
-            this.Dependency().Resolve(() => actions);
 
             this.When()
                 .Query(() => sets, query => query.Match<IndexMemberSet>().Collect())
@@ -71,16 +70,7 @@ namespace AtlasLedger.Server.Trading
                 .Having(() => missing.Count > 0);
 
             this.Then()
-                .Do(_ => CreateAll(actions, missing));
+                .Yield(_ => new CompanyAssetsDecision(missing));
         }
-
-        private static void CreateAll(LedgerRuleActions actions, IReadOnlyList<IndexMember> members) =>
-            actions.Add(transaction =>
-            {
-                foreach (var member in members)
-                {
-                    Create(transaction, member);
-                }
-            });
     }
 }

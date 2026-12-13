@@ -2,13 +2,13 @@
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
-namespace AtlasLedger.Server.Jobs
+namespace AtlasLedger.Model
 {
     using System;
     using System.Collections.Generic;
 
     /// <summary>
-    /// The NYSE's full-day holidays, as it publishes them (NYSE Group, December 23, 2025, for 2026 to 2028).  Extend the list
+    /// Shared by the ledger and the website (founder, December 11: both rank and trade by the same rules).  The NYSE's full-day holidays, as it publishes them (NYSE Group, December 23, 2025, for 2026 to 2028).  Extend the list
     /// when the next years are announced; a job marked for market days doesn't run on these days.  Early closings (1:00 pm)
     /// are not holidays: a job scheduled after 1:00 pm still runs on them.
     /// </summary>

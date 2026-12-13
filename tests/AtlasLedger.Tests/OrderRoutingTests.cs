@@ -1,4 +1,4 @@
-// <copyright file="OrderRoutingTests.cs" company="Tangent Atlas">
+﻿// <copyright file="OrderRoutingTests.cs" company="Tangent Atlas">
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
@@ -105,6 +105,25 @@ namespace AtlasLedger.Tests
             var orders = await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.Single().BrokerOrders.Single().Status == "Cancelled");
             var order = orders.Orders.Single();
             Assert.Equal(("New", 0m, 10m), (order.Status, order.Legs.Single().Placed, order.Legs.Single().Unplaced));   // back to unplaced: nothing filled, nothing working
+        }
+
+        [Fact]
+        public async Task TheLatestPriceIsTheBrokersQuoteAndANewDaysQuoteAtTheSamePriceIsStillNew()
+        {
+            // Founder, December 12: the latest price is the broker's.  A quote at yesterday's price is today's quote, not
+            // yesterday's: skipped as unchanged, it would leave the price looking a day old.
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var (server, brokerage) = Start();
+            await using var _ = server;
+            var (_, tenantId) = await PricedTenantAsync(server, brokerage, cancellationToken);
+            var partition = server.Services.GetRequiredService<server::AtlasLedger.Model.Ledger>().GetPartition(tenantId);
+            await WaitForAsync(() => Task.FromResult(partition.FindPrice(SymbolScheme.Ticker, "AAA", CurrencyCode.UnitedStatesDollar)), found => found?.Last == 120m);
+
+            var yesterday = DateTimeOffset.UtcNow.AddDays(-1);
+            partition.PublishPrice(new server::AtlasLedger.Model.Primary.Price { Scheme = SymbolScheme.Ticker, Code = "AAA", Currency = CurrencyCode.UnitedStatesDollar, Last = 120m, AsOf = yesterday });
+            var price = await WaitForAsync(() => Task.FromResult(partition.FindPrice(SymbolScheme.Ticker, "AAA", CurrencyCode.UnitedStatesDollar)), found => found?.AsOf > yesterday);
+
+            Assert.Equal(120m, price!.Last);
         }
 
         [Fact]
@@ -239,7 +258,7 @@ namespace AtlasLedger.Tests
         internal static async Task<int> OrderCountAsync(LedgerApiClient tool, Guid tenantId, CancellationToken cancellationToken) =>
             (await tool.ListAsync<EventDto>(tenantId, "Event", cancellationToken)).Count(row => row.EventType is EventType.OrderPlaced or EventType.OrderReplaced);
 
-        internal static async Task<T> WaitForAsync<T>(Func<Task<T>> read, Func<T, bool> condition)
+        internal static async Task<T> WaitForAsync<T>(Func<Task<T>> read, Func<T, bool> condition, [System.Runtime.CompilerServices.CallerFilePath] string file = "", [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
         {
             var deadline = DateTimeOffset.UtcNow.AddSeconds(20);
             while (true)
@@ -257,7 +276,7 @@ namespace AtlasLedger.Tests
                     // The rules haven't run for the tenant yet.
                 }
 
-                Assert.True(DateTimeOffset.UtcNow < deadline, "The server did not get there within 20 seconds.");
+                Assert.True(DateTimeOffset.UtcNow < deadline, $"The server did not get there within 20 seconds ({System.IO.Path.GetFileName(file)}, line {line}).");
                 await Task.Delay(100, TestContext.Current.CancellationToken);
             }
         }

@@ -196,6 +196,11 @@ namespace TangentAtlas.Brokers.PlayMoney
             {
                 response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
             }
+            catch (HttpRequestException exception) when (exception.HttpRequestError is HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError)
+            {
+                // No connection was made, so the request never arrived: the Brokerage isn't there yet (or now).  Try again later.
+                throw new BrokerException(new BrokerFailure(BrokerFailureKind.TryLater, "The Brokerage can't be reached: " + exception.Message), exception);
+            }
             catch (HttpRequestException exception)
             {
                 throw Lost(exception);

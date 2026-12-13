@@ -138,6 +138,12 @@ namespace AtlasLedger.Tests
             });
             Assert.InRange(found.Allocations.Sum(allocation => allocation.Value), 490_000m, 510_000m);
             Assert.Empty(found.Orders);
+
+            // The same allocations reach the website through client sync, before any run: a holding shows where it is going.
+            var open = await OrderRoutingTests.WaitForAsync(() => tool.ListAsync<OpenAllocationDto>(tenantId, "OpenAllocation", cancellationToken), rows => rows.Count == 2);
+            Assert.Equal(
+                found.Allocations.Select(allocation => (allocation.AllocationId, allocation.AssetId, allocation.Side, allocation.Quantity)).OrderBy(item => item.AllocationId),
+                open.Select(row => (row.AllocationId, row.AssetId, row.Side, row.Quantity)).OrderBy(item => item.AllocationId));
         }
 
         [Fact]
@@ -282,7 +288,7 @@ namespace AtlasLedger.Tests
 
             // Thirty closes moving 2% a day, up and down (about 32% a year): about half the account goes into the two
             // companies, 60/40, and the rules order it in the window.
-            PublishCloses(server, tenantId, "USD", ("CCC", 0.02m), ("DDD", 0.02m));
+            PublishCloses(server, tenantId, "USD", ("CCC", 0.02m), ("DDD", 0.02m), ("EEE", 0.02m));
             var measured = (await OrderRoutingTests.WaitForAsync(() => tool.ListAsync<PortfolioThermostatDto>(tenantId, "PortfolioThermostat", cancellationToken), found => found.SingleOrDefault() is { InvestedShare: not null })).Single();
             Assert.InRange(measured.Volatility!.Value, 0.30m, 0.34m);
             Assert.InRange(measured.InvestedShare!.Value, 0.44m, 0.50m);
@@ -292,12 +298,58 @@ namespace AtlasLedger.Tests
             Assert.InRange(weights.Values.Sum(), 0.44m, 0.50m);
             Assert.InRange(weights[ccc] / weights.Values.Sum(), 0.58m, 0.62m);
 
+            // The model holds the weights it traded to, saved like any model's: each company a share of the whole portfolio,
+            // 60/40 between them, and the next close its rebalance day.
+            var saved = (await tool.ListAsync<WeightDto>(tenantId, "Weight", cancellationToken)).Where(row => row.ModelId == Joe10Account.ModelId).ToDictionary(row => row.AssetId, row => row.Fraction!.Value);
+            Assert.Equal(new[] { ccc, ddd }.Order(), saved.Keys.Order());
+            Assert.InRange(saved.Values.Sum(), 0.44m, 0.50m);
+            Assert.InRange(saved[ccc] / saved.Values.Sum(), 0.5999m, 0.6001m);
+            Assert.NotNull((await tool.GetAsync<ModelDto>(tenantId, "Model", Joe10Account.ModelId.ToString(), cancellationToken)).RebalanceDay);
+
             // DDD restricted: the next company in rank, EEE, takes its place.
             await tool.ApplyAsync(tenantId, new LedgerScript().Insert("Restriction", new RestrictionDto { PortfolioId = Joe10Account.PortfolioId, Scheme = "Ticker", Code = "DDD" }), cancellationToken);
             await OrderRoutingTests.WaitForAsync(() => tool.ListAsync<AssetDto>(tenantId, "Asset", cancellationToken), found => found.Any(asset => asset.AssetId == SecurityKeys.ForCompany("1003", "USD")));
+            var eee = SecurityKeys.ForCompany("1003", "USD");
+            await OrderRoutingTests.WaitForAsync(
+                () => tool.ListAsync<WeightDto>(tenantId, "Weight", cancellationToken),
+                found => found.Any(row => row.AssetId == ddd && row.Fraction == 0m) && found.Any(row => row.AssetId == eee && row.Fraction > 0m));   // DDD an explicit zero in the model
             await OrderRoutingTests.WaitForAsync(
                 async () => (await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken)).Where(item => item.NodeId == Joe10Account.PortfolioId).Select(item => item.Rule).ToArray(),
                 rules => rules.Contains(BreachRules.Named(BreachRules.RestrictedHolding, ddd)));
+        }
+
+        [Fact]
+        public async Task APersonalIndexKeepsItsWeightsUntilTheMarketHistoryIsLoaded()
+        {
+            // December 12: after a restart, until the market history is loaded, the thermostat can't measure.  That isn't a
+            // decision of no share: the rows the model held stay as they were, rather than being cleared.
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var brokerage = Brokerage("CCC", "DDD", "EEE");
+            await using var server = InTheWindow(Trading, brokerage);
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(OrderRoutingTests.ReadState()), cancellationToken);
+            await brokerage.OpenAsync(tenantId, Joe10Account.ExternalAccountNumber, 1_000_000m);
+            await OrderRoutingTests.FundedAsync(tool, tenantId, 1_000_000m, cancellationToken);
+            await MakeIndexAsync(tool, tenantId, companies: 2, cancellationToken);
+            await PublishRankingAsync(server, cancellationToken, ("CCC", "1001", 600m), ("DDD", "1002", 400m), ("EEE", "1003", 300m));
+            var ccc = SecurityKeys.ForCompany("1001", "USD");
+            var ddd = SecurityKeys.ForCompany("1002", "USD");
+            await OrderRoutingTests.WaitForAsync(() => tool.ListAsync<AssetDto>(tenantId, "Asset", cancellationToken), found => found.Any(asset => asset.AssetId == ccc) && found.Any(asset => asset.AssetId == ddd));
+
+            // The rows it held before the restart, and no closes yet.
+            await tool.ApplyAsync(
+                tenantId,
+                new LedgerScript()
+                    .Insert("Weight", new WeightDto { ModelId = Joe10Account.ModelId, AssetId = ccc, Fraction = 0.282m })
+                    .Insert("Weight", new WeightDto { ModelId = Joe10Account.ModelId, AssetId = ddd, Fraction = 0.188m }),
+                cancellationToken);
+            await OrderRoutingTests.WaitForAsync(() => tool.ListAsync<PortfolioThermostatDto>(tenantId, "PortfolioThermostat", cancellationToken), found => found.Count == 1);
+            await Task.Delay(1_500, cancellationToken);
+
+            var kept = (await tool.ListAsync<WeightDto>(tenantId, "Weight", cancellationToken)).Where(row => row.ModelId == Joe10Account.ModelId).ToDictionary(row => row.AssetId, row => row.Fraction);
+            Assert.Equal((0.282m, 0.188m), (kept[ccc], kept[ddd]));
         }
 
         [Fact]

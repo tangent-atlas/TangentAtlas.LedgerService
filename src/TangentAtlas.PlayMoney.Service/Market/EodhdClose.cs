@@ -10,5 +10,6 @@ namespace TangentAtlas.PlayMoney.Service.Market
     /// <param name="Code">EODHD's code.</param>
     /// <param name="Day">The day.</param>
     /// <param name="Close">The close, not adjusted.</param>
-    public sealed record EodhdClose(string Code, DateOnly Day, decimal Close);
+    /// <param name="Volume">The shares traded that day, when given.</param>
+    public sealed record EodhdClose(string Code, DateOnly Day, decimal Close, long? Volume = null);
 }

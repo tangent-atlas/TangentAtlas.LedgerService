@@ -7,7 +7,7 @@ namespace AtlasLedger.Tests
     extern alias server;
 
     using System;
-    using server::AtlasLedger.Server.Jobs;
+    using AtlasLedger.Model;
 
     /// <summary>
     /// A clock running at the real pace, moved into the middle of a market day (11:00 am New York) unless it is already

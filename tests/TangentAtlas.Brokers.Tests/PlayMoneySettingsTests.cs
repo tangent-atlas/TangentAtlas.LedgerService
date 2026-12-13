@@ -24,7 +24,8 @@ namespace TangentAtlas.Brokers.Tests
             Assert.Contains(new DateOnly(2026, 12, 25), options.Holidays);
             Assert.Equal(new TimeOnly(15, 50), options.MarketOnCloseCutoff);
             Assert.Equal(PlayMoneyPriceMode.Simulated, market.Mode);
-            Assert.Equal(TimeSpan.FromSeconds(15), market.TickInterval);
+            Assert.Equal(TimeSpan.FromMilliseconds(100), market.TickInterval);
+            Assert.Equal((10_000.0, 4.0, 20), (market.AverageTradeValue, market.MaximumTradesPerSecond, market.VolumeDays));
         }
     }
 }

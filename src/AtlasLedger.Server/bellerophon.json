@@ -270,6 +270,26 @@
       },
       "key": ["NodeId"]
     },
+    "OpenAllocation": {
+      "description": "An allocation the rules hold now (state-machine design §4): the trade an imbalance calls for, in whole shares, from the moment a change makes it (Commit Changes, a price, a fill) until it fills. The asset leg is Quantity of AssetId, bought or sold by Side, in AccountId; its settlement leg is that quantity's value in SettlementAssetId, the other way, at the asset's effective price. The run stores the day's decision as TradeAllocation rows, which take precedence for an asset they name. Derived by the rules; ephemeral, written only by the server, read by the website so a holding shows where it is going.",
+      "key": ["AllocationId"],
+      "columns": {
+        "AccountId": "guid",
+        "AllocationId": "guid",
+        "AssetId": "guid",
+        "Currency": { "maxLength": 3, "type": "string" },
+        "PortfolioId": "guid",
+        "Quantity": "quantity",
+        "SettlementAssetId": "guid",
+        "Side": "orderSide"
+      },
+      "persistence": "Ephemeral",
+      "writeMode": "ServerOnly",
+      "facts": false,
+      "references": {
+        "Portfolio": { "columns": ["PortfolioId"], "onDelete": "Cascade" }
+      }
+    },
     "Option": {
       "description": "An asset of type Option: the right to buy (call) or sell (put) its underlying asset at the strike price until it expires.",
       "key": ["AssetId"],
@@ -377,7 +397,7 @@
       }
     },
     "Model": {
-      "description": "A model: a complete recipe for a portfolio, what to hold (ModelKind, with an extension table per kind) and how much of it (the cash rule). Fixed weights are its Weight rows; an index model's are its IndexModel row; a custom list's its CustomListModel and CustomListMember rows. CashRule None is fully invested; FixedAmount keeps CashAmount in cash. Only a personal index has a volatility target and a reserve asset, on its IndexModel row. Band is the smallest trade worth making, as a fraction of the book's value. Targets are whole shares, rounded down. Many portfolios may share one model, and so share its risk.",
+      "description": "A model: a complete recipe for a portfolio, what to hold (ModelKind, with an extension table per kind) and how much of it (the cash rule). Fixed weights are its Weight rows; an index model's are its IndexModel row; a custom list's its CustomListModel and CustomListMember rows. CashRule None is fully invested; FixedAmount keeps CashAmount in cash. Only a personal index has a volatility target and a reserve asset, on its IndexModel row. Band is the smallest trade worth making, as a fraction of the book's value. Targets are whole shares, rounded down. Many portfolios may share a fixed-weights model, and so share its risk; a personal index model governs exactly one portfolio, since its weights carry that portfolio's restrictions. RebalanceDay is the market day on which every holding is traded to its weight whatever the band: whoever writes the weights sets it (the ledger, for a personal index, to the next close after it writes them).",
       "key": ["ModelId"],
       "columns": {
         "Band": "rate",
@@ -385,11 +405,12 @@
         "CashRule": "cashRule",
         "ModelId": "guid",
         "ModelKind": "modelKind",
-        "Name": { "maxLength": 64, "type": "string" }
+        "Name": { "maxLength": 64, "type": "string" },
+        "RebalanceDay": "date?"
       }
     },
     "Weight": {
-      "description": "A line of a fixed-weights model: an asset and its weight, a fraction of the book's value in the asset's currency (0.25 for a quarter). Fraction null is a line with no weight yet: in the model, neither bought nor sold, whatever is held of it left as it is. Fraction 0 sells it. A line for a currency (an asset of type Cash) is that currency's remainder: it holds what the other lines leave, and a Fraction on it is a minimum, so the other lines are scaled down to leave at least that much. For a personal index the lines are relative weights, scaled each day by the thermostat's share in stocks; the rest goes to its reserve asset.",
+      "description": "A line of a fixed-weights model: an asset and its weight, a fraction of the book's value in the asset's currency (0.25 for a quarter). Fraction null is a line with no weight yet: in the model, neither bought nor sold, whatever is held of it left as it is. Fraction 0 sells it. A line for a currency (an asset of type Cash) is that currency's remainder: it holds what the other lines leave, and a Fraction on it is a minimum, so the other lines are scaled down to leave at least that much. Every kind of model trades to its Weight rows and nothing else. A personal index's rows are written by the ledger, never by a client: each company's weight among the stocks (its market value at the rebalance under the published rule) times the thermostat's share in stocks, so each is a share of the whole portfolio; a restricted company held at an explicit 0; and the reserve asset's row the rest. The ledger rewrites them when the settings are committed, at each quarterly rebalance and when the thermostat moves past its band, and deletes them while the thermostat has no share.",
       "key": ["ModelId", "AssetId"],
       "columns": {
         "AssetId": "guid",
@@ -569,7 +590,7 @@
       }
     },
     "IndexModel": {
-      "description": "An index model (ModelKind ConstantWeightIndex or IndexWeightIndex): the Companies largest US companies by full market value under the published rules of the index IndexCode names (TA500), less the portfolio's restrictions, weighted by market value at each quarterly rebalance. Constant Weight trades back to those weights every day; Index Weight holds the quantities until the next rebalance. Its weights are derived each day from the ranking data, never saved. The personal index is the one model with a thermostat. VolatilityTarget is its setting (0.15 for 15%; 0 holds everything in the reserve asset): each day the thermostat measures the stocks, the portfolio's reserve asset (Portfolio.ReserveAssetId) and how they move together over the last 21 daily returns, and puts in stocks the largest share of the pool whose blend runs at or under the target; when no share can, nothing trades and an alert says why.",
+      "description": "An index model (ModelKind ConstantWeightIndex or IndexWeightIndex): the Companies largest US companies by full market value under the published rules of the index IndexCode names (TA500), less the portfolio's restrictions, weighted by market value at each quarterly rebalance. Constant Weight trades back to those weights every day; Index Weight holds the quantities until the next rebalance. Its weights are written by the ledger into the model's Weight rows (see Weight). The personal index is the one model with a thermostat. VolatilityTarget is its setting (0.15 for 15%; 0 holds everything in the reserve asset): each day the thermostat measures the stocks, the portfolio's reserve asset (Portfolio.ReserveAssetId) and how they move together over the last 21 daily returns, and puts in stocks the largest share of the pool whose blend runs at or under the target; when no share can, nothing trades and an alert says why.",
       "key": ["ModelId"],
       "columns": {
         "Companies": "int",

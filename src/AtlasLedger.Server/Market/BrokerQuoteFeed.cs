@@ -1,4 +1,4 @@
-// <copyright file="BrokerQuoteFeed.cs" company="Tangent Atlas">
+﻿// <copyright file="BrokerQuoteFeed.cs" company="Tangent Atlas">
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
@@ -76,7 +76,19 @@ namespace AtlasLedger.Server.Market
                     using var timer = new PeriodicTimer(this.options.TickInterval, this.timeProvider);
                     do
                     {
-                        await this.TickAsync(stoppingToken).ConfigureAwait(false);
+                        // Prices are never worth stopping the ledger for: a tick that fails is logged once and tried again.
+                        try
+                        {
+                            await this.TickAsync(stoppingToken).ConfigureAwait(false);
+                            this.problems.Cleared("tick");
+                        }
+                        catch (Exception exception) when (exception is not OperationCanceledException)
+                        {
+                            if (this.problems.ShouldLog("tick"))
+                            {
+                                this.LogTickFailed(exception);
+                            }
+                        }
                     }
                     while (this.serviceSwitch.IsOn && await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
                 }
@@ -143,6 +155,12 @@ namespace AtlasLedger.Server.Market
         {
             foreach (var (source, securities) in this.Wanted())
             {
+                // A broker whose households hold nothing it lists (a new account, in cash) has nothing to quote.
+                if (securities.Count == 0)
+                {
+                    continue;
+                }
+
                 // Quotes are the same for every customer: one household's sign-in asks for them all.
                 var route = this.connections.Find(source)!;
                 var tenantId = securities.Values.First()[0].Partition.TenantId;
@@ -161,7 +179,8 @@ namespace AtlasLedger.Server.Market
 
                             foreach (var (partition, currency) in holders)
                             {
-                                if (partition.FindPrice(SymbolScheme.Ticker, quote.SecurityId, currency) is { } price && price.Last == quote.Last)
+                                // Unchanged, the same quote again; a new day's at the same price is still new (it is today's).
+                                if (partition.FindPrice(SymbolScheme.Ticker, quote.SecurityId, currency) is { } price && price.Last == quote.Last && price.AsOf >= quote.Time)
                                 {
                                     continue;
                                 }
@@ -180,6 +199,12 @@ namespace AtlasLedger.Server.Market
                 {
                     this.connections.Forget(source, tenantId, connection);
                 }
+                catch (BrokerException exception) when (exception.Kind == BrokerFailureKind.TryLater)
+                {
+                    // Not there yet (it starts after the ledger), or busy: asked again next tick, quietly.  The ledger and the
+                    // broker don't depend on one another (founder, December 11).
+                    this.LogQuotesUnavailable(source, exception.Failure.Reason);
+                }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
                     // Prices stay where they were, and are asked for again next tick.  One outage fails every tick, so it is logged once.
@@ -193,6 +218,12 @@ namespace AtlasLedger.Server.Market
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Quotes from {Broker} failed; prices stay where they were.")]
         private partial void LogQuotesFailed(Exception exception, EventSource broker);
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "The market feed's tick failed; prices stay where they were, and it tries again next tick.")]
+        private partial void LogTickFailed(Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Debug, Message = "Quotes from {Broker} aren't available ({Reason}); asked again next tick.")]
+        private partial void LogQuotesUnavailable(EventSource broker, string reason);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Quotes from {Broker} are back.")]
         private partial void LogBrokerBack(EventSource broker);

@@ -19,8 +19,26 @@ namespace TangentAtlas.PlayMoney.Service.Market
         /// <summary>Gets where the day's prices come from.</summary>
         public PlayMoneyPriceMode Mode { get; init; } = PlayMoneyPriceMode.Simulated;
 
-        /// <summary>Gets how often prices move.</summary>
-        public TimeSpan TickInterval { get; init; } = TimeSpan.FromSeconds(15);
+        /// <summary>
+        /// Gets how often the price engine looks for trades that have come (each security trades at its own random moments;
+        /// this is only how finely they are timed).
+        /// </summary>
+        public TimeSpan TickInterval { get; init; } = TimeSpan.FromMilliseconds(100);
+
+        /// <summary>Gets the value of an average trade on the exchanges, in dollars: a day's trades are its dollar volume over this.</summary>
+        public double AverageTradeValue { get; init; } = 10_000;
+
+        /// <summary>
+        /// Gets the most a security's price updates a second, as a broker's quote screen shows it (a busy stock trades far
+        /// more often; the screen shows a few updates a second).
+        /// </summary>
+        public double MaximumTradesPerSecond { get; init; } = 4;
+
+        /// <summary>Gets how often a security trades when its volume isn't known.</summary>
+        public double DefaultTradesPerSecond { get; init; } = 0.5;
+
+        /// <summary>Gets how many trading days of volume a security's average daily dollar volume is taken over.</summary>
+        public int VolumeDays { get; init; } = 20;
 
         /// <summary>Gets when, in the market's time zone, the morning load runs on a trading day.</summary>
         public TimeOnly LoadTime { get; init; } = new(8, 0);

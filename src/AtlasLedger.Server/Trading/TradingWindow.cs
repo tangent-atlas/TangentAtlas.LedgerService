@@ -5,7 +5,7 @@
 namespace AtlasLedger.Server.Trading
 {
     using System;
-    using AtlasLedger.Server.Jobs;
+    using AtlasLedger.Model;
 
     /// <summary>
     /// The trading window: from the market-on-close sweep (fifteen minutes before the close) to the close, on a market day,
@@ -20,6 +20,11 @@ namespace AtlasLedger.Server.Trading
         /// <param name="now">The time.</param>
         /// <returns>The day.</returns>
         public static DateOnly DayOf(DateTimeOffset now) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, MarketCalendar.Zone).DateTime);
+
+        /// <summary>The current market day on a day: the day itself if the market opens on it, else the last market day before.</summary>
+        /// <param name="day">The day, in New York.</param>
+        /// <returns>The market day.</returns>
+        public static DateOnly MarketDayOf(DateOnly day) => MarketCalendar.IsMarketDay(day) ? day : MarketCalendar.PreviousMarketDay(day);
 
         /// <summary>The start of a day in New York.</summary>
         /// <param name="day">The day.</param>

@@ -9,8 +9,8 @@ namespace AtlasLedger.Server.Trading
     using NRules.Fluent.Dsl;
 
     /// <summary>
-    /// A line of a model with explicit weights (target weights, or a list of the customer's own): one per weight row, in the
-    /// security's currency.  A personal index's lines come from its members instead.
+    /// A line of a model: one per Weight row, in the security's currency, for every kind of model.  The customer writes a
+    /// fixed-weights model's rows; the ledger writes a personal index's from its members (IndexModelWeightsRule).
     /// </summary>
     [Name("Trading.ModelLine")]
     public sealed class ModelLineRule : Rule
@@ -25,12 +25,12 @@ namespace AtlasLedger.Server.Trading
 
             this.When()
                 .Match(() => portfolio, candidate => candidate.ModelId != null)
-                .Match(() => model, candidate => candidate.ModelId == portfolio.ModelId, candidate => candidate.ModelKind == ModelKind.FixedWeights || candidate.ModelKind == ModelKind.CustomList)
+                .Match(() => model, candidate => candidate.ModelId == portfolio.ModelId)
                 .Match(() => weight, candidate => candidate.ModelId == model.ModelId)
                 .Match(() => asset, candidate => candidate.AssetId == weight.AssetId);
 
             this.Then()
-                .Yield(_ => new ModelLine(portfolio.PortfolioId, model.ModelId, asset.AssetId, asset.QuoteCurrency, weight.Fraction, asset.AssetType == AssetType.Cash, false));
+                .Yield(_ => new ModelLine(portfolio.PortfolioId, model.ModelId, asset.AssetId, asset.QuoteCurrency, weight.Fraction, asset.AssetType == AssetType.Cash, model.ModelKind == ModelKind.ConstantWeightIndex || model.ModelKind == ModelKind.IndexWeightIndex));
         }
     }
 }

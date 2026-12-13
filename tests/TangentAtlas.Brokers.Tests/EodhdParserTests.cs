@@ -31,14 +31,14 @@ namespace TangentAtlas.Brokers.Tests
         public void ClosesReadNumbersOrText()
         {
             const string Json = """
-                [{"code":"AAA","exchange_short_name":"US","date":"2026-12-07","close":120.5},
+                [{"code":"AAA","exchange_short_name":"US","date":"2026-12-07","close":120.5,"volume":1520300},
                  {"code":"BBB","date":"2026-12-07","close":"55.25"},
                  {"code":"CCC","date":"2026-12-07","close":"NA"}]
                 """;
 
             var closes = EodhdParser.ParseBulkCloses(Json);
 
-            Assert.Equal([("AAA", 120.5m), ("BBB", 55.25m)], closes.Select(c => (c.Code, c.Close)));
+            Assert.Equal([("AAA", 120.5m, (long?)1_520_300), ("BBB", 55.25m, null)], closes.Select(c => (c.Code, c.Close, c.Volume)));
             Assert.All(closes, c => Assert.Equal(new DateOnly(2026, 12, 7), c.Day));
         }
 

@@ -1,4 +1,4 @@
-// <copyright file="MarketHistoryService.cs" company="Tangent Atlas">
+﻿// <copyright file="MarketHistoryService.cs" company="Tangent Atlas">
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
@@ -14,7 +14,6 @@ namespace AtlasLedger.Server.Market
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
     using AtlasLedger.Server.Diagnostics;
-    using AtlasLedger.Server.Jobs;
     using AtlasLedger.Server.Switches;
     using Microsoft.Extensions.Hosting;
     using Microsoft.Extensions.Logging;
@@ -23,7 +22,7 @@ namespace AtlasLedger.Server.Market
     /// <summary>
     /// Loads market history into every tenant: for each US ticker it knows, the closes from 45 days before its first event (DaysBeforeFirstEvent),
     /// its dividends and splits, and the risk-free rate (the Treasury's 13-week bill), as ephemeral facts for the rules; then, each market day after the
-    /// close, that day's.  The latest close is also published as the ticker's price where nothing fresher is.  The vendor is
+    /// close, that day's.  History only: a ticker's latest price is its broker's quote, never a close of ours.  The vendor is
     /// asked once per ticker for what no tenant has yet, so a thousand tenants holding the same stocks cost the same calls
     /// as one.  Behind it, the source keeps what it fetches in our database (StoredMarketHistorySource), so a restart
     /// reads the database, and the vendor is asked only for what is new.
@@ -316,21 +315,14 @@ namespace AtlasLedger.Server.Market
 
             foreach (var (ticker, currency) in tickers)
             {
-                DailyClose? last = null;
+                // History only: the latest price is the broker's (founder, December 12), never a close of ours.
                 foreach (var close in Items(this.closes, ticker).Where(close => close.Date >= from))
                 {
-                    last = close;
                     if (partition.FindClosingPrice(SymbolScheme.Ticker, ticker, currency, close.Date) is not { } existing || existing.Close != close.Close || PlayMoneyPrices.IsMirrorMissing(partition, SymbolScheme.Ticker, ticker, currency, close.Date))
                     {
                         count++;
                         PlayMoneyPrices.Publish(partition, new ClosingPrice { Scheme = SymbolScheme.Ticker, Code = ticker, Currency = currency, Date = close.Date, Close = close.Close, AsOf = MarketCalendar.CloseTime(close.Date) });
                     }
-                }
-
-                // The latest close is the ticker's price, unless something fresher (a live feed) has priced it since.
-                if (last is not null && (partition.FindPrice(SymbolScheme.Ticker, ticker, currency) is not { } price || price.AsOf < MarketCalendar.CloseTime(last.Date) || (partition.FindSymbol(SymbolScheme.Ticker, ticker, CurrencyCode.PlayMoney) is not null && partition.FindPrice(SymbolScheme.Ticker, ticker, CurrencyCode.PlayMoney) is null)))
-                {
-                    PlayMoneyPrices.Publish(partition, new Price { Scheme = SymbolScheme.Ticker, Code = ticker, Currency = currency, Last = last.Close, AsOf = MarketCalendar.CloseTime(last.Date) });
                 }
 
                 foreach (var dividend in Items(this.dividends, ticker).Where(dividend => dividend.ExDate >= from))

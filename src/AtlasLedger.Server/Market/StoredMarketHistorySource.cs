@@ -10,8 +10,8 @@ namespace AtlasLedger.Server.Market
     using System.Net.Http;
     using System.Threading;
     using System.Threading.Tasks;
+    using AtlasLedger.Model;
     using AtlasLedger.Server.Diagnostics;
-    using AtlasLedger.Server.Jobs;
     using Microsoft.Extensions.Logging;
 
     /// <summary>

@@ -10,5 +10,6 @@ namespace TangentAtlas.PlayMoney.Service.Storage
     /// <param name="SecurityId">The security.</param>
     /// <param name="Day">The day.</param>
     /// <param name="Close">The close.</param>
-    public sealed record DailyCloseRow(string SecurityId, DateOnly Day, decimal Close);
+    /// <param name="Volume">The shares traded that day, when the feed gave them: how often the made-up prices trade.</param>
+    public sealed record DailyCloseRow(string SecurityId, DateOnly Day, decimal Close, long? Volume = null);
 }

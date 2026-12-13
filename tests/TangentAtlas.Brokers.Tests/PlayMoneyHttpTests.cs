@@ -30,6 +30,22 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
+        public async Task ABrokerageNotStartedYetIsTryLaterNotALostAnswer()
+        {
+            // Founder, December 11: the ledger and the broker don't depend on one another.  No connection means the request never
+            // arrived, so the ledger simply asks again later, quietly.
+            var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            listener.Stop();   // a port nothing listens on
+            using var http = new HttpClient { BaseAddress = new System.Uri($"http://127.0.0.1:{port}/") };
+
+            var failure = await Assert.ThrowsAsync<BrokerException>(() => TangentAtlas.Brokers.PlayMoney.PlayMoneyHttpBroker.GetLimitsAsync(http, Token));
+
+            Assert.Equal(BrokerFailureKind.TryLater, failure.Kind);
+        }
+
+        [Fact]
         public async Task AnUnknownOrderTypeIsRefusedNotGuessed()
         {
             await using var fixture = new PlayMoneyHttpFixture();

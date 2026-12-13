@@ -14,7 +14,8 @@
       5. ledger-operator exports firm A; script-loader loads the export into firm C; the two match.
       6. script-loader adds the Jones IRA with no custodian number; ledger-operator waits for compliance to raise
          MissingCustodian; script-loader adds the number; the alert clears.
-      7. ledger-operator waits for the market feed's bad print (InvalidPrice) and its correction.
+      7. ledger-operator waits for a bad print from the broker's quotes (InvalidPrice) and its correction (off by default:
+         the Play Money Brokerage sends one only when told to misbehave, which it doesn't take over HTTP yet).
       8. ledger-operator shows its local copy of firm A.
       9. ledger-operator turns the services off (always, even after a failure).
     Each run uses new tenants, so it can run against the same server any number of times.  They stay, and the test
@@ -28,7 +29,7 @@
     The server, if not the settings file's.
 
 .PARAMETER MarketWaitSeconds
-    How long to wait for the market feed's bad print (default 30; 0 skips step 7).
+    How long to wait for a bad print from the broker's quotes (default 0, which skips step 7).
 
 .PARAMETER NoBuild
     Use the programs as last built.
@@ -46,7 +47,7 @@
 [CmdletBinding()]
 param(
     [string]$Server,
-    [ValidateRange(0, 600)][int]$MarketWaitSeconds = 30,
+    [ValidateRange(0, 600)][int]$MarketWaitSeconds = 0,
     [switch]$NoBuild,
     [switch]$SignOut
 )
@@ -155,7 +156,7 @@ try {
     }
 
     if ($MarketWaitSeconds -gt 0) {
-        Invoke-Step "The market feed's bad print raises InvalidPrice, and the next tick clears it" {
+        Invoke-Step "A bad print from the broker's quotes raises InvalidPrice, and the next tick clears it" {
             Invoke-Program $programs.Operator @('alerts', "$firmA", '--wait-for', 'InvalidPrice', '--timeout', "$MarketWaitSeconds")
             if ($LASTEXITCODE -eq 0) { Invoke-Program $programs.Operator @('alerts', "$firmA", '--wait-cleared', 'InvalidPrice') }
         }

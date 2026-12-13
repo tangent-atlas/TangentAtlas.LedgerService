@@ -15,7 +15,6 @@ namespace AtlasLedger.Server
     using AtlasLedger.Server.Holdings;
     using AtlasLedger.Server.Jobs;
     using AtlasLedger.Server.Market;
-    using AtlasLedger.Server.Orders;
     using AtlasLedger.Server.Persistence;
     using AtlasLedger.Server.Security;
     using AtlasLedger.Server.Switches;
@@ -101,6 +100,9 @@ namespace AtlasLedger.Server
             // The ledger: every write answers only once the flusher has made it durable.
             builder.Services.AddSingleton(new Ledger { UsesWriteBehind = true });
             builder.Services.AddLedger();
+
+            // Only tools write to the event log; what a person may do has a request of its own (Customers).
+            builder.Services.AddEventWritesForToolsOnly();
             builder.Services.Configure<BatchOptions>(configuration.GetSection(BatchOptions.SectionName));
             builder.Services.AddControllers().AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
             builder.Services.AddHealthChecks();
@@ -132,6 +134,9 @@ namespace AtlasLedger.Server
             // engine and one NRules session holding every rule.  After each cycle the holdings the rules derived are published for the API to read.
             builder.Services.Configure<ComplianceOptions>(configuration.GetSection(ComplianceOptions.SectionName));
             builder.Services.AddSingleton<HoldingsStore>();
+            builder.Services.AddSingleton<Trading.RulesWakeups>();
+            builder.Services.AddSingleton<Trading.RankingBook>();
+            builder.Services.AddSingleton<Trading.TradingSchedule>();
             builder.Services.AddSingleton(services =>
             {
                 var compliance = services.GetRequiredService<IOptions<ComplianceOptions>>().Value;
@@ -139,6 +144,10 @@ namespace AtlasLedger.Server
                     new HoldingsSessionFactory(
                         new NRulesSessionFactory(ComplianceRules.Compile()),
                         services.GetRequiredService<HoldingsStore>(),
+                        services.GetRequiredService<Trading.RankingBook>(),
+                        services.GetRequiredService<ServiceSwitchboard>(),
+                        services.GetRequiredService<Trading.TradingSchedule>(),
+                        services.GetRequiredService<BrokerDifferences>(),
                         services.GetRequiredService<TimeProvider>()),
                     new RulesEngineOptions { MinimumInterval = compliance.MinimumInterval },
                     compliance.MaximumConcurrentCycles);
@@ -146,9 +155,14 @@ namespace AtlasLedger.Server
             builder.Services.AddHostedService<RulesService>();
             builder.Services.AddHostedService<DerivedTablesGate>();   // after the rules start: no traffic until each tenant's tables are derived
 
-            // Market data: simulated until a real feed is connected.  Its switch decides whether it runs.
+            // The state machine's inputs from outside a tenant: the rankings in force (public, read once per server) and the
+            // trading window, which wakes every tenant's rules at each broker's run and cutoff.  The run sends the orders.
+            builder.Services.AddHostedService(services => services.GetRequiredService<Trading.RankingBook>());
+            builder.Services.AddHostedService<Trading.TradingClock>();
+
+            // Market data: the brokers' quotes (the Play Money Brokerage's, real time or made up).  Its switch decides whether it runs.
             builder.Services.Configure<MarketFeedOptions>(configuration.GetSection(MarketFeedOptions.SectionName));
-            builder.Services.AddHostedService<SimulatedMarketFeed>();
+            builder.Services.AddHostedService<BrokerQuoteFeed>();
 
             // Closing prices, dividends and splits (EODHD) and the risk-free rate (the Treasury), loaded into each tenant on the
             // market-history switch.  Kept in our own database (the market schema) when there is one: fetched from the vendor
@@ -186,30 +200,42 @@ namespace AtlasLedger.Server
                 client.DefaultRequestHeaders.UserAgent.ParseAdd("TangentAtlas-Ledger/1.0");
             });
             builder.Services.AddSingleton<SecurityList>();
-            builder.Services.AddHostedService<SecurityListService>();
 
-            // Brokers: the order router sends broker orders and records the reports, while its switch is on.  The simulated
-            // broker trades against each tenant's own prices; a real broker is another IBroker.
-            builder.Services.Configure<BrokerOptions>(configuration.GetSection(BrokerOptions.SectionName));
-            builder.Services.AddSingleton<IBroker, SimulatedBroker>();
-            if (configuration.GetSection(BrokerOptions.SectionName).GetValue<bool>(nameof(BrokerOptions.SimulateSchwab)))
+            // A security's fundamentals (the holding page): asked of EODHD on demand, held a day for the server, not persisted.
+            // Only with the vendor's token; without it the endpoint answers 503.
+            if (configuration.GetSection(MarketHistoryOptions.SectionName).Get<MarketHistoryOptions>()?.EodhdApiToken is { Length: > 0 })
             {
-                if (!builder.Environment.IsDevelopment())
+                builder.Services.AddHttpClient<IFundamentalsSource, EodhdFundamentalsSource>(client =>
                 {
-                    throw new InvalidOperationException($"{BrokerOptions.SectionName}:{nameof(BrokerOptions.SimulateSchwab)} is for Development only: in '{builder.Environment.EnvironmentName}' a Schwab account is never traded against a simulation.");
-                }
-
-                builder.Services.AddSingleton<IBroker>(services => new SimulatedBroker(
-                    services.GetRequiredService<Ledger>(),
-                    services.GetRequiredService<TimeProvider>(),
-                    services.GetRequiredService<IOptions<BrokerOptions>>(),
-                    EventSource.Schwab));
+                    client.Timeout = TimeSpan.FromSeconds(30);
+                    client.DefaultRequestHeaders.UserAgent.ParseAdd("TangentAtlas-Ledger/1.0");
+                });
+                builder.Services.AddSingleton<FundamentalsBook>();
             }
 
-            builder.Services.AddHostedService<OrderRouter>();
+            builder.Services.AddHostedService<SecurityListService>();
 
-            // The order generator: turns the rules' proposed allocations into orders, when its job runs or on demand.
-            builder.Services.AddSingleton<OrderGenerator>();
+            // Brokers: the order router sends broker orders and records the brokers' answers, while its switch is on.  Each
+            // broker is reached through one interface (TangentAtlas.Brokers.IBroker); Play Money is its own service, over HTTP,
+            // connected on first use so the ledger starts whether or not it is up (broker-design.md §4).
+            builder.Services.Configure<BrokerOptions>(configuration.GetSection(BrokerOptions.SectionName));
+            var brokerOptions = configuration.GetSection(BrokerOptions.SectionName).Get<BrokerOptions>() ?? new BrokerOptions();
+            if (brokerOptions.PlayMoneyAddress is { Length: > 0 } playMoneyAddress)
+            {
+                var playMoneyHttp = new System.Net.Http.HttpClient { BaseAddress = new Uri(playMoneyAddress), Timeout = TimeSpan.FromSeconds(30) };
+                builder.Services.AddSingleton<IBrokerRoute>(new PlayMoneyRoute(async cancellationToken =>
+                    new TangentAtlas.Brokers.PlayMoney.PlayMoneyHttpBroker(
+                        playMoneyHttp,
+                        await TangentAtlas.Brokers.PlayMoney.PlayMoneyHttpBroker.GetLimitsAsync(playMoneyHttp, cancellationToken).ConfigureAwait(false),
+                        brokerOptions.PlayMoneyOperatorKey)));
+            }
+
+            builder.Services.AddSingleton<BrokerConnections>();
+            builder.Services.AddSingleton<BrokerDifferences>();
+            builder.Services.AddSingleton<ActivityImporter>();
+            builder.Services.AddSingleton<Customers.BrokerEntries>();
+            builder.Services.AddHostedService<OrderRouter>();
+            builder.Services.AddHostedService(services => services.GetRequiredService<ActivityImporter>());
 
             // Jobs: tasks and services, each a class with a [Job("key")] attribute, found here.  Each tenant's JobSchedule
             // rows say which are off, on or scheduled; the scheduler acts on them after every commit, from after recovery.
@@ -274,7 +300,7 @@ namespace AtlasLedger.Server
             // Anonymous like /health: a commit ID reveals nothing about any tenant.
             var commit = BuildCommit;
             application.MapGet("/version", () => commit).AllowAnonymous();
-            application.UseLedgerContract();
+            application.UseLedgerContractPolicy();   // ours, not the generated exact match: an earlier release listed may read
             application.UseAuthentication();
             application.UseAuthorization();
             application.MapControllers();

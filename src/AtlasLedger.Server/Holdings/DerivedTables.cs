@@ -11,7 +11,7 @@ namespace AtlasLedger.Server.Holdings
 
     /// <summary>
     /// Writes what the rules derive into the model's derived tables (Position, EffectivePrice, CurrencyRate, AccountFlow,
-    /// AccountDay, AccountStatistic, PortfolioDay, PortfolioStatistic, PortfolioThermostat): ephemeral, written only by the server, read through the API and client sync like any
+    /// AccountDay, AccountStatistic, PortfolioDay, PortfolioStatistic, PortfolioThermostat, OpenAllocation): ephemeral, written only by the server, read through the API and client sync like any
     /// other table.  Each cycle replaces each table with what the rules hold, in the cycle's one transaction; only rows that
     /// differ are written, so unchanged rows keep their versions and nothing about them reaches the change feed.
     /// </summary>
@@ -36,7 +36,8 @@ namespace AtlasLedger.Server.Holdings
         /// <param name="flows">Every account's net contributions.</param>
         /// <param name="histories">Every account's history and statistics.</param>
         /// <param name="portfolios">Every portfolio's history and statistics.</param>
-        /// <param name="thermostats">Every volatility-target model's invested share, by currency.</param>
+        /// <param name="thermostats">Every personal index's invested share, by currency.</param>
+        /// <param name="allocations">Every allocation the rules hold now.</param>
         /// <returns>The change.</returns>
         public static Action<LedgerTransaction> Materialize(
             IReadOnlyList<PositionState> positions,
@@ -45,7 +46,8 @@ namespace AtlasLedger.Server.Holdings
             IReadOnlyList<AccountFlow> flows,
             IReadOnlyList<AccountHistory> histories,
             IReadOnlyList<Accounting.PortfolioBooksSet> portfolios,
-            IReadOnlyList<Orders.CashShareSet>? thermostats = null)
+            IReadOnlyList<Trading.InvestedShare>? thermostats = null,
+            IReadOnlyList<Trading.Allocation>? allocations = null)
         {
             ArgumentNullException.ThrowIfNull(positions);
             ArgumentNullException.ThrowIfNull(prices);
@@ -152,18 +154,34 @@ namespace AtlasLedger.Server.Holdings
 
                 // Each thermostat as the rules last measured it: what the website says about the portfolio's risk setting.
                 transaction.ReplacePortfolioThermostats((thermostats ?? [])
-                    .Where(set => partition.FindPortfolio(set.PortfolioId) is not null)
-                    .SelectMany(set => set.Shares.Select(pair => new PortfolioThermostat
+                    .Where(share => partition.FindPortfolio(share.PortfolioId) is not null)
+                    .Select(share => new PortfolioThermostat
                     {
-                        PortfolioId = set.PortfolioId,
-                        Currency = pair.Key,
-                        InvestedShare = Round(pair.Value.Share, PricePlaces),
-                        Volatility = Round(pair.Value.Volatility, PricePlaces),
-                        ReserveVolatility = Round(pair.Value.ReserveVolatility, PricePlaces),
-                        Correlation = Round(pair.Value.Correlation, PricePlaces),
-                        Through = pair.Value.Through,
-                        Reason = pair.Value.Reason is { Length: > 256 } reason ? reason[..256] : pair.Value.Reason,
-                    })));
+                        PortfolioId = share.PortfolioId,
+                        Currency = share.Currency,
+                        InvestedShare = Round(share.Share, PricePlaces),
+                        Volatility = Round(share.Volatility, PricePlaces),
+                        ReserveVolatility = Round(share.ReserveVolatility, PricePlaces),
+                        Correlation = Round(share.Correlation, PricePlaces),
+                        Through = share.Through,
+                        Reason = share.Reason is { Length: > 256 } reason ? reason[..256] : share.Reason,
+                    }));
+
+                // Each allocation as the rules hold it: the website adds it to its holding, so a line shows where it is going.
+                // Its quantity is whole shares and changes only when the trade does; a price tick rewrites none of them.
+                transaction.ReplaceOpenAllocations((allocations ?? [])
+                    .Where(allocation => partition.FindPortfolio(allocation.PortfolioId) is not null && HasAccount(allocation.AccountId) && HasAsset(allocation.AssetId) && HasAsset(allocation.SettlementAssetId))
+                    .Select(allocation => new OpenAllocation
+                    {
+                        AllocationId = allocation.AllocationId,
+                        PortfolioId = allocation.PortfolioId,
+                        AccountId = allocation.AccountId,
+                        AssetId = allocation.AssetId,
+                        Currency = allocation.Currency,
+                        SettlementAssetId = allocation.SettlementAssetId,
+                        Side = allocation.Side,
+                        Quantity = Math.Round(allocation.Quantity, PricePlaces),
+                    }));
             };
         }
 

@@ -45,6 +45,7 @@ namespace AtlasLedger.Model
             [EventType.OrderRejected] = typeof(OrderRejectedEvent),
             [EventType.OrderExpired] = typeof(OrderExpiredEvent),
             [EventType.NodeMoved] = typeof(NodeMovedEvent),
+            [EventType.AllocationCleared] = typeof(AllocationClearedEvent),
         };
 
         private static readonly Dictionary<Type, EventType> Codes = Types.ToDictionary(item => item.Value, item => item.Key);

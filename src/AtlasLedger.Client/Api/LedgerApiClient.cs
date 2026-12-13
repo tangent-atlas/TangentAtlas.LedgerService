@@ -111,16 +111,6 @@ namespace AtlasLedger.Client.Api
             await this.SendAsync<List<Guid>>(HttpMethod.Get, "v1/me/tenants", null, cancellationToken).ConfigureAwait(false) ?? new List<Guid>();
 
         /// <summary>
-        /// Turns a tenant's proposed allocations into orders now, as the scheduled run would.
-        /// </summary>
-        /// <param name="tenantId">The tenant.</param>
-        /// <param name="cancellationToken">Cancels the request.</param>
-        /// <returns>What was written.  The server answers 409, with the reason, when nothing could be.</returns>
-        public async Task<GeneratedOrders> GenerateOrdersAsync(Guid tenantId, CancellationToken cancellationToken = default) =>
-            await this.SendAsync<GeneratedOrders>(HttpMethod.Post, $"v1/tenants/{tenantId}/orders/generate", null, cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException("The server returned nothing.");
-
-        /// <summary>
         /// Gets where a tenant's scheduled jobs stand.
         /// </summary>
         /// <param name="tenantId">The tenant.</param>
@@ -198,6 +188,40 @@ namespace AtlasLedger.Client.Api
         public async Task<Guid> GetMyUserIdAsync(Guid tenantId, CancellationToken cancellationToken = default) =>
             (await this.SendAsync<MyUser>(HttpMethod.Get, $"v1/tenants/{tenantId}/me", null, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The server returned no user.")).UserId;
+
+        /// <summary>
+        /// Enters a new Play Money account's opening balance.
+        /// </summary>
+        /// <param name="tenantId">The tenant.</param>
+        /// <param name="accountId">The account.</param>
+        /// <param name="request">The balance.</param>
+        /// <param name="cancellationToken">Cancels the request.</param>
+        /// <returns>What became of it.  The server answers 409 for an account that has entries, and 422 for one that isn't Play Money's.</returns>
+        public async Task<TransactionResult> EnterOpeningBalanceAsync(Guid tenantId, Guid accountId, OpeningBalanceRequest request, CancellationToken cancellationToken = default) =>
+            await this.SendAsync<TransactionResult>(HttpMethod.Post, $"v1/tenants/{tenantId}/accounts/{accountId}/opening-balance", request, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The server returned no result.");
+
+        /// <summary>
+        /// Enters what a Play Money account should hold.
+        /// </summary>
+        /// <param name="tenantId">The tenant.</param>
+        /// <param name="accountId">The account.</param>
+        /// <param name="request">What it should hold.</param>
+        /// <param name="cancellationToken">Cancels the request.</param>
+        /// <returns>What became of it.  The server answers 422 for an account that isn't Play Money's.</returns>
+        public async Task<TransactionResult> EnterHoldingsAsync(Guid tenantId, Guid accountId, HoldingsChangeRequest request, CancellationToken cancellationToken = default) =>
+            await this.SendAsync<TransactionResult>(HttpMethod.Post, $"v1/tenants/{tenantId}/accounts/{accountId}/holdings", request, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The server returned no result.");
+
+        /// <summary>
+        /// Clears a trade that didn't fill; the rules then discard it, both legs.
+        /// </summary>
+        /// <param name="tenantId">The tenant.</param>
+        /// <param name="tradeAllocationId">The trade.</param>
+        /// <param name="cancellationToken">Cancels the request.</param>
+        /// <returns>A task that ends once the clear is durable.  The server answers 409 for a trade that hasn't failed.</returns>
+        public Task ClearFailedTradeAsync(Guid tenantId, Guid tradeAllocationId, CancellationToken cancellationToken = default) =>
+            this.SendAsync<object>(HttpMethod.Post, $"v1/tenants/{tenantId}/failed-trades/{tradeAllocationId}/clear", null, cancellationToken);
 
         /// <summary>
         /// Gets each account's performance: statistics measured from its daily returns, and its days if asked for.

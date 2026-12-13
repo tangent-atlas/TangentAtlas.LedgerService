@@ -14,9 +14,14 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="Data\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\AtlasLedger.Server\AtlasLedger.Server.csproj" Aliases="server" />
     <ProjectReference Include="..\..\src\AtlasLedger.Client\AtlasLedger.Client.csproj" Aliases="client" />
     <ProjectReference Include="..\..\src\AtlasLedger.AccessTest\AtlasLedger.AccessTest.csproj" Aliases="client" />
+    <ProjectReference Include="..\..\src\TangentAtlas.PlayMoney\TangentAtlas.PlayMoney.csproj" />
   </ItemGroup>
 
 </Project>

@@ -23,32 +23,13 @@ namespace AtlasLedger.Server.Orders
     {
         private readonly HoldingsStore store;
 
-        private readonly OrderGenerator generator;
-
         /// <summary>
         /// Initializes a new instance of the <see cref="OrdersController"/> class.
         /// </summary>
         /// <param name="store">The rules' snapshots.</param>
-        /// <param name="generator">The order generator.</param>
-        public OrdersController(HoldingsStore store, OrderGenerator generator)
+        public OrdersController(HoldingsStore store)
         {
             this.store = store;
-            this.generator = generator;
-        }
-
-        /// <summary>
-        /// Turns the tenant's proposed allocations into orders now, as the scheduled run would.
-        /// </summary>
-        /// <param name="tenantId">The tenant.</param>
-        /// <returns>What was written, or 409 with the reason nothing could be.</returns>
-        [HttpPost("generate")]
-        [Authorize(Policy = LedgerAccessPolicies.EventWrite)]
-        public ActionResult<GeneratedOrders> Generate(Guid tenantId)
-        {
-            var result = this.generator.Generate(tenantId);
-            return result.Reason is { } reason
-                ? this.Problem(statusCode: StatusCodes.Status409Conflict, title: "No orders written.", detail: reason)
-                : this.Ok(result);
         }
 
         /// <summary>
@@ -68,7 +49,7 @@ namespace AtlasLedger.Server.Orders
                     detail: "The rules engine hasn't run for this tenant since it was switched on. Switch it on (services on rules) and try again.");
             }
 
-            return this.Ok(new OrdersDto(snapshot.AsOf, snapshot.Orders.OrderBy(order => order.OrderId).ToArray(), snapshot.Proposals.OrderBy(proposal => proposal.AccountId).ToArray()));
+            return this.Ok(new OrdersDto(snapshot.AsOf, snapshot.Orders.OrderBy(order => order.OrderId).ToArray(), snapshot.Allocations.OrderBy(allocation => allocation.AccountId).ThenBy(allocation => allocation.AssetId).ThenBy(allocation => allocation.Side).ToArray()));
         }
     }
 }

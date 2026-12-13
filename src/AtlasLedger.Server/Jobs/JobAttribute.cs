@@ -10,7 +10,7 @@ namespace AtlasLedger.Server.Jobs
     /// Names a job: the key a schedule row refers to it by.  The key is fixed here, not taken from the class, so the class
     /// can be renamed or moved without breaking a stored schedule.
     /// </summary>
-    /// <param name="key">The key, such as <c>GenerateOrders</c>.</param>
+    /// <param name="key">The key, as a schedule names it.</param>
     [AttributeUsage(AttributeTargets.Class, Inherited = false)]
     public sealed class JobAttribute(string key) : Attribute
     {

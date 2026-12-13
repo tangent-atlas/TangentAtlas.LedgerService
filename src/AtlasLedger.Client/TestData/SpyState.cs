@@ -28,7 +28,7 @@ namespace AtlasLedger.Client.TestData
         public const int Window = 21;
 
         /// <summary>
-        /// A generic SPY, for scripts that need no real data: $100 a share (where the simulated feed starts a ticker), half
+        /// A generic SPY, for scripts that need no real data: $100 a share, half
         /// the account in it.
         /// </summary>
         /// <returns>The state.</returns>

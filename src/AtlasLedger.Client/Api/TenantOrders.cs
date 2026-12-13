@@ -12,6 +12,6 @@ namespace AtlasLedger.Client.Api
     /// </summary>
     /// <param name="AsOf">When the rules last ran.</param>
     /// <param name="Orders">Every order's state.</param>
-    /// <param name="Proposals">Every account's proposed allocations.</param>
-    public sealed record TenantOrders(DateTimeOffset AsOf, IReadOnlyList<OrderState> Orders, IReadOnlyList<ProposedAllocations> Proposals);
+    /// <param name="Allocations">Every allocation the rules hold, placed or not.</param>
+    public sealed record TenantOrders(DateTimeOffset AsOf, IReadOnlyList<OrderState> Orders, IReadOnlyList<Allocation> Allocations);
 }

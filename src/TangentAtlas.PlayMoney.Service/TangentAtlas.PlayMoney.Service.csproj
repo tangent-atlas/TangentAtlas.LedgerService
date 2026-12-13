@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    The Play Money Brokerage as a service of its own (broker-design.md section 4): its books behind its API, with its own
+    database and price feed.  It references nothing of the ledger.
+  -->
+  <PropertyGroup>
+    <RootNamespace>TangentAtlas.PlayMoney.Service</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" />
+    <PackageReference Include="Microsoft.Data.SqlClient.Extensions.Azure" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TangentAtlas.PlayMoney\TangentAtlas.PlayMoney.csproj" />
+    <ProjectReference Include="..\TangentAtlas.PlayMoney.Wire\TangentAtlas.PlayMoney.Wire.csproj" />
+  </ItemGroup>
+
+</Project>

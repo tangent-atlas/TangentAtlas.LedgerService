@@ -287,16 +287,17 @@ namespace AtlasLedger.Tests
         }
 
         /// <summary>
-        /// The simulated market feed moves prices a few pennies at a time from where they stand, and each move reaches a
-        /// client's Replica through sync like any other change: what the website's pages show as prices tick.  It is the
-        /// simulated broker's feed: the same account at a real broker (Schwab) is not priced by it.
+        /// The market feed prices what a broker could trade from the broker's quotes, and each move reaches a client's Replica
+        /// through sync like any other change: what the website's pages show as prices tick.  The same account at a broker
+        /// the ledger doesn't reach (Schwab, here) is not priced by it.
         /// </summary>
         /// <returns>A task.</returns>
         [Fact]
-        public async Task TheMarketFeedMovesPricesByPenniesThroughSync()
+        public async Task TheMarketFeedPricesFromTheBrokersQuotesThroughSync()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = ServerFixture.With(["--Services:StartOn=rules,market-feed", "--MarketFeed:TickInterval=00:00:00.100", "--MarketFeed:MoveChance=1", "--MarketFeed:MaximumMove=0.05"]);
+            var brokerage = new TestBrokerage(new MarketHoursClock(), ("AAA", 100m), ("BBB", 100m));
+            await using var server = ServerFixture.With(["--Services:StartOn=rules,market-feed", "--MarketFeed:TickInterval=00:00:00.100"], services => brokerage.AddTo(services));
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var (tenantId, atSchwab) = (Guid.NewGuid(), Guid.NewGuid());
@@ -310,30 +311,20 @@ namespace AtlasLedger.Tests
             var real = tool.Sync(new client::AtlasLedger.Model.Ledger(), atSchwab, new[] { "EffectivePrice" });
             var aaa = Joe10Account.AssetIdOf("AAA");
             decimal? PriceOf(Guid assetId) => sync.Partition.EffectivePrices.SingleOrDefault(price => price.AssetId == assetId)?.Price;
-            var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
-            while (PriceOf(aaa) is null && DateTimeOffset.UtcNow < deadline)
-            {
-                await sync.SyncAsync(TimeSpan.FromSeconds(2), cancellationToken);
-            }
 
-            var seen = new List<decimal> { PriceOf(aaa) ?? throw new InvalidOperationException("AAA was never priced.") };
-            var started = DateTimeOffset.UtcNow;
-            deadline = started.AddSeconds(15);
-            while (seen.Count < 6 && DateTimeOffset.UtcNow < deadline)
+            // Each price the broker quotes reaches the Replica.
+            foreach (var price in new[] { 100m, 100.05m, 99.98m })
             {
-                await sync.SyncAsync(TimeSpan.FromSeconds(2), cancellationToken);
-                if (PriceOf(aaa) is { } now && now != seen[^1])
+                brokerage.Book.SetPrice("AAA", price);
+                var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
+                while (PriceOf(aaa) != price && DateTimeOffset.UtcNow < deadline)
                 {
-                    seen.Add(now);
+                    await sync.SyncAsync(TimeSpan.FromSeconds(2), cancellationToken);
                 }
+
+                Assert.Equal(price, PriceOf(aaa));
             }
 
-            // Several moves arrived, each a whole number of pennies, and the price stayed within a few pennies a tick of
-            // where it started (sync can fold several ticks into one change, so a change may be more than one move).
-            Assert.True(seen.Count >= 6, $"Only {seen.Count - 1} price changes reached the Replica: {string.Join(", ", seen)}.");
-            var ticks = (decimal)Math.Ceiling((DateTimeOffset.UtcNow - started).TotalMilliseconds / 100) + 2;
-            Assert.All(seen.Zip(seen.Skip(1)), pair => Assert.Equal(0m, (pair.Second - pair.First) % 0.01m));
-            Assert.All(seen, price => Assert.InRange(Math.Abs(price - seen[0]), 0m, ticks * 0.05m));
             Assert.Equal(1m, PriceOf(Joe10Account.DollarId));   // a currency's price is fixed: one dollar is a dollar
 
             // At Schwab, the feed leaves AAA alone: its price is its last trade's, as it was, however long the feed runs.
@@ -343,6 +334,46 @@ namespace AtlasLedger.Tests
             await real.SyncAsync(TimeSpan.FromMilliseconds(500), cancellationToken);
             var after = real.Partition.EffectivePrices.Single(price => price.AssetId == aaa);
             Assert.Equal((PriceSource.LastTrade, lastTrade.Price), (after.Source, after.Price));
+        }
+
+        /// <summary>
+        /// A new household, as the website makes one: a Play Money brokerage account in cash only, so the Brokerage has nothing
+        /// of theirs to quote.  The market feed and the importer go on ticking, and the ledger keeps serving (they once stopped
+        /// it: the feed took the first of no securities).
+        /// </summary>
+        /// <returns>A task.</returns>
+        [Fact]
+        public async Task ANewHouseholdInCashLeavesTheLedgerRunning()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var brokerage = new TestBrokerage(new MarketHoursClock(), ("AAA", 100m));
+            await using var server = ServerFixture.With(["--Services:StartOn=rules,market-feed,broker", "--MarketFeed:TickInterval=00:00:00.100"], services => brokerage.AddTo(services));
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var (tenantId, householdId, institutionId, accountId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+            var cashId = CurrencyAssets.PlayMoneyId;
+            await tool.ApplyAsync(
+                tenantId,
+                new LedgerScript()
+                    .Insert("Node", new NodeDto { NodeId = cashId, DisplayName = CurrencyCode.PlayMoney, FullName = "Play Money Dollar", NodeStatus = NodeStatus.Active, NodeType = NodeType.Asset })
+                    .Insert("Asset", new AssetDto { AssetId = cashId, AssetType = AssetType.Cash, QuoteCurrency = CurrencyCode.PlayMoney, QuantityFactor = 1m, PriceFactor = 1m })
+                    .Insert("Cash", new CashDto { AssetId = cashId, CashType = CashType.Currency, CurrencyCode = CurrencyCode.PlayMoney })
+                    .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Currency, Code = CurrencyCode.PlayMoney, Currency = CurrencyCode.PlayMoney, NodeId = cashId })
+                    .Insert("Institution", new InstitutionDto { InstitutionId = institutionId, Name = "Play Money Brokerage", Source = EventSource.Simulator, SettlementAssetId = cashId })
+                    .Insert("Node", new NodeDto { NodeId = householdId, DisplayName = "Household", FullName = "Household", NodeStatus = NodeStatus.Active, NodeType = NodeType.Household })
+                    .Insert("Node", new NodeDto { NodeId = accountId, DisplayName = "Brokerage", FullName = "Brokerage", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
+                    .Insert("Account", new AccountDto { AccountId = accountId, AccountType = AccountType.Brokerage, InstitutionId = institutionId, ExternalAccountId = "PAPER-100010" })
+                    .Insert("Edge", new EdgeDto { ChildNodeId = accountId, ParentNodeId = householdId, Position = 0, Since = new DateOnly(2026, 12, 1) }),
+                cancellationToken);
+            var opened = await tool.EnterOpeningBalanceAsync(tenantId, accountId, new OpeningBalanceRequest(Guid.NewGuid(), 1_000_000m), cancellationToken);
+
+            // Many ticks of the feed and passes of the importer, with nothing to quote.
+            await Task.Delay(TimeSpan.FromSeconds(1.5), cancellationToken);
+            using var health = await server.HttpClient.GetAsync(new Uri("health", UriKind.Relative), cancellationToken);
+
+            Assert.Equal(TransactionStatus.Committed, opened.Status);
+            Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+            Assert.Equal(1_000_000m, (await brokerage.Book.GetAccountStateAsync(await brokerage.Book.OpenCustomerAsync(tenantId.ToString("N"), cancellationToken), new TangentAtlas.Brokers.BrokerAccountId("PAPER-100010"), cancellationToken)).Cash);
         }
 
         /// <summary>
@@ -375,7 +406,7 @@ namespace AtlasLedger.Tests
                 cancellationToken);
             await WaitForAsync(tool, theirs, found => found.Holdings.Count == 3, cancellationToken);
 
-            string[] website = ["Position", "EffectivePrice", "CurrencyRate", "AccountFlow", "AccountDay", "AccountStatistic", "Weight", "Symbol", "Institution", "Edge", "Portfolio", "PortfolioDay", "PortfolioStatistic", "Favorite", "Restriction"];
+            string[] website = ["Position", "EffectivePrice", "CurrencyRate", "AccountFlow", "AccountDay", "AccountStatistic", "Weight", "Symbol", "Institution", "Edge", "Portfolio", "PortfolioDay", "PortfolioStatistic", "Favorite", "Restriction", "TradeAllocation"];
             var sync = person.Sync(new client::AtlasLedger.Model.Ledger(), theirs, website);
             var deadline = DateTimeOffset.UtcNow.AddSeconds(15);
             while (sync.Partition.Positions.Count < 3 && DateTimeOffset.UtcNow < deadline)

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    What every broker must do (broker-design.md section 11): the conformance tests, run here against the Play Money Brokerage
+    in this process, in both of its settings.  Each broker adapter adds a class deriving from BrokerConformance.
+  -->
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\TangentAtlas.Brokers\TangentAtlas.Brokers.csproj" />
+    <ProjectReference Include="..\..\src\TangentAtlas.PlayMoney\TangentAtlas.PlayMoney.csproj" />
+    <ProjectReference Include="..\..\src\TangentAtlas.PlayMoney.Service\TangentAtlas.PlayMoney.Service.csproj" />
+    <ProjectReference Include="..\..\src\TangentAtlas.Brokers.PlayMoney\TangentAtlas.Brokers.PlayMoney.csproj" />
+  </ItemGroup>
+
+</Project>

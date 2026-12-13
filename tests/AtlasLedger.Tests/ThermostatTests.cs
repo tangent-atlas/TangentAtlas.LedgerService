@@ -12,8 +12,7 @@ namespace AtlasLedger.Tests
     using AtlasLedger.Model;
     using server::AtlasLedger.Model;
     using server::AtlasLedger.Model.Primary;
-    using server::AtlasLedger.Server.Jobs;
-    using server::AtlasLedger.Server.Orders;
+    using server::AtlasLedger.Server.Trading;
     using Xunit;
 
     /// <summary>
@@ -207,12 +206,37 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public void ScaledWeightsLeaveTheRestInCash()
+        public void TheShareHeldStaysUntilTheMeasureIsMoreThanTwoPointsFromIt()
         {
-            var scaled = Rebalancing.Scale(new Dictionary<Guid, decimal> { [Spy] = 0.6m, [Qqq] = 0.4m }, 0.5m);
+            // §20: the measure against the pool's share in stocks now, $600,000 of $1,000,000.  Nothing is remembered.
+            var measure = new InvestedShare(PortfolioId, "USD", 0.615m, 0.24m, Start, null, 0m, null, false);
+            Assert.Equal((0.60m, false), Decided(InvestedShareRule.Decide(measure, 1_000_000m, 600_000m, false)));
+            Assert.Equal((0.625m, true), Decided(InvestedShareRule.Decide(measure with { Share = 0.625m }, 1_000_000m, 600_000m, false)));
+            Assert.Equal((0.99m, false), Decided(InvestedShareRule.Decide(measure with { Share = 1m }, 1_000_000m, 990_000m, false)));
 
-            Assert.Equal(0.3m, scaled[Spy]);
-            Assert.Equal(0.2m, scaled[Qqq]);
+            // On a rebalance day every holding trades, at the share held; with nothing in the pool, at the measure.
+            Assert.Equal((0.60m, true), Decided(InvestedShareRule.Decide(measure, 1_000_000m, 600_000m, true)));
+            Assert.Equal((0.615m, true), Decided(InvestedShareRule.Decide(measure, 0m, 0m, false)));
+            Assert.Null(InvestedShareRule.Decide(measure with { Share = null }, 1_000_000m, 600_000m, false).Share);
+
+            static (decimal?, bool) Decided(InvestedShare share) => (share.Share, share.TradeAll);
+        }
+
+        [Fact]
+        public void TheMeasureIsOfTheStocksHeldNotTheWeights()
+        {
+            // SPY moves 2% a day, a calm fund a tenth of that.  The weights say half each; the pool holds only SPY.
+            var spy = Zigzag(100m, 0.02m, 30);
+            var calm = Zigzag(100m, 0.002m, 30);
+            var closes = Closes("SPY", spy).Concat(Closes("CALM", calm)).ToArray();
+            var weights = new[] { ("SPY", 0.5m), ("CALM", 0.5m) };
+            var byWeights = InvestedShares.Measure(PortfolioId, "USD", 0.15m, weights, null, closes, [], []);
+            IReadOnlyList<(DateOnly, decimal)> bought = [(Start, 1_000m)];
+            var byHoldings = InvestedShares.Measure(PortfolioId, "USD", 0.15m, weights, null, closes, [], [], [("SPY", bought)]);
+
+            Assert.InRange(byHoldings.Volatility!.Value, 0.30m, 0.34m);    // SPY's own
+            Assert.True(byWeights.Volatility < 0.2m);
+            Assert.True(byHoldings.Share < byWeights.Share);
         }
 
         [Fact]
@@ -228,17 +252,18 @@ namespace AtlasLedger.Tests
             Assert.Null(full.Problem);
             Assert.Equal(1m, full.AverageInvested);
             Assert.Equal(returns.Length, full.Figures.Returns);
-            Assert.Equal(Math.Round(1_000_000m * (decimal)returns.Aggregate(1d, (product, item) => product * (1d + item)), 2), full.EndingValue);
+            var compounded = 1_000_000m * (decimal)returns.Aggregate(1d, (product, item) => product * (1d + item));
+            Assert.InRange(full.EndingValue!.Value, compounded - 100m, compounded + 100m);   // whole shares leave under a share in cash
 
             // At 15%: the share is the target over SPY's (steady) volatility, so the preview runs at 15%.
             var held = Preview.Run([(history, 100m)], 0.15m, 21, rates, Start.AddDays(40), 1_000_000m);
-            Assert.InRange(held.Figures.Volatility!.Value, 0.145m, 0.155m);   // the window's mix of up and down days shifts the measure slightly
+            Assert.InRange(held.Figures.Volatility!.Value, 0.14m, 0.155m);   // the window's mix of up and down days shifts the measure, and the share drifts inside its two-point band
             Assert.InRange(held.AverageInvested!.Value, 0.4m, 0.6m);
             Assert.NotEqual(full.EndingValue, held.EndingValue);
 
             // A target above SPY's volatility is fully invested: the same as no target.
             var high = Preview.Run([(history, 100m)], 1m, 21, rates, Start.AddDays(40), 1_000_000m);
-            Assert.Equal(full.EndingValue, high.EndingValue);
+            Assert.InRange(high.EndingValue!.Value, full.EndingValue!.Value - 100m, full.EndingValue!.Value + 100m);   // bought a day later: a different leftover
         }
 
         [Fact]
@@ -247,23 +272,27 @@ namespace AtlasLedger.Tests
             var stocks = Zigzag(100m, 0.02m, 80);
             var mix = Returns(stocks).Select((value, index) => (Start.AddDays(index + 1), value)).ToArray();
             var rates = new Dictionary<DateOnly, decimal> { [Start] = 0.04m };
-            var cash = Preview.Run(mix, 0.15m, 21, rates, Start.AddDays(40), 1_000_000m);
+            PreviewPeriod[] periods = [new PreviewPeriod(DateOnly.MinValue, new Dictionary<string, decimal> { ["MIX"] = 1m })];
+            var series = new Dictionary<string, IReadOnlyDictionary<DateOnly, DailyBar>> { ["MIX"] = DailyBar.FromReturns(mix.ToDictionary(item => item.Item1, item => item.value)) };
+            var cash = Preview.Run(periods, series, 0.15m, 21, rates, Start.AddDays(40), 1_000_000m);
 
             // A calm reserve that earns a little every day: about the same share in stocks as cash, and more at the end.
             var calm = mix.ToDictionary(item => item.Item1, _ => 0.0002d);
-            var withBills = Preview.Run(mix, 0.15m, 21, rates, Start.AddDays(40), 1_000_000m, calm, "BIL");
+            var withBills = Preview.Run(periods, series, 0.15m, 21, rates, Start.AddDays(40), 1_000_000m, calm, "BIL");
             Assert.Null(withBills.Problem);
             Assert.InRange(withBills.AverageInvested!.Value, cash.AverageInvested!.Value - 0.01m, cash.AverageInvested!.Value + 0.01m);
             Assert.True(withBills.EndingValue > cash.EndingValue);
 
             // A reserve that moves with the stocks, about 24% a year: no blend gets to 5%, so there is no history.
             var wild = Returns(Zigzag(100m, 0.015m, 80)).Select((value, index) => (Start.AddDays(index + 1), value)).ToDictionary(item => item.Item1, item => item.value);
-            var unreachable = Preview.Run(mix, 0.05m, 21, rates, Start.AddDays(40), 1_000_000m, wild, "TLT");
+            var unreachable = Preview.Run(periods, series, 0.05m, 21, rates, Start.AddDays(40), 1_000_000m, wild, "TLT");
             Assert.Null(unreachable.EndingValue);
             Assert.StartsWith("No blend of the stocks and TLT runs at or under the target", unreachable.Problem, StringComparison.Ordinal);
 
             // Without a target nothing is blended: fully invested in the stocks, whatever the reserve.
-            Assert.Equal(Preview.Run(mix, null, 21, rates, Start.AddDays(40), 1_000_000m).EndingValue, Preview.Run(mix, null, 21, rates, Start.AddDays(40), 1_000_000m, wild, "TLT").EndingValue);
+            // (Only the leftover of whole shares, under a share's worth, sits in the reserve.)
+            var plain = Preview.Run(periods, series, null, 21, rates, Start.AddDays(40), 1_000_000m).EndingValue!.Value;
+            Assert.InRange(Preview.Run(periods, series, null, 21, rates, Start.AddDays(40), 1_000_000m, wild, "TLT").EndingValue!.Value, plain - 100m, plain + 100m);
         }
 
         [Fact]
@@ -290,9 +319,10 @@ namespace AtlasLedger.Tests
 
             var result = Preview.Run([(history, 100m)], 0.15m, 21, new Dictionary<DateOnly, decimal>(), Start, 1_000_000m);
 
-            // From the start asked for, the window comes first: the first return is the 24th day's (21 returns known by the close before it).
-            Assert.Equal(Start.AddDays(23), result.From);
-            Assert.Equal(7, result.Figures.Returns);
+            // From the start asked for, the window comes first: invested at the 21st return's close (§20 measures through the
+            // close it trades at), so the first return is the 22nd day's.
+            Assert.Equal(Start.AddDays(22), result.From);
+            Assert.Equal(8, result.Figures.Returns);
         }
 
         /// <summary>A personal index at a target, and the reserve asset of the portfolio it governs (none: its broker's cash).</summary>
@@ -302,8 +332,18 @@ namespace AtlasLedger.Tests
         private static WeightFact Weight(Guid assetId, decimal fraction) =>
             new(new WeightDto { ModelId = ModelId, AssetId = assetId, Fraction = fraction });
 
-        private static CashShare Measure((IndexModelFact Index, Guid? Reserve) model, IEnumerable<WeightFact> weights, IEnumerable<ClosingPriceFact> closes, IEnumerable<DividendFact>? dividends = null, IEnumerable<SplitFact>? splits = null) =>
-            CashShares.Measure(model.Index, PortfolioId, model.Reserve, weights, Assets(), Symbols(), closes, dividends ?? [], splits ?? []);
+        private static InvestedShare Measure((IndexModelFact Index, Guid? Reserve) model, IEnumerable<WeightFact> weights, IEnumerable<ClosingPriceFact> closes, IEnumerable<DividendFact>? dividends = null, IEnumerable<SplitFact>? splits = null)
+        {
+            // The members are the securities among the weights (cash is the reserve's, never a member), each by its ticker.
+            var assets = Assets().ToDictionary(asset => asset.AssetId);
+            var tickers = Symbols().Where(symbol => symbol.Scheme == SymbolScheme.Ticker).ToDictionary(symbol => symbol.NodeId, symbol => symbol.Code);
+            var members = weights
+                .Where(weight => assets[weight.AssetId].AssetType != AssetType.Cash && weight.AssetId != model.Reserve)
+                .Select(weight => (tickers[weight.AssetId], weight.Fraction!.Value))
+                .ToArray();
+            var reserve = model.Reserve is { } reserveId && assets[reserveId].AssetType != AssetType.Cash ? tickers[reserveId] : null;
+            return InvestedShares.Measure(PortfolioId, "USD", model.Index.VolatilityTarget, members, reserve, closes, dividends ?? [], splits ?? []);
+        }
 
         private static AssetFact[] Assets() =>
         [

@@ -1,0 +1,65 @@
+// <copyright file="IndexMemberRule.cs" company="Tangent Atlas">
+//    Copyright © Tangent Atlas. All rights reserved.
+// </copyright>
+// <author>Donald Airey</author>
+namespace AtlasLedger.Server.Trading
+{
+    using System;
+    using System.Collections.Generic;
+    using System.Linq;
+    using AtlasLedger.Model;
+    using AtlasLedger.Model.Primary;
+    using NRules.Fluent.Dsl;
+
+    /// <summary>
+    /// A personal index's members for a portfolio: the first N companies of the ranking in force that aren't restricted for
+    /// it, the next company taking a restricted one's place, each weighted by its market value at the rebalance (the published
+    /// rule).  Each is held in the primary broker's settlement currency, as the asset keyed on its CIK and that currency.  An
+    /// index with no ranking has no members.
+    /// </summary>
+    [Name("Trading.IndexMember")]
+    public sealed class IndexMemberRule : Rule
+    {
+        /// <summary>The index's members for a portfolio, from the ranking.</summary>
+        /// <param name="portfolioId">The portfolio.</param>
+        /// <param name="index">The index model.</param>
+        /// <param name="currency">The currency they are held in.</param>
+        /// <param name="ranked">The ranking's companies.</param>
+        /// <param name="restricted">The portfolio's restrictions.</param>
+        /// <returns>The members.</returns>
+        public static IndexMemberSet MembersOf(Guid portfolioId, IndexModelFact index, string currency, IEnumerable<RankedCompanyFact> ranked, IReadOnlySet<string> restricted)
+        {
+            ArgumentNullException.ThrowIfNull(index);
+            ArgumentNullException.ThrowIfNull(ranked);
+            ArgumentNullException.ThrowIfNull(restricted);
+            var (members, _) = IndexWeights.Choose(ranked.OrderBy(company => company.Rank), index.Companies, company => restricted.Contains(RestrictedSetRule.KeyOf(SymbolScheme.Ticker, company.Code)));
+            var weighed = IndexWeights.Weigh(members, company => company.RebalanceValue)
+                .Select(pair => new IndexMember(portfolioId, index.ModelId, pair.Member.Cik, pair.Member.Code, pair.Member.Name, pair.Member.Rank, pair.Weight, currency, SecurityKeys.ForCompany(pair.Member.Cik, currency)))
+                .ToArray();
+            return new IndexMemberSet(portfolioId, weighed, ranked.Select(company => (DateOnly?)company.RebalanceDay).Max());
+        }
+
+        /// <inheritdoc/>
+        public override void Define()
+        {
+            PortfolioFact portfolio = default!;
+            ModelFact model = default!;
+            IndexModelFact index = default!;
+            PrimaryBroker primary = default!;
+            RestrictedSet restricted = default!;
+            IEnumerable<RankedCompanyFact> ranked = default!;
+
+            this.When()
+                .Match(() => portfolio, candidate => candidate.ModelId != null)
+                .Match(() => model, candidate => candidate.ModelId == portfolio.ModelId, candidate => candidate.ModelKind == ModelKind.ConstantWeightIndex || candidate.ModelKind == ModelKind.IndexWeightIndex)
+                .Match(() => index, candidate => candidate.ModelId == model.ModelId)
+                .Match(() => primary, candidate => candidate.PortfolioId == portfolio.PortfolioId)
+                .Match(() => restricted, candidate => candidate.PortfolioId == portfolio.PortfolioId)
+                .Query(() => ranked, query => query.Match<RankedCompanyFact>(company => company.IndexCode == index.IndexCode).Collect())
+                .Having(() => ranked.Any());
+
+            this.Then()
+                .Yield(_ => MembersOf(portfolio.PortfolioId, index, primary.SettlementCurrency, ranked, restricted.Keys));
+        }
+    }
+}

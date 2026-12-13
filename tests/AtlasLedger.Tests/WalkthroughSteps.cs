@@ -32,7 +32,8 @@ namespace AtlasLedger.Tests
         /// <param name="person">access-test's API, signed in as a person.</param>
         /// <param name="anonymous">The API with no sign-in.</param>
         /// <param name="identity">The person's issuer and subject (what access-test whoami prints).</param>
-        /// <param name="marketWait">How long to wait for the market feed's bad print.</param>
+        /// <param name="marketWait">How long to wait for a bad print from the broker's quotes (zero skips the step: the Play
+        /// Money Brokerage sends one only when told to misbehave, which it doesn't take over HTTP yet).</param>
         /// <param name="cancellationToken">Cancels the walkthrough.</param>
         /// <returns>The report, and whether every step got what it expected.</returns>
         public static async Task<(bool Passed, string Report)> RunAsync(LedgerApiClient loader, LedgerApiClient operatorApi, LedgerApiClient person, LedgerApiClient anonymous, (string Issuer, string Subject) identity, TimeSpan marketWait, CancellationToken cancellationToken)
@@ -66,8 +67,11 @@ namespace AtlasLedger.Tests
                 await Commands.LoadAsync(loader, firmA, SampleData.JonesIraCustodian, output, cancellationToken);
                 passed &= await Commands.WaitForAlertAsync(operatorApi, firmA, "MissingCustodian", false, TimeSpan.FromSeconds(10), output, cancellationToken);
 
-                passed &= await Commands.WaitForAlertAsync(operatorApi, firmA, "InvalidPrice", true, marketWait, output, cancellationToken);
-                passed &= await Commands.WaitForAlertAsync(operatorApi, firmA, "InvalidPrice", false, TimeSpan.FromSeconds(10), output, cancellationToken);
+                if (marketWait > TimeSpan.Zero)
+                {
+                    passed &= await Commands.WaitForAlertAsync(operatorApi, firmA, "InvalidPrice", true, marketWait, output, cancellationToken);
+                    passed &= await Commands.WaitForAlertAsync(operatorApi, firmA, "InvalidPrice", false, TimeSpan.FromSeconds(10), output, cancellationToken);
+                }
 
                 await Commands.MirrorAsync(operatorApi, firmA, output, cancellationToken);
             }

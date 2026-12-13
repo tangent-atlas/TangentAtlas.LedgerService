@@ -62,9 +62,8 @@ namespace AtlasLedger.Server.Portfolios
         }
 
         /// <summary>
-        /// Whether a model trades an account it governs: any model that is fully invested (a personal index under its thermostat included)
-        /// (<see cref="Orders.ThermostatRule"/>).  Every brokerage account it governs trades, each on its own value, so one model
-        /// can hold accounts at several brokers (Schwab beside Play Money).
+        /// Whether a model trades an account it governs: any model that is fully invested (a personal index under its thermostat included).
+        /// It trades through its primary broker; the other accounts it governs are counted toward its targets.
         /// </summary>
         /// <param name="governance">The account's governance.</param>
         /// <param name="model">Its model.</param>

@@ -21,8 +21,8 @@ namespace AtlasLedger.Server.Holdings
     /// <param name="ModelName">The model's name.</param>
     /// <param name="TargetCash">The share a fixed-weights model's weights in this currency leave in cash; null for any other
     /// model, a currency the model names nothing in, or none.</param>
-    /// <param name="ProposedTrades">How many trades its model calls for now, if it has a model.</param>
-    /// <param name="IsWaiting">True when a price is missing or stale, so no trade can be proposed yet.</param>
+    /// <param name="Allocations">How many allocations its model holds for it now, if it has a model.</param>
+    /// <param name="IsWaiting">True when a price is missing or stale, so nothing in the currency is allocated yet.</param>
     public sealed record AccountSummaryDto(
         Guid AccountId,
         string Currency,
@@ -33,6 +33,6 @@ namespace AtlasLedger.Server.Holdings
         Guid? ModelId,
         string? ModelName,
         decimal? TargetCash,
-        int? ProposedTrades,
+        int? Allocations,
         bool IsWaiting);
 }

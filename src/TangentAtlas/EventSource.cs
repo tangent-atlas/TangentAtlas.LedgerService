@@ -23,5 +23,8 @@ namespace AtlasLedger.Model
 
         /// <summary>Our own rules engine.</summary>
         Rules,
+
+        /// <summary>The customer, on the website (clearing a failed trade); the event names the person.</summary>
+        Customer,
     }
 }

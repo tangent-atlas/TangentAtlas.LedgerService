@@ -16,7 +16,7 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261209014018_UserSetting";
+    public override string LastMigrationId => "20261211224316_ModelRebalanceDay";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -725,6 +725,9 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(64)
                     .HasColumnType("nvarchar(64)");
 
+                b.Property<DateOnly?>("RebalanceDay")
+                    .HasColumnType("date");
+
                 b.Property<long>("RowVersion")
                     .HasColumnType("bigint");
 
@@ -856,6 +859,36 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("Portfolio", "dbo");
             });
 
+        modelBuilder.Entity("AtlasLedger.Model.Schema.PortfolioRun", b =>
+            {
+                b.Property<Guid>("TenantId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid>("PortfolioId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("Currency")
+                    .HasMaxLength(3)
+                    .HasColumnType("nvarchar(3)");
+
+                b.Property<int>("Outcome")
+                    .HasColumnType("int");
+
+                b.Property<long>("RowVersion")
+                    .HasColumnType("bigint");
+
+                b.Property<DateTimeOffset>("Time")
+                    .HasColumnType("datetimeoffset(7)");
+
+                b.Property<DateOnly>("TradingDay")
+                    .HasColumnType("date");
+
+                b.HasKey("TenantId", "PortfolioId", "Currency")
+                    .HasName("PK_PortfolioRun");
+
+                b.ToTable("PortfolioRun", "dbo");
+            });
+
         modelBuilder.Entity("AtlasLedger.Model.Schema.Restriction", b =>
             {
                 b.Property<Guid>("TenantId")
@@ -908,6 +941,64 @@ partial class LedgerDbContextModelSnapshot : ModelSnapshot
                     .HasName("PK_Symbol");
 
                 b.ToTable("Symbol", "dbo");
+            });
+
+        modelBuilder.Entity("AtlasLedger.Model.Schema.TradeAllocation", b =>
+            {
+                b.Property<Guid>("TenantId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid>("TradeAllocationId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid>("AccountId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid>("AssetId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("Currency")
+                    .IsRequired()
+                    .HasMaxLength(3)
+                    .HasColumnType("nvarchar(3)");
+
+                b.Property<decimal>("Filled")
+                    .HasPrecision(19, 6)
+                    .HasColumnType("decimal(19,6)");
+
+                b.Property<Guid>("OrderId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid>("PortfolioId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<decimal>("Price")
+                    .HasPrecision(18, 6)
+                    .HasColumnType("decimal(18,6)");
+
+                b.Property<decimal>("Quantity")
+                    .HasPrecision(19, 6)
+                    .HasColumnType("decimal(19,6)");
+
+                b.Property<long>("RowVersion")
+                    .HasColumnType("bigint");
+
+                b.Property<Guid>("SettlementAssetId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<int>("Side")
+                    .HasColumnType("int");
+
+                b.Property<int>("Status")
+                    .HasColumnType("int");
+
+                b.Property<DateOnly>("TradingDay")
+                    .HasColumnType("date");
+
+                b.HasKey("TenantId", "TradeAllocationId")
+                    .HasName("PK_TradeAllocation");
+
+                b.ToTable("TradeAllocation", "dbo");
             });
 
         modelBuilder.Entity("AtlasLedger.Model.Schema.User", b =>

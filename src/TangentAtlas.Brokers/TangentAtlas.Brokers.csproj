@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The one broker interface (broker-design.md section 7): what the ledger asks of every broker, and the types it is asked
+    in.  It names no broker and depends on nothing of the ledger, so an adapter and the Play Money Brokerage reference only this.
+  -->
+  <PropertyGroup>
+    <RootNamespace>TangentAtlas.Brokers</RootNamespace>
+  </PropertyGroup>
+
+</Project>

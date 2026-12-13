@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The ledger's adapter for the Play Money Brokerage: IBroker over its HTTP API.  It knows the Brokerage only by its wire
+    records, never its code.
+  -->
+  <PropertyGroup>
+    <RootNamespace>TangentAtlas.Brokers.PlayMoney</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TangentAtlas.Brokers\TangentAtlas.Brokers.csproj" />
+    <ProjectReference Include="..\TangentAtlas.PlayMoney.Wire\TangentAtlas.PlayMoney.Wire.csproj" />
+  </ItemGroup>
+
+</Project>

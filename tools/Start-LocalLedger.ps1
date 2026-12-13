@@ -11,8 +11,10 @@
     ATLAS_LEDGER_CLIENT_SETTINGS to it and script-loader, ledger-operator and access-test sign in to this server for
     real (Set-Joe10.ps1 does).
 
-    The services: rules, broker and trading are on; with -MarketHistory, market-history too, and the paper broker fills
-    at the next close.  The EODHD token comes from the EODHD_API_TOKEN environment variable if it is set (as
+    The services: rules, broker, trading and the market feed are on; with -MarketHistory, market-history too.  Play Money
+    accounts trade, take their prices and get their records from the Play Money Brokerage, which runs beside it
+    (Start-LocalPlayMoney.ps1, at http://127.0.0.1:5190); the two share the operator key (Get-PlayMoneyOperatorKey.ps1),
+    given to each process only.  The EODHD token comes from the EODHD_API_TOKEN environment variable if it is set (as
     TangentAtlas.BackTest reads it); otherwise from %APPDATA%\TangentAtlas\eodhd-token.xml, where it is kept encrypted
     by Windows for this user on this computer (DPAPI: no other account or computer can read it); otherwise it is asked
     for once (typed hidden) and kept there.  It is given to the server's process only.
@@ -30,7 +32,7 @@
     The port (default 5180, the server's launch profile).
 
 .PARAMETER MarketHistory
-    Load closes, dividends and splits from EODHD and the Treasury bill rate, and fill paper orders at the close.
+    Load closes, dividends and splits from EODHD and the Treasury bill rate, for the accounts' history.
 
 .PARAMETER NoBuild
     Run the server as last built.
@@ -95,8 +97,8 @@ $environment = [ordered]@{
     IdentityProvider__Audiences__1 = $settings.apiUri
     Tools__ClientIds__0 = $settings.operatorClientId
     Tools__ClientIds__1 = $settings.scriptLoaderClientId
-    Services__StartOn = 'rules,broker,trading'
-    Broker__SimulateSchwab = 'true'   # Development only: the demo household's Schwab account trades against the simulated broker
+    Services__StartOn = 'rules,broker,trading,market-feed'
+    Broker__PlayMoneyOperatorKey = & (Join-Path $PSScriptRoot 'Get-PlayMoneyOperatorKey.ps1')
 }
 if ($MarketHistory) {
     $tokenPath = Join-Path $folder 'eodhd-token.xml'
@@ -113,8 +115,7 @@ if ($MarketHistory) {
     }
     if (-not $plain) { throw 'The EODHD token is empty: run again with -ReplaceToken.' }
     $environment.MarketHistory__EodhdApiToken = $plain
-    $environment.Services__StartOn = 'rules,broker,trading,market-history'
-    $environment.Broker__SimulatedFills = 'AtNextClose'
+    $environment.Services__StartOn = 'rules,broker,trading,market-feed,market-history'
 }
 
 if (-not $NoBuild) {
@@ -145,11 +146,12 @@ if (-not $InMemory) {
 
 if ($PrepareOnly) {
     # Visual Studio runs the server with the launch profile's environment only: keep the rest in user secrets.  The EODHD
-    # token is not kept there (it stays encrypted for you alone); market history runs through this script.
+    # token and the operator key are not kept there (they stay encrypted for you alone): market history runs through this
+    # script, and without the key in Visual Studio's environment the Play Money Brokerage opens no households.
     $project = Join-Path $repository 'src/AtlasLedger.Server'
     dotnet user-secrets clear --project $project | Out-Null
     foreach ($name in $environment.Keys) {
-        if ($name -in 'ASPNETCORE_ENVIRONMENT', 'ASPNETCORE_URLS', 'MarketHistory__EodhdApiToken') { continue }
+        if ($name -in 'ASPNETCORE_ENVIRONMENT', 'ASPNETCORE_URLS', 'MarketHistory__EodhdApiToken', 'Broker__PlayMoneyOperatorKey') { continue }
         $value = if ($name -eq 'Services__StartOn') { $environment[$name] -replace ',market-history', '' } else { $environment[$name] }
         dotnet user-secrets set ($name -replace '__', ':') $value --project $project | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Keeping $name in the user secrets failed." }
@@ -170,7 +172,7 @@ try {
 } finally {
     # Put each variable back as it was.  One that wasn't set is removed, not left empty: PowerShell hands $null to .NET as
     # '', which .NET keeps as an empty variable, and every program started from this window afterwards would read it (an
-    # empty Broker__SimulatedFills stops every test server from starting).
+    # empty setting can stop every test server from starting).
     foreach ($name in $environment.Keys) {
         if ($null -eq $saved[$name]) { Remove-Item "Env:\$name" -ErrorAction SilentlyContinue }
         else { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }

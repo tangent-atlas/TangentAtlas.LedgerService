@@ -29,6 +29,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\TangentAtlas\TangentAtlas.csproj" />
+    <ProjectReference Include="..\TangentAtlas.Brokers\TangentAtlas.Brokers.csproj" />
+    <ProjectReference Include="..\TangentAtlas.Brokers.PlayMoney\TangentAtlas.Brokers.PlayMoney.csproj" />
   </ItemGroup>
 
   <ItemGroup>

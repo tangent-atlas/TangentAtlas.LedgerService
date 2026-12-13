@@ -1,0 +1,1296 @@
+﻿// <copyright file="PlayMoneyBook.cs" company="Tangent Atlas">
+//    Copyright © Tangent Atlas. All rights reserved.
+// </copyright>
+// <author>Donald Airey</author>
+namespace TangentAtlas.PlayMoney
+{
+    using System;
+    using System.Collections.Generic;
+    using System.Globalization;
+    using System.Linq;
+    using System.Security.Cryptography;
+    using System.Threading;
+    using System.Threading.Tasks;
+    using TangentAtlas.Brokers;
+    using TangentAtlas.PlayMoney.Storage;
+
+    /// <summary>
+    /// The Play Money Brokerage's books: its securities and their prices, its customers, accounts, orders and transactions, and
+    /// the rules a real broker keeps (the trading day, the cutoffs, enough cash, enough shares).  It is the broker itself, as
+    /// <see cref="IBroker"/> and <see cref="IPlayMoneyAccounts"/>, in one process; the Brokerage's service hosts it, and its
+    /// conformance tests run against it directly.  It knows nothing of the ledger.
+    /// </summary>
+    /// <remarks>
+    /// One lock guards everything; every operation is short and does no I/O.  Prices and the close come from outside (the price
+    /// engine, or a test): <see cref="SetPrice"/> moves a price, and
+    /// <see cref="CloseTheDay(DateOnly, IReadOnlyDictionary{string, decimal})"/> settles a day's market-on-close orders at its
+    /// real closes.
+    /// </remarks>
+    public sealed class PlayMoneyBook : IBroker, IPlayMoneyAccounts
+    {
+        private const string SequenceName = "Sequence";
+        private readonly Lock gate = new();
+        private readonly TimeProvider clock;
+        private readonly PlayMoneyOptions options;
+        private readonly TimeZoneInfo zone;
+        private readonly Dictionary<string, BrokerSecurity> securities = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Price> prices = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Customer> customersByKey = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Customer> customersById = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Account> accounts = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, StoredPreview> previews = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, DateTimeOffset> quoted = new(StringComparer.Ordinal);
+        private readonly HashSet<string> changedSecurities = new(StringComparer.Ordinal);
+        private readonly HashSet<string> changedPrices = new(StringComparer.Ordinal);
+        private readonly HashSet<string> changedCustomers = new(StringComparer.Ordinal);
+        private readonly HashSet<string> changedAccounts = new(StringComparer.Ordinal);
+        private readonly HashSet<Order> changedOrders = [];
+        private readonly List<TransactionRow> newTransactions = [];
+        private long sequence;
+
+        /// <summary>Initializes a new instance of the <see cref="PlayMoneyBook"/> class.</summary>
+        /// <param name="clock">The clock: the system's, or a test's.</param>
+        /// <param name="options">How it behaves.</param>
+        public PlayMoneyBook(TimeProvider clock, PlayMoneyOptions options)
+        {
+            ArgumentNullException.ThrowIfNull(clock);
+            ArgumentNullException.ThrowIfNull(options);
+            this.clock = clock;
+            this.options = options;
+            this.zone = TimeZoneInfo.FindSystemTimeZoneById(options.MarketTimeZone);
+            this.Limits = new BrokerLimits
+            {
+                OrderTypes = new HashSet<BrokerOrderType> { BrokerOrderType.Market, BrokerOrderType.MarketOnClose },
+                Durations = new HashSet<BrokerDuration> { BrokerDuration.Day },
+                MaximumOrdersPerRequest = options.MaximumOrdersPerRequest,
+                MaximumQuotesPerRequest = options.MaximumQuotesPerRequest,
+                MaximumDateRangeDays = options.MaximumDateRangeDays,
+                MarketTimeZone = options.MarketTimeZone,
+                MarketOnCloseCutoff = options.MarketOnCloseCutoff,
+                MarketClose = options.MarketClose,
+                KeepsClientOrderId = options.KeepsClientOrderId,
+                PreviewsAtBroker = options.PreviewsAtBroker,
+                TransactionRevisionDays = 0,
+                SettlementCurrency = options.SettlementCurrency,
+            };
+        }
+
+        /// <inheritdoc/>
+        public BrokerLimits Limits { get; }
+
+        /// <summary>Gets the Brokerage's day, in the market's time zone.</summary>
+        public DateOnly Today => this.LocalDate(this.clock.GetUtcNow());
+
+        /// <summary>Gets the time of day in the market's time zone.</summary>
+        public TimeOnly TimeOfDay => this.LocalTime(this.clock.GetUtcNow());
+
+        /// <summary>Gets a value indicating whether prices move now: a trading day, from the simulated open to the close.</summary>
+        public bool PricesMove
+        {
+            get
+            {
+                var now = this.clock.GetUtcNow();
+                return this.IsTradingTime(now) && this.LocalTime(now) >= this.options.SimulatedOpen;
+            }
+        }
+
+        /// <summary>Adds a security to the Brokerage's list, or replaces its description.</summary>
+        /// <param name="security">The security.</param>
+        public void AddSecurity(BrokerSecurity security)
+        {
+            ArgumentNullException.ThrowIfNull(security);
+            lock (this.gate)
+            {
+                if (!this.securities.TryGetValue(security.Id, out var known) || known != security)
+                {
+                    this.securities[security.Id] = security;
+                    this.changedSecurities.Add(security.Id);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Sets a security's close from the price feed, before the day: its last price and its close both become the close.  Unlike
+        /// the day's prices, a close is kept in the database.
+        /// </summary>
+        /// <param name="securityId">The security.</param>
+        /// <param name="close">The close.</param>
+        public void SetClose(string securityId, decimal close)
+        {
+            lock (this.gate)
+            {
+                if (this.securities.ContainsKey(securityId))
+                {
+                    this.prices[securityId] = new Price(close, close, this.clock.GetUtcNow(), BrokerQuoteKind.Close);
+                    this.changedPrices.Add(securityId);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Moves many prices at once (the price engine's tick).  Prices of securities the Brokerage doesn't list are ignored.  The
+        /// day's prices are not kept in the database: after a restart they start again from the close.
+        /// </summary>
+        /// <param name="lasts">The prices, by security.</param>
+        /// <param name="kind">Where they came from.</param>
+        public void SetPrices(IEnumerable<KeyValuePair<string, decimal>> lasts, BrokerQuoteKind kind)
+        {
+            ArgumentNullException.ThrowIfNull(lasts);
+            lock (this.gate)
+            {
+                this.MovePrices(lasts, kind);
+            }
+        }
+
+        /// <summary>Gets every security's last price.</summary>
+        /// <returns>The prices, by security.</returns>
+        public IReadOnlyList<KeyValuePair<string, decimal>> LastPrices()
+        {
+            lock (this.gate)
+            {
+                return this.prices.Select(p => new KeyValuePair<string, decimal>(p.Key, p.Value.Last)).ToList();
+            }
+        }
+
+        /// <summary>
+        /// Gets the securities someone cares about now: those held, those in open orders, and those quoted lately.  A real-time
+        /// feed asks only for these.
+        /// </summary>
+        /// <param name="quotedSince">How recently a quote must have been asked for.</param>
+        /// <returns>The securities.</returns>
+        public IReadOnlySet<string> WatchedSecurities(DateTimeOffset quotedSince)
+        {
+            lock (this.gate)
+            {
+                var watched = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var account in this.accounts.Values)
+                {
+                    watched.UnionWith(account.Positions.Keys);
+                    watched.UnionWith(account.Orders.Where(o => o.IsOpen).Select(o => o.SecurityId));
+                }
+
+                watched.UnionWith(this.quoted.Where(q => q.Value >= quotedSince).Select(q => q.Key));
+                return watched;
+            }
+        }
+
+        /// <summary>Says whether a day is a trading day (not a weekend or a holiday).</summary>
+        /// <param name="day">The day.</param>
+        /// <returns>True if it is.</returns>
+        public bool IsTradingDay(DateOnly day) => day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) && !this.options.Holidays.Contains(day);
+
+        /// <summary>
+        /// Moves a security's price, now.  Inside the trading day, market orders waiting for a price fill at it.
+        /// </summary>
+        /// <param name="securityId">The security.</param>
+        /// <param name="last">The price.</param>
+        public void SetPrice(string securityId, decimal last)
+        {
+            lock (this.gate)
+            {
+                if (!this.securities.ContainsKey(securityId))
+                {
+                    throw new ArgumentException($"There is no security {securityId}.", nameof(securityId));
+                }
+
+                this.MovePrices([new KeyValuePair<string, decimal>(securityId, last)], BrokerQuoteKind.Simulated);
+            }
+        }
+
+        /// <summary>
+        /// Settles the day: each working market-on-close order fills at its security's last price, which becomes the close; every
+        /// other day order still open expires.  Without the real closes (no feed), the made-up last price is the close.
+        /// </summary>
+        public void CloseTheDay()
+        {
+            lock (this.gate)
+            {
+                foreach (var (securityId, price) in this.prices.ToList())
+                {
+                    this.prices[securityId] = price with { Close = price.Last };
+                    this.changedPrices.Add(securityId);
+                }
+
+                this.Settle(this.Today);
+            }
+        }
+
+        /// <summary>
+        /// Settles a day at its real closes (founder, December 12: market-on-close orders fill at the real close, never at a made-up
+        /// price): each security with a close is priced at it, stamped at the day's close, and the day's orders are settled at
+        /// those prices.  A security with no close that day keeps its last price.
+        /// </summary>
+        /// <param name="day">The day, in the market's time zone.</param>
+        /// <param name="closes">The day's real closes, by security.</param>
+        public void CloseTheDay(DateOnly day, IReadOnlyDictionary<string, decimal> closes)
+        {
+            ArgumentNullException.ThrowIfNull(closes);
+            lock (this.gate)
+            {
+                var local = day.ToDateTime(this.options.MarketClose);
+                var at = new DateTimeOffset(local, this.zone.GetUtcOffset(local));
+                foreach (var (securityId, close) in closes)
+                {
+                    if (close > 0m && this.securities.ContainsKey(securityId))
+                    {
+                        this.prices[securityId] = new Price(close, close, at, BrokerQuoteKind.Close);
+                        this.changedPrices.Add(securityId);
+                    }
+                }
+
+                this.Settle(day);
+            }
+        }
+
+        /// <summary>
+        /// The earliest day whose close has passed with orders entered on it still open: the day to settle.  A Brokerage that wasn't
+        /// running at the close, or restarted since, settles that day when it next runs, however late, at that day's real closes.
+        /// </summary>
+        /// <returns>The day, or null when every past day is settled.</returns>
+        public DateOnly? UnsettledDay()
+        {
+            lock (this.gate)
+            {
+                var now = this.clock.GetUtcNow();
+                var today = this.LocalDate(now);
+                var afterTheClose = this.LocalTime(now) >= this.options.MarketClose;
+                return this.accounts.Values
+                    .SelectMany(account => account.Orders)
+                    .Where(order => order.IsOpen && (order.Type == BrokerOrderType.MarketOnClose || order.Duration == BrokerDuration.Day))
+                    .Select(order => this.LocalDate(order.EnteredAt))
+                    .Where(day => day < today || (day == today && afterTheClose))
+                    .Order()
+                    .Cast<DateOnly?>()
+                    .FirstOrDefault();
+            }
+        }
+
+        /// <summary>Pays a cash dividend to every account holding the security.</summary>
+        /// <param name="securityId">The security.</param>
+        /// <param name="perShare">The dividend per share.</param>
+        public void PayDividend(string securityId, decimal perShare)
+        {
+            lock (this.gate)
+            {
+                var now = this.clock.GetUtcNow();
+                foreach (var account in this.accounts.Values)
+                {
+                    if (account.Positions.TryGetValue(securityId, out var held) && held > 0)
+                    {
+                        var amount = Math.Round(held * perShare, 2, MidpointRounding.ToEven);
+                        account.Cash += amount;
+                        this.Record(account, this.NewTransaction(BrokerTransactionKind.Dividend, now, securityId, 0, amount, null, Invariant($"Dividend of {perShare} a share on {held} {this.Symbol(securityId)}")), null);
+                    }
+                }
+            }
+        }
+
+        /// <summary>Splits a security: each share becomes <paramref name="ratio"/> shares; a fraction left over is paid in cash.</summary>
+        /// <param name="securityId">The security.</param>
+        /// <param name="ratio">New shares per old share (one half for a one-for-two reverse split).</param>
+        public void Split(string securityId, decimal ratio)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ratio);
+            lock (this.gate)
+            {
+                var now = this.clock.GetUtcNow();
+                if (this.prices.TryGetValue(securityId, out var price))
+                {
+                    this.prices[securityId] = price with { Last = price.Last / ratio, Close = price.Close / ratio, Time = now };
+                    this.changedPrices.Add(securityId);
+                }
+
+                var newPrice = this.prices.TryGetValue(securityId, out var split) ? split.Last : 0m;
+                foreach (var account in this.accounts.Values)
+                {
+                    if (account.Positions.TryGetValue(securityId, out var held) && held > 0)
+                    {
+                        var exact = held * ratio;
+                        var whole = Math.Floor(exact);
+                        var cashInLieu = Math.Round((exact - whole) * newPrice, 2, MidpointRounding.ToEven);
+                        account.SetPosition(securityId, whole);
+                        account.Cash += cashInLieu;
+                        this.Record(account, this.NewTransaction(BrokerTransactionKind.Split, now, securityId, whole - held, cashInLieu, null, Invariant($"Split {ratio} for 1: {held} {this.Symbol(securityId)} became {whole}")), null);
+                    }
+                }
+            }
+        }
+
+        /// <summary>Tells an account to misbehave once (broker-design.md §10).</summary>
+        /// <param name="account">The account.</param>
+        /// <param name="misbehavior">How.</param>
+        public void Misbehave(BrokerAccountId account, PlayMoneyMisbehavior misbehavior)
+        {
+            ArgumentNullException.ThrowIfNull(account);
+            lock (this.gate)
+            {
+                if (!this.accounts.TryGetValue(account.Number, out var found))
+                {
+                    throw new ArgumentException($"There is no account {account.Number}.", nameof(account));
+                }
+
+                if (misbehavior == PlayMoneyMisbehavior.ExpireSignIn)
+                {
+                    this.customersById[found.CustomerId].TokenHash = Hash(NewToken());
+                    this.changedCustomers.Add(found.CustomerId);
+                }
+                else
+                {
+                    found.Misbehaviors.Add(misbehavior);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Takes the rows changed since the last call, for the store to save.  Rows are taken under the lock, so saving them in the
+        /// order taken keeps the database in the order things happened.
+        /// </summary>
+        /// <returns>The changed rows.</returns>
+        public PlayMoneySnapshot TakeChanges()
+        {
+            lock (this.gate)
+            {
+                var positions = new List<PositionRow>();
+                var accounts = new List<AccountRow>();
+                foreach (var number in this.changedAccounts)
+                {
+                    var account = this.accounts[number];
+                    accounts.Add(new AccountRow(account.Number, account.Name, account.CustomerId, account.Cash, account.IsMargin, account.MarginLimit));
+                    positions.AddRange(account.Positions.Select(p => new PositionRow(number, p.Key, p.Value)));
+                    positions.AddRange(account.RemovedPositions.Where(s => !account.Positions.ContainsKey(s)).Select(s => new PositionRow(number, s, 0m)));
+                    account.RemovedPositions.Clear();
+                }
+
+                var changes = new PlayMoneySnapshot(
+                    this.changedSecurities.Select(id => this.securities[id]).Select(s => new SecurityRow(s.Id, s.Symbol, s.Name, (int)s.Kind, s.Exchange, s.Currency)).ToList(),
+                    this.changedPrices.Select(id => (Id: id, Price: this.prices[id])).Select(p => new PriceRow(p.Id, p.Price.Last, p.Price.Close, p.Price.Time)).ToList(),
+                    this.changedCustomers.Select(id => this.customersById[id]).Select(c => new CustomerRow(c.Id, c.Key, c.TokenHash)).ToList(),
+                    accounts,
+                    positions,
+                    this.changedOrders.Select(o => new OrderRow(o.OrderId, o.AccountNumber, o.ClientOrderId, o.SecurityId, (int)o.Side, o.Quantity, (int)o.Type, (int)o.Duration, (int)o.Status, o.EnteredAt, o.Reason, o.FillPartly)).ToList(),
+                    this.changedOrders.SelectMany(o => o.Executions.Select(e => new ExecutionRow(e.ExecutionId, o.OrderId, e.Quantity, e.Price, e.Time))).ToList(),
+                    [.. this.newTransactions],
+                    [new CounterRow(SequenceName, this.sequence)]);
+                this.changedSecurities.Clear();
+                this.changedPrices.Clear();
+                this.changedCustomers.Clear();
+                this.changedAccounts.Clear();
+                this.changedOrders.Clear();
+                this.newTransactions.Clear();
+                return changes;
+            }
+        }
+
+        /// <summary>Loads the books from the store's rows.  Only an empty book can be loaded.</summary>
+        /// <param name="rows">Every row.</param>
+        public void Restore(PlayMoneySnapshot rows)
+        {
+            ArgumentNullException.ThrowIfNull(rows);
+            lock (this.gate)
+            {
+                if (this.securities.Count + this.customersById.Count + this.accounts.Count > 0)
+                {
+                    throw new InvalidOperationException("Only an empty book can be loaded.");
+                }
+
+                foreach (var row in rows.Securities)
+                {
+                    this.securities.Add(row.SecurityId, new BrokerSecurity(row.SecurityId, row.Symbol, row.Name, (BrokerSecurityKind)row.Kind, row.Exchange, row.Currency));
+                }
+
+                foreach (var row in rows.Prices)
+                {
+                    this.prices.Add(row.SecurityId, new Price(row.Last, row.Close, row.Time, BrokerQuoteKind.Close));
+                }
+
+                foreach (var row in rows.Customers)
+                {
+                    var customer = new Customer(row.CustomerId, row.CustomerKey) { TokenHash = row.TokenHash };
+                    this.customersById.Add(customer.Id, customer);
+                    this.customersByKey.Add(customer.Key, customer);
+                }
+
+                foreach (var row in rows.Accounts)
+                {
+                    this.accounts.Add(row.AccountNumber, new Account(row.AccountNumber, row.Name, row.CustomerId) { Cash = row.Cash, IsMargin = row.IsMargin, MarginLimit = row.MarginLimit });
+                }
+
+                foreach (var row in rows.Positions.Where(p => p.Quantity != 0))
+                {
+                    this.accounts[row.AccountNumber].Positions[row.SecurityId] = row.Quantity;
+                }
+
+                var executions = rows.Executions.ToLookup(e => e.OrderId, StringComparer.Ordinal);
+                foreach (var row in rows.Orders.OrderBy(o => o.EnteredAt).ThenBy(o => o.OrderId.Length).ThenBy(o => o.OrderId, StringComparer.Ordinal))
+                {
+                    var request = new BrokerOrderRequest(row.ClientOrderId, row.SecurityId, (BrokerSide)row.Side, row.Quantity, (BrokerOrderType)row.Type, (BrokerDuration)row.Duration);
+                    var order = new Order(row.OrderId, row.AccountNumber, request, row.EnteredAt) { Status = (BrokerOrderStatus)row.Status, Reason = row.Reason, FillPartly = row.FillPartly };
+                    order.Executions.AddRange(executions[row.OrderId].OrderBy(e => e.Time).ThenBy(e => e.ExecutionId.Length).ThenBy(e => e.ExecutionId, StringComparer.Ordinal).Select(e => new BrokerExecution(e.ExecutionId, e.Quantity, e.Price, e.Time)));
+                    this.accounts[row.AccountNumber].Orders.Add(order);
+                }
+
+                foreach (var row in rows.Transactions.OrderBy(t => t.Time).ThenBy(t => t.TransactionId.Length).ThenBy(t => t.TransactionId, StringComparer.Ordinal))
+                {
+                    var account = this.accounts[row.AccountNumber];
+                    var transaction = new BrokerTransaction(row.TransactionId, (BrokerTransactionKind)row.Kind, row.TradeDate, row.SettlementDate, row.SecurityId, row.Quantity, row.Amount, row.Fees, row.OrderId, row.Description, row.Time);
+                    account.Transactions.Add(transaction);
+                    if (row.RequestKey is not null)
+                    {
+                        account.Requests.Add(row.RequestKey, transaction);
+                    }
+                }
+
+                this.sequence = rows.Counters.FirstOrDefault(c => c.Name == SequenceName)?.Value ?? 0;
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<BrokerConnection> OpenCustomerAsync(string customerKey, CancellationToken cancellationToken)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(customerKey);
+            lock (this.gate)
+            {
+                if (!this.customersByKey.TryGetValue(customerKey, out var customer))
+                {
+                    customer = new Customer(this.NextId("C"), customerKey);
+                    this.customersByKey.Add(customerKey, customer);
+                    this.customersById.Add(customer.Id, customer);
+                }
+
+                // Each sign-in is a new token; the Brokerage keeps only its hash, and the one before stops working.
+                var token = NewToken();
+                customer.TokenHash = Hash(token);
+                this.changedCustomers.Add(customer.Id);
+                return Task.FromResult(new BrokerConnection(customer.Id, token));
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<BrokerAccount> OpenAccountAsync(BrokerConnection connection, BrokerAccountId account, string name, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(account);
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+            lock (this.gate)
+            {
+                var customer = this.Authenticate(connection);
+                if (this.accounts.TryGetValue(account.Number, out var existing))
+                {
+                    if (existing.CustomerId != customer.Id)
+                    {
+                        throw Refused($"The account number {account.Number} is taken.");
+                    }
+                }
+                else
+                {
+                    existing = new Account(account.Number, name, customer.Id);
+                    this.accounts.Add(account.Number, existing);
+                    this.changedAccounts.Add(existing.Number);
+                }
+
+                return Task.FromResult(this.Describe(existing));
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<BrokerAccount> SetMarginAsync(BrokerConnection connection, BrokerAccountId account, bool isMargin, decimal marginLimit, CancellationToken cancellationToken)
+        {
+            lock (this.gate)
+            {
+                var found = this.Find(connection, account);
+                if (marginLimit < 0)
+                {
+                    throw Refused("A margin limit can't be less than zero.");
+                }
+
+                if (!isMargin && marginLimit != 0)
+                {
+                    throw Refused("A cash account has no margin limit.");
+                }
+
+                if (found.Cash < -marginLimit)
+                {
+                    throw Refused(Invariant($"The account owes {-found.Cash}: its margin limit can't be less."));
+                }
+
+                found.IsMargin = isMargin;
+                found.MarginLimit = marginLimit;
+                this.changedAccounts.Add(found.Number);
+                return Task.FromResult(this.Describe(found));
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<BrokerTransaction> MoveCashAsync(BrokerConnection connection, BrokerAccountId account, string requestKey, decimal amount, CancellationToken cancellationToken)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(requestKey);
+            lock (this.gate)
+            {
+                var found = this.Find(connection, account);
+                if (found.Requests.TryGetValue(requestKey, out var done))
+                {
+                    return Task.FromResult(done);
+                }
+
+                if (amount == 0)
+                {
+                    throw Refused("The amount must not be zero.");
+                }
+
+                if (amount < 0 && -amount > found.Cash + found.MarginLimit)
+                {
+                    throw Refused(Invariant($"Withdrawing {-amount} but {found.Cash + found.MarginLimit} is available (the cash is {found.Cash})."));
+                }
+
+                var now = this.clock.GetUtcNow();
+                found.Cash += amount;
+                var kind = amount > 0 ? BrokerTransactionKind.Deposit : BrokerTransactionKind.Withdrawal;
+                var transaction = this.NewTransaction(kind, now, null, 0, amount, null, amount > 0 ? "Deposit" : "Withdrawal");
+                this.Record(found, transaction, requestKey);
+                return Answer(found, transaction);
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<BrokerTransaction> MoveSharesAsync(BrokerConnection connection, BrokerAccountId account, string requestKey, string securityId, decimal quantity, CancellationToken cancellationToken)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(requestKey);
+            lock (this.gate)
+            {
+                var found = this.Find(connection, account);
+                if (found.Requests.TryGetValue(requestKey, out var done))
+                {
+                    return Task.FromResult(done);
+                }
+
+                if (!this.securities.ContainsKey(securityId))
+                {
+                    throw Refused($"There is no security {securityId}.");
+                }
+
+                if (quantity == 0 || quantity != Math.Truncate(quantity))
+                {
+                    throw Refused("Shares move in whole numbers, not zero.");
+                }
+
+                var held = found.Held(securityId);
+                if (held + quantity < 0)
+                {
+                    throw Refused(Invariant($"Moving out {-quantity} {this.Symbol(securityId)} but {held} are held."));
+                }
+
+                var now = this.clock.GetUtcNow();
+                found.SetPosition(securityId, held + quantity);
+                var kind = quantity > 0 ? BrokerTransactionKind.SharesIn : BrokerTransactionKind.SharesOut;
+                var transaction = this.NewTransaction(kind, now, securityId, quantity, 0, null, Invariant($"{(quantity > 0 ? "Received" : "Delivered")} {Math.Abs(quantity)} {this.Symbol(securityId)}"));
+                this.Record(found, transaction, requestKey);
+                return Answer(found, transaction);
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<IReadOnlyList<BrokerAccount>> GetAccountsAsync(BrokerConnection connection, CancellationToken cancellationToken)
+        {
+            lock (this.gate)
+            {
+                var customer = this.Authenticate(connection);
+                IReadOnlyList<BrokerAccount> found = this.accounts.Values.Where(a => a.CustomerId == customer.Id).OrderBy(a => a.Number, StringComparer.Ordinal).Select(this.Describe).ToList();
+                return Task.FromResult(found);
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<BrokerAccountState> GetAccountStateAsync(BrokerConnection connection, BrokerAccountId account, CancellationToken cancellationToken)
+        {
+            lock (this.gate)
+            {
+                var found = this.Find(connection, account);
+                var positions = found.Positions.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => new BrokerPosition(p.Key, p.Value)).ToList();
+                return Answer(found, new BrokerAccountState(account, this.clock.GetUtcNow(), found.Cash, positions));
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<BrokerPage<BrokerTransaction>> GetTransactionsAsync(BrokerConnection connection, BrokerAccountId account, BrokerDateRange range, string? pageToken, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(range);
+            lock (this.gate)
+            {
+                var found = this.Find(connection, account);
+                this.CheckRange(range);
+                var items = found.Transactions.Where(t => range.Contains(t.TradeDate)).ToList();
+                return Answer(found, this.Page(items, pageToken));
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<BrokerPage<BrokerOrder>> GetOrdersAsync(BrokerConnection connection, BrokerAccountId account, BrokerDateRange range, string? pageToken, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(range);
+            lock (this.gate)
+            {
+                var found = this.Find(connection, account);
+                this.CheckRange(range);
+                var items = found.Orders.Where(o => range.Contains(this.LocalDate(o.EnteredAt))).Select(this.Describe).ToList();
+                return Answer(found, this.Page(items, pageToken));
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<IReadOnlyList<BrokerPreview>> PreviewAsync(BrokerConnection connection, BrokerAccountId account, IReadOnlyList<BrokerOrderRequest> orders, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(orders);
+            lock (this.gate)
+            {
+                var found = this.Find(connection, account);
+                this.CheckCount(orders.Count);
+                var now = this.clock.GetUtcNow();
+                var pending = Pending.Of(found, this.prices);
+                var answers = new List<BrokerPreview>(orders.Count);
+                foreach (var request in orders)
+                {
+                    var refusals = this.Check(found, request, pending, now);
+                    var price = this.prices.TryGetValue(request.SecurityId, out var p) ? p.Last : 0m;
+                    var amount = request.Side == BrokerSide.Buy ? -request.Quantity * price : request.Quantity * price;
+                    if (refusals.Count == 0)
+                    {
+                        pending.Add(request, price);
+                    }
+
+                    string? previewId = null;
+                    var expiresAt = now + this.options.PreviewLifetime;
+                    if (this.options.PreviewsAtBroker)
+                    {
+                        previewId = this.NextId("PV");
+                        this.previews.Add(previewId, new StoredPreview(found.Number, request, refusals.Count == 0, expiresAt));
+                    }
+
+                    answers.Add(new BrokerPreview(request, refusals, [], amount, 0m, previewId, expiresAt));
+                }
+
+                return Answer<IReadOnlyList<BrokerPreview>>(found, answers);
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<IReadOnlyList<BrokerPlacement>> PlaceAsync(BrokerConnection connection, BrokerAccountId account, IReadOnlyList<BrokerPreview> approved, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(approved);
+            lock (this.gate)
+            {
+                var found = this.Find(connection, account);
+                this.CheckCount(approved.Count);
+                var now = this.clock.GetUtcNow();
+                var answers = new List<BrokerPlacement>(approved.Count);
+                foreach (var preview in approved)
+                {
+                    answers.Add(this.Place(found, preview, now));
+                }
+
+                return Answer<IReadOnlyList<BrokerPlacement>>(found, answers);
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<BrokerCancellation> CancelAsync(BrokerConnection connection, BrokerAccountId account, string orderId, CancellationToken cancellationToken)
+        {
+            lock (this.gate)
+            {
+                var found = this.Find(connection, account);
+                var order = found.Orders.Find(o => o.OrderId == orderId) ?? throw Refused($"There is no order {orderId} in account {found.Number}.");
+                var now = this.clock.GetUtcNow();
+                BrokerCancellation answer;
+                if (!order.IsOpen)
+                {
+                    answer = new BrokerCancellation(order.OrderId, order.Status, $"The order is already {order.Status}.");
+                }
+                else if (order.Type == BrokerOrderType.MarketOnClose && this.IsTradingDay(now) && this.LocalTime(now) >= this.options.MarketOnCloseCutoff)
+                {
+                    answer = new BrokerCancellation(order.OrderId, order.Status, Invariant($"Market-on-close orders can't be cancelled after {this.options.MarketOnCloseCutoff:h:mm tt}."));
+                }
+                else
+                {
+                    order.Status = BrokerOrderStatus.Cancelled;
+                    this.changedOrders.Add(order);
+                    answer = new BrokerCancellation(order.OrderId, order.Status, null);
+                }
+
+                return Answer(found, answer);
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<IReadOnlyList<BrokerSecurity>> FindSecuritiesAsync(BrokerConnection connection, string search, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(search);
+            lock (this.gate)
+            {
+                this.Authenticate(connection);
+                var term = search.Trim();
+                if (term.Length == 0)
+                {
+                    return Task.FromResult<IReadOnlyList<BrokerSecurity>>([]);
+                }
+
+                IReadOnlyList<BrokerSecurity> found = this.securities.Values
+                    .Select(s => (Security: s, Rank: Rank(s, term)))
+                    .Where(x => x.Rank < 3)
+                    .OrderBy(x => x.Rank).ThenBy(x => x.Security.Symbol, StringComparer.Ordinal)
+                    .Take(20)
+                    .Select(x => x.Security)
+                    .ToList();
+                return Task.FromResult(found);
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<IReadOnlyList<BrokerQuote>> GetQuotesAsync(BrokerConnection connection, IReadOnlyCollection<string> securityIds, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(securityIds);
+            lock (this.gate)
+            {
+                this.Authenticate(connection);
+                if (securityIds.Count > this.options.MaximumQuotesPerRequest)
+                {
+                    throw Refused(Invariant($"At most {this.options.MaximumQuotesPerRequest} securities a request."));
+                }
+
+                var now = this.clock.GetUtcNow();
+                foreach (var id in securityIds)
+                {
+                    if (this.securities.ContainsKey(id))
+                    {
+                        this.quoted[id] = now;
+                    }
+                }
+
+                IReadOnlyList<BrokerQuote> found = securityIds
+                    .Where(id => this.securities.ContainsKey(id) && this.prices.ContainsKey(id))
+                    .Select(id => this.Quote(id))
+                    .ToList();
+                return Task.FromResult(found);
+            }
+        }
+
+        private static TransactionRow ToRow(string accountNumber, BrokerTransaction transaction, string? requestKey) => new(
+            transaction.TransactionId,
+            accountNumber,
+            (int)transaction.Kind,
+            transaction.TradeDate,
+            transaction.SettlementDate,
+            transaction.SecurityId,
+            transaction.Quantity,
+            transaction.Amount,
+            transaction.Fees,
+            transaction.OrderId,
+            transaction.Description,
+            transaction.Time,
+            requestKey);
+
+        private static string NewToken() => Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+
+        private static string Hash(string token) => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)));
+
+        private static BrokerException Refused(string reason) => new(new BrokerFailure(BrokerFailureKind.Refused, reason));
+
+        private static string Invariant(FormattableString text) => FormattableString.Invariant(text);
+
+        private static Task<T> Answer<T>(Account account, T answer)
+        {
+            if (account.Take(PlayMoneyMisbehavior.LoseNextAnswer))
+            {
+                throw new BrokerException(new BrokerFailure(BrokerFailureKind.Unknown, "The answer was lost, on request, for testing."));
+            }
+
+            return Task.FromResult(answer);
+        }
+
+        private static int Rank(BrokerSecurity security, string term)
+        {
+            if (string.Equals(security.Symbol, term, StringComparison.OrdinalIgnoreCase))
+            {
+                return 0;
+            }
+
+            if (security.Symbol.StartsWith(term, StringComparison.OrdinalIgnoreCase))
+            {
+                return 1;
+            }
+
+            return security.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ? 2 : 3;
+        }
+
+        private BrokerPlacement Place(Account account, BrokerPreview preview, DateTimeOffset now)
+        {
+            var request = preview.Request;
+            if (this.options.KeepsClientOrderId && account.Orders.Find(o => o.ClientOrderId == request.ClientOrderId) is { } already)
+            {
+                return new BrokerPlacement(request.ClientOrderId, already.OrderId, null);
+            }
+
+            if (this.options.PreviewsAtBroker)
+            {
+                if (preview.PreviewId is null || !this.previews.TryGetValue(preview.PreviewId, out var stored) || stored.AccountNumber != account.Number || stored.Request != request)
+                {
+                    return Failed(request, "The order was not previewed here.");
+                }
+
+                if (stored.Used)
+                {
+                    return Failed(request, "The preview has already been placed.");
+                }
+
+                if (!stored.Accepted)
+                {
+                    return Failed(request, "The preview refused the order.");
+                }
+
+                if (now > stored.ExpiresAt)
+                {
+                    return Failed(request, "The preview has expired; preview the order again.");
+                }
+
+                stored.Used = true;
+            }
+
+            var refusals = this.Check(account, request, Pending.Of(account, this.prices), now);
+            if (refusals.Count > 0)
+            {
+                return Failed(request, string.Join(" ", refusals));
+            }
+
+            var order = new Order(this.NextId("PM"), account.Number, request, now);
+            account.Orders.Add(order);
+            this.changedOrders.Add(order);
+            if (account.Take(PlayMoneyMisbehavior.RejectNextOrder))
+            {
+                order.Status = BrokerOrderStatus.Rejected;
+                order.Reason = "Rejected on request, for testing.";
+            }
+            else if (account.Take(PlayMoneyMisbehavior.FillNextOrderPartly))
+            {
+                order.FillPartly = true;
+            }
+
+            if (order.IsOpen && order.Type == BrokerOrderType.Market && this.LocalTime(now) >= this.options.SimulatedOpen && this.prices.TryGetValue(order.SecurityId, out var price))
+            {
+                this.Fill(account, order, order.FillPartly ? Math.Floor(order.Quantity / 2) : order.Quantity, price.Last, now);
+                if (order.IsOpen)
+                {
+                    order.Status = BrokerOrderStatus.Expired;
+                }
+            }
+
+            return new BrokerPlacement(request.ClientOrderId, order.OrderId, null);
+
+            static BrokerPlacement Failed(BrokerOrderRequest request, string reason) => new(request.ClientOrderId, null, new BrokerFailure(BrokerFailureKind.Refused, reason));
+        }
+
+        private List<string> Check(Account account, BrokerOrderRequest request, Pending pending, DateTimeOffset now)
+        {
+            var refusals = new List<string>();
+            if (!this.securities.TryGetValue(request.SecurityId, out var security))
+            {
+                refusals.Add($"There is no security {request.SecurityId}.");
+                return refusals;
+            }
+
+            if (request.Quantity <= 0 || request.Quantity != Math.Truncate(request.Quantity))
+            {
+                refusals.Add("The quantity must be a whole number of shares, more than none.");
+            }
+
+            if (request.Side is not (BrokerSide.Buy or BrokerSide.Sell))
+            {
+                refusals.Add("Short sales are not offered.");
+            }
+
+            if (!this.Limits.OrderTypes.Contains(request.Type))
+            {
+                refusals.Add($"{request.Type} orders are not offered.");
+            }
+
+            if (!this.Limits.Durations.Contains(request.Duration))
+            {
+                refusals.Add($"{request.Duration} orders are not offered.");
+            }
+
+            if (!this.IsTradingDay(now))
+            {
+                refusals.Add("The market is closed today.");
+            }
+            else if (this.LocalTime(now) >= this.options.MarketClose)
+            {
+                refusals.Add(Invariant($"The market closed at {this.options.MarketClose:h:mm tt}."));
+            }
+            else if (request.Type == BrokerOrderType.MarketOnClose && this.LocalTime(now) >= this.options.MarketOnCloseCutoff)
+            {
+                refusals.Add(Invariant($"Market-on-close orders are taken until {this.options.MarketOnCloseCutoff:h:mm tt}."));
+            }
+
+            if (!this.prices.TryGetValue(request.SecurityId, out var price))
+            {
+                refusals.Add($"There is no price for {security.Symbol}.");
+                return refusals;
+            }
+
+            if (refusals.Count > 0)
+            {
+                return refusals;
+            }
+
+            if (request.Side == BrokerSide.Sell)
+            {
+                var available = account.Held(request.SecurityId) - pending.Selling(request.SecurityId);
+                if (request.Quantity > available)
+                {
+                    refusals.Add(Invariant($"Selling {request.Quantity} {security.Symbol}, but {available} are held and not already being sold."));
+                }
+            }
+            else
+            {
+                var cost = request.Quantity * price.Last;
+                var available = account.Cash + account.MarginLimit - pending.Spending + (this.options.SpendSameDayProceeds ? pending.Proceeds : 0m);
+                if (cost > available)
+                {
+                    refusals.Add(Invariant($"Buying {request.Quantity} {security.Symbol} costs about {cost:0.00}, but {available:0.00} is available."));
+                }
+            }
+
+            return refusals;
+        }
+
+        private void Settle(DateOnly day)
+        {
+            var now = this.clock.GetUtcNow();
+            foreach (var account in this.accounts.Values)
+            {
+                // Sales first, so their proceeds can pay for the purchases (unless the strict setting says not); a purchase
+                // the account can't pay for at the closing price is rejected, never left to overdraw it.  Only the day's own
+                // orders: one entered since (a later day's) waits for its own close.
+                var proceeds = 0m;
+                foreach (var order in account.Orders.Where(o => o.IsOpen && this.LocalDate(o.EnteredAt) <= day).OrderBy(o => o.Side == BrokerSide.Buy ? 1 : 0).ToList())
+                {
+                    if (order.Type == BrokerOrderType.MarketOnClose && this.prices.TryGetValue(order.SecurityId, out var price))
+                    {
+                        var quantity = order.FillPartly ? Math.Floor(order.Quantity / 2) : order.Quantity;
+                        var available = account.Cash + account.MarginLimit - (this.options.SpendSameDayProceeds ? 0m : proceeds);
+                        if (order.Side == BrokerSide.Buy && quantity * price.Last > available)
+                        {
+                            order.Status = BrokerOrderStatus.Rejected;
+                            order.Reason = Invariant($"Buying {quantity} {this.Symbol(order.SecurityId)} at the close costs {quantity * price.Last:0.00}, but {available:0.00} is available{(account.IsMargin ? ", with the margin limit" : string.Empty)}.");
+                            this.changedOrders.Add(order);
+                        }
+                        else if (quantity > 0)
+                        {
+                            var before = account.Cash;
+                            this.Fill(account, order, quantity, price.Last, now);
+                            proceeds += Math.Max(0m, account.Cash - before);
+                        }
+                    }
+
+                    if (order.IsOpen && order.Duration == BrokerDuration.Day)
+                    {
+                        order.Status = BrokerOrderStatus.Expired;
+                        this.changedOrders.Add(order);
+                    }
+                }
+            }
+        }
+
+        private void Fill(Account account, Order order, decimal quantity, decimal price, DateTimeOffset now)
+        {
+            var signed = order.Side == BrokerSide.Buy ? quantity : -quantity;
+            var amount = -signed * price;
+            account.SetPosition(order.SecurityId, account.Held(order.SecurityId) + signed);
+            account.Cash += amount;
+            order.Executions.Add(new BrokerExecution(this.NextId("EX"), quantity, price, now));
+            order.Status = order.FilledQuantity >= order.Quantity ? BrokerOrderStatus.Filled : BrokerOrderStatus.PartlyFilled;
+            var verb = order.Side == BrokerSide.Buy ? "Bought" : "Sold";
+            this.changedOrders.Add(order);
+            this.Record(account, this.NewTransaction(BrokerTransactionKind.Trade, now, order.SecurityId, signed, amount, order.OrderId, Invariant($"{verb} {quantity} {this.Symbol(order.SecurityId)} at {price:0.00####}")), null);
+        }
+
+        private void Record(Account account, BrokerTransaction transaction, string? requestKey)
+        {
+            account.Transactions.Add(transaction);
+            if (requestKey is not null)
+            {
+                account.Requests.Add(requestKey, transaction);
+            }
+
+            this.changedAccounts.Add(account.Number);
+            this.newTransactions.Add(ToRow(account.Number, transaction, requestKey));
+        }
+
+        private BrokerTransaction NewTransaction(BrokerTransactionKind kind, DateTimeOffset now, string? securityId, decimal quantity, decimal amount, string? orderId, string description)
+        {
+            var day = this.LocalDate(now);
+            return new BrokerTransaction(this.NextId("TX"), kind, day, day, securityId, quantity, amount, 0m, orderId, description, now);
+        }
+
+        private Customer Authenticate(BrokerConnection connection)
+        {
+            ArgumentNullException.ThrowIfNull(connection);
+            if (!this.customersById.TryGetValue(connection.CustomerId, out var customer) || !CryptographicOperations.FixedTimeEquals(Convert.FromHexString(customer.TokenHash), Convert.FromHexString(Hash(connection.Credential ?? string.Empty))))
+            {
+                throw new BrokerException(new BrokerFailure(BrokerFailureKind.NeedsSignIn, "The sign-in has run out; sign in again."));
+            }
+
+            return customer;
+        }
+
+        private Account Find(BrokerConnection connection, BrokerAccountId account)
+        {
+            ArgumentNullException.ThrowIfNull(account);
+            var customer = this.Authenticate(connection);
+            if (!this.accounts.TryGetValue(account.Number, out var found) || found.CustomerId != customer.Id)
+            {
+                throw Refused($"There is no account {account.Number}.");
+            }
+
+            if (found.Take(PlayMoneyMisbehavior.TooManyRequests))
+            {
+                throw new BrokerException(new BrokerFailure(BrokerFailureKind.TryLater, "Too many requests.", this.options.RetryAfter));
+            }
+
+            if (found.Take(PlayMoneyMisbehavior.Unavailable))
+            {
+                throw new BrokerException(new BrokerFailure(BrokerFailureKind.TryLater, "The Brokerage is unavailable."));
+            }
+
+            return found;
+        }
+
+        private BrokerPage<T> Page<T>(List<T> items, string? pageToken)
+        {
+            var start = 0;
+            if (pageToken is not null && (!int.TryParse(pageToken, NumberStyles.None, CultureInfo.InvariantCulture, out start) || start > items.Count))
+            {
+                throw Refused("The page token is not one this Brokerage gave.");
+            }
+
+            var page = items.Skip(start).Take(this.options.PageSize).ToList();
+            var next = start + page.Count < items.Count ? (start + page.Count).ToString(CultureInfo.InvariantCulture) : null;
+            return new BrokerPage<T>(page, next);
+        }
+
+        private void CheckRange(BrokerDateRange range)
+        {
+            if (range.Days < 1 || range.Days > this.options.MaximumDateRangeDays)
+            {
+                throw Refused(Invariant($"A date range is 1 to {this.options.MaximumDateRangeDays} days."));
+            }
+        }
+
+        private void CheckCount(int count)
+        {
+            if (count > this.options.MaximumOrdersPerRequest)
+            {
+                throw Refused(Invariant($"At most {this.options.MaximumOrdersPerRequest} orders a request."));
+            }
+        }
+
+        private BrokerAccount Describe(Account account) => new(new BrokerAccountId(account.Number), account.Name, this.options.SettlementCurrency, account.IsMargin, account.MarginLimit);
+
+        private BrokerOrder Describe(Order order) => new(
+            order.OrderId,
+            this.options.KeepsClientOrderId ? order.ClientOrderId : null,
+            order.SecurityId,
+            order.Side,
+            order.Quantity,
+            order.Type,
+            order.Duration,
+            order.Status,
+            order.EnteredAt,
+            order.Reason,
+            order.Executions.ToList());
+
+        private BrokerQuote Quote(string securityId)
+        {
+            var price = this.prices[securityId];
+            return new BrokerQuote(securityId, price.Last, price.Close, null, null, price.Time, price.Kind);
+        }
+
+        private void MovePrices(IEnumerable<KeyValuePair<string, decimal>> lasts, BrokerQuoteKind kind)
+        {
+            var now = this.clock.GetUtcNow();
+            var moved = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (securityId, last) in lasts)
+            {
+                if (this.securities.ContainsKey(securityId))
+                {
+                    this.prices.TryGetValue(securityId, out var previous);
+                    this.prices[securityId] = new Price(last, previous?.Close, now, kind);
+                    moved.Add(securityId);
+                }
+            }
+
+            if (moved.Count > 0 && this.IsTradingTime(now) && this.LocalTime(now) >= this.options.SimulatedOpen)
+            {
+                foreach (var account in this.accounts.Values)
+                {
+                    foreach (var order in account.Orders.Where(o => o.IsOpen && o.Type == BrokerOrderType.Market && moved.Contains(o.SecurityId)).ToList())
+                    {
+                        this.Fill(account, order, order.Quantity, this.prices[order.SecurityId].Last, now);
+                    }
+                }
+            }
+        }
+
+        private string Symbol(string securityId) => this.securities.TryGetValue(securityId, out var security) ? security.Symbol : securityId;
+
+        private string NextId(string prefix) => Invariant($"{prefix}-{++this.sequence:D6}");
+
+        private DateOnly LocalDate(DateTimeOffset time) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(time, this.zone).DateTime);
+
+        private TimeOnly LocalTime(DateTimeOffset time) => TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(time, this.zone).DateTime);
+
+        private bool IsTradingDay(DateTimeOffset time)
+        {
+            var day = this.LocalDate(time);
+            return day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) && !this.options.Holidays.Contains(day);
+        }
+
+        private bool IsTradingTime(DateTimeOffset time) => this.IsTradingDay(time) && this.LocalTime(time) < this.options.MarketClose;
+
+        private sealed record Price(decimal Last, decimal? Close, DateTimeOffset Time, BrokerQuoteKind Kind = BrokerQuoteKind.Simulated);
+
+        private sealed class Customer(string id, string key)
+        {
+            public string Id { get; } = id;
+
+            public string Key { get; } = key;
+
+            public string TokenHash { get; set; } = string.Empty;
+        }
+
+        private sealed class Account(string number, string name, string customerId)
+        {
+            public string Number { get; } = number;
+
+            public string Name { get; } = name;
+
+            public string CustomerId { get; } = customerId;
+
+            public decimal Cash { get; set; }
+
+            public bool IsMargin { get; set; }
+
+            public decimal MarginLimit { get; set; }
+
+            public Dictionary<string, decimal> Positions { get; } = new(StringComparer.Ordinal);
+
+            public List<Order> Orders { get; } = [];
+
+            public List<BrokerTransaction> Transactions { get; } = [];
+
+            public Dictionary<string, BrokerTransaction> Requests { get; } = new(StringComparer.Ordinal);
+
+            public List<PlayMoneyMisbehavior> Misbehaviors { get; } = [];
+
+            public HashSet<string> RemovedPositions { get; } = new(StringComparer.Ordinal);
+
+            public decimal Held(string securityId) => this.Positions.TryGetValue(securityId, out var held) ? held : 0m;
+
+            public void SetPosition(string securityId, decimal quantity)
+            {
+                if (quantity == 0)
+                {
+                    this.Positions.Remove(securityId);
+                    this.RemovedPositions.Add(securityId);
+                }
+                else
+                {
+                    this.Positions[securityId] = quantity;
+                }
+            }
+
+            public bool Take(PlayMoneyMisbehavior misbehavior) => this.Misbehaviors.Remove(misbehavior);
+        }
+
+        private sealed class Order(string orderId, string accountNumber, BrokerOrderRequest request, DateTimeOffset enteredAt)
+        {
+            public string OrderId { get; } = orderId;
+
+            public string AccountNumber { get; } = accountNumber;
+
+            public string ClientOrderId { get; } = request.ClientOrderId;
+
+            public string SecurityId { get; } = request.SecurityId;
+
+            public BrokerSide Side { get; } = request.Side;
+
+            public decimal Quantity { get; } = request.Quantity;
+
+            public BrokerOrderType Type { get; } = request.Type;
+
+            public BrokerDuration Duration { get; } = request.Duration;
+
+            public DateTimeOffset EnteredAt { get; } = enteredAt;
+
+            public BrokerOrderStatus Status { get; set; } = BrokerOrderStatus.Working;
+
+            public string? Reason { get; set; }
+
+            public bool FillPartly { get; set; }
+
+            public List<BrokerExecution> Executions { get; } = [];
+
+            public decimal FilledQuantity => this.Executions.Sum(e => e.Quantity);
+
+            public bool IsOpen => this.Status is BrokerOrderStatus.Accepted or BrokerOrderStatus.Working or BrokerOrderStatus.PartlyFilled or BrokerOrderStatus.CancelRequested;
+        }
+
+        private sealed class StoredPreview(string accountNumber, BrokerOrderRequest request, bool accepted, DateTimeOffset expiresAt)
+        {
+            public string AccountNumber { get; } = accountNumber;
+
+            public BrokerOrderRequest Request { get; } = request;
+
+            public bool Accepted { get; } = accepted;
+
+            public DateTimeOffset ExpiresAt { get; } = expiresAt;
+
+            public bool Used { get; set; }
+        }
+
+        /// <summary>What an account's open orders (and the orders before this one in a preview) already claim.</summary>
+        private sealed class Pending
+        {
+            private readonly Dictionary<string, decimal> selling = new(StringComparer.Ordinal);
+
+            public decimal Spending { get; private set; }
+
+            public decimal Proceeds { get; private set; }
+
+            public static Pending Of(Account account, Dictionary<string, Price> prices)
+            {
+                var pending = new Pending();
+                foreach (var order in account.Orders.Where(o => o.IsOpen))
+                {
+                    var price = prices.TryGetValue(order.SecurityId, out var p) ? p.Last : 0m;
+                    pending.Add(order.Side, order.SecurityId, order.Quantity - order.FilledQuantity, price);
+                }
+
+                return pending;
+            }
+
+            public decimal Selling(string securityId) => this.selling.TryGetValue(securityId, out var quantity) ? quantity : 0m;
+
+            public void Add(BrokerOrderRequest request, decimal price) => this.Add(request.Side, request.SecurityId, request.Quantity, price);
+
+            private void Add(BrokerSide side, string securityId, decimal quantity, decimal price)
+            {
+                if (side == BrokerSide.Sell)
+                {
+                    this.selling[securityId] = this.Selling(securityId) + quantity;
+                    this.Proceeds += quantity * price;
+                }
+                else
+                {
+                    this.Spending += quantity * price;
+                }
+            }
+        }
+    }
+}

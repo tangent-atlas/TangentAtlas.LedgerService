@@ -53,11 +53,11 @@ namespace AtlasLedger.Server.Switches
             ArgumentNullException.ThrowIfNull(options);
             this.switches = new[]
             {
-                new ServiceSwitch(MarketFeed, "The simulated broker's market: moves its prices a few pennies at a time, in the tenants with an account at a simulated institution.", timeProvider),
-                new ServiceSwitch(Rules, "Runs the rules engine for every tenant: derives holdings, prices, orders and proposed allocations, books fills, and raises and clears alerts.", timeProvider),
+                new ServiceSwitch(MarketFeed, "The market: each broker's quotes, in the tenants with an account there.", timeProvider),
+                new ServiceSwitch(Rules, "Runs the rules engine for every tenant: derives holdings, prices, targets and allocations, books fills, sends orders in the trading window, and keeps the alerts in line with the breaches.", timeProvider),
                 new ServiceSwitch(Broker, "Sends broker orders to the brokers and records their reports. Nothing is sent while it is off.", timeProvider),
                 new ServiceSwitch(MarketHistory, "Loads each tenant's closing prices, dividends and splits (EODHD) and the risk-free rate (the Treasury's 13-week bill) for its history, then each market day after the close.", timeProvider),
-                new ServiceSwitch(Trading, "Turns the rules' proposed allocations into orders at the scheduled time each weekday.", timeProvider),
+                new ServiceSwitch(Trading, "Opens the trading window: while it is on, the rules send their unplaced allocations as market-on-close orders from 3:45 pm New York on market days.", timeProvider),
             }.ToDictionary(item => item.Name, StringComparer.OrdinalIgnoreCase);
 
             // The services the settings start on stay on until turned off.  A name that isn't a service stops the server

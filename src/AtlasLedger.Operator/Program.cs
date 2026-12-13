@@ -49,9 +49,8 @@ namespace AtlasLedger.Operator
                                               flows, total and annualized return, volatility, worst drawdown
                                               and Sharpe ratio against the 13-week Treasury bill (needs the
                                               rules and market-history services on); --days adds each day.
-              orders <tenant>                 Show what each account's model proposes, and each order's state: its
+              orders <tenant>                 Show each account's allocations, and each order's state: its
                                               allocations, broker orders and fills.
-              trade <tenant>                  Turn the proposals into orders now, as the scheduled run would.
               jobs <tenant>                   Show the tenant's jobs (running or not, and what each last did) and
                                               its schedules (off, on or scheduled, and when each next starts and
                                               stops).
@@ -140,9 +139,6 @@ namespace AtlasLedger.Operator
                         return await Commands.WaitForAlertAsync(api, Guid.Parse(positional[1]), rule, waitFor is not null, timeout, output, token).ConfigureAwait(false) ? 0 : 1;
                     case "alerts" when positional.Count == 2:
                         await Commands.AlertsAsync(api, Guid.Parse(positional[1]), watch, output, token).ConfigureAwait(false);
-                        return 0;
-                    case "trade" when positional.Count == 2:
-                        await Commands.TradeAsync(api, Guid.Parse(positional[1]), output, token).ConfigureAwait(false);
                         return 0;
                     case "events" when positional.Count == 2:
                         await Commands.EventsAsync(

@@ -15,7 +15,6 @@ namespace AtlasLedger.Tests
     using AtlasLedger.Model;
     using client::AtlasLedger.Client.Api;
     using client::AtlasLedger.Client.Scripts;
-    using client::AtlasLedger.Client.TestData;
     using client::AtlasLedger.Model;
     using Microsoft.Extensions.DependencyInjection;
     using Quartz;
@@ -39,15 +38,15 @@ namespace AtlasLedger.Tests
         [Fact]
         public void JobsAreFoundByTheirKeysAndKnowTheirKind()
         {
-            var registry = JobRegistry.Discover(typeof(AtlasLedgerServer).Assembly);
-            var generate = registry.Find("GenerateOrders");
-            Assert.NotNull(generate);
-            Assert.Equal((typeof(GenerateOrdersJob), JobKind.Task, true), (generate.Type, generate.Kind, generate.MarketDaysOnly));
-            Assert.Null(registry.Find("generateorders"));   // keys are exact
+            var registry = new JobRegistry([new JobDescriptor("Quick", typeof(QuickTask), marketDaysOnly: true)]);
+            var quick = registry.Find("Quick");
+            Assert.NotNull(quick);
+            Assert.Equal((typeof(QuickTask), JobKind.Task, true), (quick.Type, quick.Kind, quick.MarketDaysOnly));
+            Assert.Null(registry.Find("quick"));   // keys are exact
             Assert.Equal(JobKind.Service, new JobDescriptor("Echo", typeof(EchoService), marketDaysOnly: false).Kind);
 
             // Two jobs with one key, or a class that is neither a task nor a service (or both): the server doesn't start.
-            Assert.Throws<InvalidOperationException>(() => new JobRegistry([generate, new JobDescriptor("GenerateOrders", typeof(SlowTask), marketDaysOnly: false)]));
+            Assert.Throws<InvalidOperationException>(() => new JobRegistry([quick, new JobDescriptor("Quick", typeof(SlowTask), marketDaysOnly: false)]));
             Assert.Throws<InvalidOperationException>(() => new JobDescriptor("Nothing", typeof(object), marketDaysOnly: false));
             Assert.Throws<InvalidOperationException>(() => new JobDescriptor("Both", typeof(BothJob), marketDaysOnly: false));
         }
@@ -85,25 +84,13 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public async Task AScheduleGeneratesOrdersWithoutBeingAsked()
+        public async Task AScheduleRunsATaskWithoutBeingAskedAndSaysWhatItCantActOn()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = ServerFixture.With(
-            [
-                .. Quiet,
-                "--Services:StartOn=rules,market-feed,broker,trading",
-                "--MarketFeed:TickInterval=00:00:05",   // prices still between ticks, so a move can't call for a top-up mid-test
-                "--MarketFeed:BadPrintInterval=1.00:00:00",
-                "--Broker:PollInterval=00:00:00.100",
-            ]);
+            await using var server = WithTestJobs();
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
-            var state = OrderRoutingTests.ReadState();
-            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
-            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
-            await tool.ApplyAsync(tenantId, Joe10Account.Weights(state), cancellationToken);
-            await tool.ApplyAsync(tenantId, Joe10Account.Jobs(), cancellationToken);
 
             // Every second, and three schedules that can't be acted on: a job no one has, a zone that doesn't exist, and a
             // task turned on.
@@ -111,23 +98,18 @@ namespace AtlasLedger.Tests
             await tool.ApplyAsync(
                 tenantId,
                 new LedgerScript()
-                    .Insert("JobSchedule", Schedule(everySecond, "GenerateOrders", JobStatus.Scheduled, "* * * * * ?"))
+                    .Insert("JobSchedule", Schedule(everySecond, "Quick", JobStatus.Scheduled, "* * * * * ?"))
                     .Insert("JobSchedule", Schedule(Guid.NewGuid(), "SendNewsletter", JobStatus.Scheduled, "0 0 9 * * ?"))
-                    .Insert("JobSchedule", Schedule(Guid.NewGuid(), "GenerateOrders", JobStatus.Scheduled, "0 0 9 * * ?", zone: "Atlantis/Capital"))
-                    .Insert("JobSchedule", Schedule(Guid.NewGuid(), "GenerateOrders", JobStatus.On)),
+                    .Insert("JobSchedule", Schedule(Guid.NewGuid(), "Quick", JobStatus.Scheduled, "0 0 9 * * ?", zone: "Atlantis/Capital"))
+                    .Insert("JobSchedule", Schedule(Guid.NewGuid(), "Quick", JobStatus.On)),
                 cancellationToken);
 
-            // The job orders what the model proposes once prices arrive; the broker fills it; later runs find nothing to do.
-            var orders = await OrderRoutingTests.WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.Count == 2 && found.Orders.All(order => order.Status == "Filled"));
-            Assert.All(orders.Orders, order => Assert.Equal(OrderOrigin.Rebalance, order.Origin));
             var jobs = await OrderRoutingTests.WaitForAsync(
                 () => tool.GetJobsAsync(tenantId, cancellationToken),
-                found => found.Jobs.Single(job => job.Job == "GenerateOrders").Last?.Outcome?.StartsWith("0 order(s)", StringComparison.Ordinal) == true);
-            Assert.Contains(jobs.Runs, run => run is { Job: "GenerateOrders", Reason: JobRunReason.Schedule, Status: JobRunStatus.Succeeded } && run.Outcome!.StartsWith("2 order(s)", StringComparison.Ordinal));
-            Assert.Equal(2, await OrderRoutingTests.OrderCountAsync(tool, tenantId, cancellationToken));
-            var joe10 = jobs.Schedules.Single(schedule => schedule.JobScheduleId == Joe10Account.GenerateOrdersScheduleId);
-            Assert.Null(joe10.Problem);
-            Assert.NotNull(joe10.NextStart);
+                found => found.Runs.Any(run => run is { Job: "Quick", Reason: JobRunReason.Schedule, Status: JobRunStatus.Succeeded, Outcome: "Done." }));
+            var scheduled = jobs.Schedules.Single(schedule => schedule.JobScheduleId == everySecond);
+            Assert.Null(scheduled.Problem);
+            Assert.NotNull(scheduled.NextStart);
             Assert.StartsWith("No job has the key", jobs.Schedules.Single(schedule => schedule.Job == "SendNewsletter").Problem, StringComparison.Ordinal);
             Assert.Contains("not a time zone", jobs.Schedules.Single(schedule => schedule.TimeZone == "Atlantis/Capital").Problem, StringComparison.Ordinal);
             Assert.Contains("is a task", jobs.Schedules.Single(schedule => schedule.Status == JobStatus.On).Problem, StringComparison.Ordinal);
@@ -139,28 +121,16 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public async Task WithTradingOffAScheduledRunDoesNothingAndATaskCanBeRunByHand()
+        public async Task ATaskCanBeRunByHandAndAnUnknownKeyIsRefused()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var server = ServerFixture.With([.. Quiet, "--Services:StartOn=rules,market-feed", "--MarketFeed:TickInterval=00:00:00.100", "--MarketFeed:BadPrintInterval=1.00:00:00"]);
+            await using var server = WithTestJobs();
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
-            var state = OrderRoutingTests.ReadState();
-            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
-            await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
-            await tool.ApplyAsync(tenantId, Joe10Account.Weights(state), cancellationToken);
-            await OrderRoutingTests.WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Proposals.SingleOrDefault() is { IsWaiting: false, Trades.Count: 2 });
 
-            await tool.ApplyAsync(tenantId, new LedgerScript().Insert("JobSchedule", Schedule(Guid.NewGuid(), "GenerateOrders", JobStatus.Scheduled, "* * * * * ?")), cancellationToken);
-            await OrderRoutingTests.WaitForAsync(
-                () => tool.GetJobsAsync(tenantId, cancellationToken),
-                found => found.Jobs.Single(job => job.Job == "GenerateOrders").Last?.Outcome == "Skipped: trading is switched off.");
-            Assert.Equal(0, await OrderRoutingTests.OrderCountAsync(tool, tenantId, cancellationToken));
-
-            // By hand: the same task, the same switch, and the run in the log.  A key no job has is refused.
-            var byHand = await tool.RunJobAsync(tenantId, "GenerateOrders", TimeSpan.FromSeconds(10), cancellationToken);
-            Assert.Equal((JobRunStatus.Succeeded, JobRunReason.Hand, "Skipped: trading is switched off."), (byHand.Status, byHand.Reason, byHand.Outcome));
+            var byHand = await tool.RunJobAsync(tenantId, "Quick", TimeSpan.FromSeconds(10), cancellationToken);
+            Assert.Equal((JobRunStatus.Succeeded, JobRunReason.Hand, "Done."), (byHand.Status, byHand.Reason, byHand.Outcome));
             Assert.NotNull(byHand.StartTime);
             var unknown = await tool.RunJobAsync(tenantId, "SendNewsletter", TimeSpan.FromSeconds(10), cancellationToken);
             Assert.Equal(JobRunStatus.Refused, unknown.Status);
@@ -259,7 +229,7 @@ namespace AtlasLedger.Tests
                 var tool = new LedgerApiClient(first.HttpClient, DevelopmentCallers.Tool);
 
                 // As a run would stand if the server died mid-run.
-                await tool.InsertAsync(tenantId, "JobRun", new JobRunDto { JobRunId = running, Job = "GenerateOrders", Reason = JobRunReason.Schedule, Status = JobRunStatus.Running, RequestedTime = DateTimeOffset.UtcNow, StartTime = DateTimeOffset.UtcNow }, cancellationToken);
+                await tool.InsertAsync(tenantId, "JobRun", new JobRunDto { JobRunId = running, Job = "Quick", Reason = JobRunReason.Schedule, Status = JobRunStatus.Running, RequestedTime = DateTimeOffset.UtcNow, StartTime = DateTimeOffset.UtcNow }, cancellationToken);
             }
 
             await using var second = ServerFixture.With(Quiet, services => services.AddSingleton<ILedgerDatabase>(database));
@@ -275,12 +245,12 @@ namespace AtlasLedger.Tests
         {
             var rows = new[]
             {
-                Schedule(Guid.NewGuid(), "GenerateOrders", JobStatus.Scheduled, "0 45 15 ? * MON-FRI", rowVersion: 7),
-                Schedule(Guid.NewGuid(), "GenerateOrders", JobStatus.Off, "0 0 10 ? * MON-FRI", rowVersion: 8),
+                Schedule(Guid.NewGuid(), "Quick", JobStatus.Scheduled, "0 45 15 ? * MON-FRI", rowVersion: 7),
+                Schedule(Guid.NewGuid(), "Quick", JobStatus.Off, "0 0 10 ? * MON-FRI", rowVersion: 8),
                 Schedule(Guid.NewGuid(), "Echo", JobStatus.On, rowVersion: 9),
             };
 
-            var (script, _) = Commands.SetJobStatus(rows, "GenerateOrders", JobStatus.Off, Guid.NewGuid);
+            var (script, _) = Commands.SetJobStatus(rows, "Quick", JobStatus.Off, Guid.NewGuid);
             Assert.Single(script!.Operations);   // the other is off already
             Assert.Null(Commands.SetJobStatus(rows, "Echo", JobStatus.On, Guid.NewGuid).Script);
             var (added, _) = Commands.SetJobStatus(rows, "Feed", JobStatus.On, Guid.NewGuid);
@@ -293,7 +263,7 @@ namespace AtlasLedger.Tests
             var registry = JobRegistry.Discover(typeof(AtlasLedgerServer).Assembly);
             return ServerFixture.With(
                 Quiet,
-                services => services.AddSingleton(new JobRegistry([.. registry.All, new JobDescriptor("Slow", typeof(SlowTask), marketDaysOnly: false), new JobDescriptor("Echo", typeof(EchoService), marketDaysOnly: false)])));
+                services => services.AddSingleton(new JobRegistry([.. registry.All, new JobDescriptor("Slow", typeof(SlowTask), marketDaysOnly: false), new JobDescriptor("Quick", typeof(QuickTask), marketDaysOnly: false), new JobDescriptor("Echo", typeof(EchoService), marketDaysOnly: false)])));
         }
 
         private static async Task SetAsync(LedgerApiClient tool, Guid tenantId, string job, JobStatus status, CancellationToken cancellationToken) =>
@@ -312,6 +282,11 @@ namespace AtlasLedger.Tests
         /// <summary>
         /// A task that runs until it is cancelled.
         /// </summary>
+        private sealed class QuickTask : ITenantJob
+        {
+            public Task<string> RunAsync(Guid tenantId, CancellationToken cancellationToken) => Task.FromResult("Done.");
+        }
+
         private sealed class SlowTask : ITenantJob
         {
             public static TaskCompletionSource Started { get; private set; } = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

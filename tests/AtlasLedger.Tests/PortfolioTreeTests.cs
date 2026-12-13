@@ -186,9 +186,12 @@ namespace AtlasLedger.Tests
         {
             var tree = Household_();
 
-            Assert.Equal(new[] { Household, Retirement, Picks }.Order(), tree.RestrictingPortfoliosOf(tree.PoolOf(Retirement)!).Order());
-            Assert.Equal(new[] { Household, Retirement, Joe10 }.Order(), tree.RestrictingPortfoliosOf(tree.PoolOf(Joe10)!).Order());
+            Assert.Equal(new[] { Household, Retirement, Picks }.Order(), tree.RestrictingPortfoliosOf(Retirement, PoolOf(tree, Retirement)).Order());
+            Assert.Equal(new[] { Household, Retirement, Joe10 }.Order(), tree.RestrictingPortfoliosOf(Joe10, PoolOf(tree, Joe10)).Order());
         }
+
+        private static Guid[] PoolOf(PortfolioTree tree, Guid portfolioId) =>
+            [.. new[] { Ira, RothIra, PicksAccount }.Where(accountId => tree.MembershipOf(accountId)?.PortfolioId == portfolioId)];
 
         private static (Guid Portfolio, Guid Model) Governing(PortfolioTree tree, Guid accountId)
         {

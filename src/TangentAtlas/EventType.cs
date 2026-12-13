@@ -69,5 +69,8 @@ namespace AtlasLedger.Model
 
         /// <summary>A portfolio or account moved to another parent in the household's tree (<see cref="NodeMovedEvent"/>).</summary>
         NodeMoved = 300,
+
+        /// <summary>A failed trade was cleared, its stored allocation discarded (<see cref="AllocationClearedEvent"/>).</summary>
+        AllocationCleared = 400,
     }
 }

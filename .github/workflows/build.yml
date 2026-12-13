@@ -26,8 +26,11 @@ jobs:
       - name: Test
         run: dotnet test --solution TangentAtlas.LedgerService.sln --configuration Release --no-build
 
-      # Proves the migrations still produce a script, which the release pipeline will apply to Azure SQL.
-      - name: Migration script
+      # Proves each database's migrations still produce a script: the ledger's two contexts, which the release pipeline
+      # applies to Azure SQL, and the Play Money Brokerage's, which it applies itself when it starts.
+      - name: Migration scripts
         run: |
           dotnet tool restore
-          dotnet ef migrations script --idempotent --project src/AtlasLedger.Schema --configuration Release --no-build --output artifacts/migrate.sql
+          dotnet ef migrations script --idempotent --project src/AtlasLedger.Schema --configuration Release --no-build --context LedgerDbContext --output artifacts/migrate-ledger.sql
+          dotnet ef migrations script --idempotent --project src/AtlasLedger.Schema --configuration Release --no-build --context MarketDbContext --output artifacts/migrate-market.sql
+          dotnet ef migrations script --idempotent --project src/TangentAtlas.PlayMoney.Service --configuration Release --no-build --output artifacts/migrate-playmoney.sql

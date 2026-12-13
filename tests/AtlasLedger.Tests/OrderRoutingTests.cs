@@ -135,13 +135,17 @@ namespace AtlasLedger.Tests
             var (tool, tenantId) = await PricedTenantAsync(server, brokerage, cancellationToken);
 
             // As after a lost answer: the broker took one of our orders, and the ledger never heard back.  Play Money doesn't
-            // keep our order ID, so the router finds it by what it is.
+            // keep our order ID, so the router finds it by what it is.  On the close, so nothing fills until the ledger has the
+            // order: in life the ledger records an order as sent before the broker can have it, and a fill imported before
+            // then is rightly the customer's own trade (a market order here was, now and then, on a slow machine: December 13).
             var connection = await brokerage.Book.OpenCustomerAsync(tenantId.ToString("N"), cancellationToken);
             var account = new BrokerAccountId(Joe10Account.ExternalAccountNumber);
-            var previews = await brokerage.Book.PreviewAsync(connection, account, [new BrokerOrderRequest("lost", "AAA", BrokerSide.Buy, 10m, BrokerOrderType.Market)], cancellationToken);
+            var previews = await brokerage.Book.PreviewAsync(connection, account, [new BrokerOrderRequest("lost", "AAA", BrokerSide.Buy, 10m, BrokerOrderType.MarketOnClose)], cancellationToken);
             await brokerage.Book.PlaceAsync(connection, account, previews, cancellationToken);
             var (orderId, known, fresh) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
-            await tool.ApplyAsync(tenantId, ManualOrder(orderId, 20m, brokerOrders: [(known, 10m, OrderType.Market, null), (fresh, 10m, OrderType.Market, null)]), cancellationToken);
+            await tool.ApplyAsync(tenantId, ManualOrder(orderId, 20m, brokerOrders: [(known, 10m, OrderType.MarketOnClose, null), (fresh, 10m, OrderType.MarketOnClose, null)]), cancellationToken);
+            await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.SingleOrDefault()?.BrokerOrders is { Count: 2 } sent && sent.All(order => order.Status == "Working"));
+            brokerage.Book.CloseTheDay();
 
             var orders = await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.SingleOrDefault()?.Status == "Filled");
             Assert.Equal(2, (await OrdersAtBrokerAsync(brokerage, tenantId, Joe10Account.ExternalAccountNumber)).Count);   // the order it had was recorded, not sent again

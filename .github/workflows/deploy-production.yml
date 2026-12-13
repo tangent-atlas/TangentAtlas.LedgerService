@@ -6,8 +6,11 @@
 # Two identities, one per job, both trusted only for this repository's 'production' environment (federated credentials
 # made by TangentAtlas.Platform's Deploy-ManagedIdentities.ps1, which also sets the variables used here):
 #   - AZURE_MIGRATOR_CLIENT_ID  id-ledger-migrate-prod: DDL on the ledger database, and the SQL firewall.  Nothing else.
-#   - AZURE_CLIENT_ID           id-ledger-deploy-prod:  deploy code to this one web app.  No SQL.
-# The server's own identity (id-ledger-prod) reads and writes rows and never has DDL rights.
+#   - AZURE_CLIENT_ID           id-ledger-deploy-prod:  deploy code to the ledger's web app and the Play Money
+#                               Brokerage's.  No SQL.
+# The server's own identity (id-ledger-prod) reads and writes rows and never has DDL rights.  The Play Money Brokerage
+# (a separate system with its own database, TangentAtlas.Platform's Deploy-PlayMoney.ps1) applies its own migrations
+# when it starts, so its job only deploys it; the ledger doesn't wait for it, nor it for the ledger.
 name: Deploy to Production
 
 on:
@@ -30,6 +33,7 @@ env:
   SQL_SERVER: sql-tangentatlas-prod
   SQL_DATABASE: sqldb-ledger-prod
   WEB_APP: app-tangentatlas-ledger-prod
+  PLAYMONEY_APP: app-tangentatlas-playmoney-prod
 
 jobs:
   build:
@@ -200,4 +204,80 @@ jobs:
         run: |
           az webapp config access-restriction remove --only-show-errors --output none \
             --name "$WEB_APP" --resource-group "$RESOURCE_GROUP" \
+            --rule-name "github-run-${{ github.run_id }}" || true
+
+  deploy-playmoney:
+    name: Publish and deploy the Play Money Brokerage
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Publish
+        run: dotnet publish src/TangentAtlas.PlayMoney.Service --configuration Release --output publish -p:SourceRevisionId=${{ github.sha }}
+
+      - name: Sign in to Azure as the deployer
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # Like the ledger, the Brokerage admits only the operator (and the ledger): let this runner in for this run.
+      - name: Let this runner reach the app (temporary)
+        run: |
+          RUNNER_IP=$(curl --silent --fail https://api.ipify.org)
+          az webapp config access-restriction add --only-show-errors --output none \
+            --name "$PLAYMONEY_APP" --resource-group "$RESOURCE_GROUP" \
+            --rule-name "github-run-${{ github.run_id }}" --action Allow --priority 300 \
+            --ip-address "$RUNNER_IP/32"
+
+      - name: Wait until the deployment site admits this runner
+        run: |
+          SCM_HOST=$(az webapp show --name "$PLAYMONEY_APP" --resource-group "$RESOURCE_GROUP" \
+            --query "hostNameSslStates[?hostType=='Repository'].name | [0]" --output tsv)
+          for attempt in $(seq 1 30); do
+            STATUS=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 10 "https://$SCM_HOST/api/settings" || echo 000)
+            if [ "$STATUS" != "403" ] && [ "$STATUS" != "000" ]; then
+              echo "https://$SCM_HOST admits this runner (HTTP $STATUS)."
+              exit 0
+            fi
+            echo "Waiting for the access rule to reach https://$SCM_HOST (HTTP $STATUS; attempt $attempt of 30)..."
+            sleep 10
+          done
+          echo "::error::The deployment site still refuses this runner after five minutes. Check the app's access restrictions (Networking) for the rule github-run-${{ github.run_id }}."
+          exit 1
+
+      - name: Deploy
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ env.PLAYMONEY_APP }}
+          package: publish
+
+      # Done when /version answers with this commit: the new Brokerage has migrated its database and loaded its books.
+      - name: Wait for the new Brokerage
+        run: |
+          HOST=$(az webapp show --name "$PLAYMONEY_APP" --resource-group "$RESOURCE_GROUP" --query defaultHostName --output tsv)
+          for attempt in $(seq 1 60); do
+            RUNNING=$(curl --silent --max-time 10 "https://$HOST/version" || true)
+            if [ "$RUNNING" = "${{ github.sha }}" ]; then
+              echo "https://$HOST is running ${{ github.sha }}."
+              exit 0
+            fi
+            echo "Waiting: https://$HOST answers '${RUNNING:-nothing}'..."
+            sleep 10
+          done
+          echo "::error::The new Brokerage did not start within ten minutes. Its logs: portal, $PLAYMONEY_APP, Log stream; or az webapp log tail --name $PLAYMONEY_APP --resource-group $RESOURCE_GROUP"
+          exit 1
+
+      - name: Remove this runner's access
+        if: always()
+        run: |
+          az webapp config access-restriction remove --only-show-errors --output none \
+            --name "$PLAYMONEY_APP" --resource-group "$RESOURCE_GROUP" \
             --rule-name "github-run-${{ github.run_id }}" || true

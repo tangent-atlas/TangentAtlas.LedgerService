@@ -16,8 +16,10 @@ namespace TangentAtlas.PlayMoney.Service.Storage
     /// <summary>
     /// Keeps the books durable.  At startup it migrates the database and loads the books before the service takes requests.  Each
     /// request that may have changed something awaits <see cref="FlushAsync"/> before it is answered, so nothing leaves the
-    /// Brokerage until it is durable; saves run one at a time, in the order their changes were taken.  A failed save stops the
-    /// Brokerage (fail-stop).
+    /// Brokerage until it is durable; saves run one at a time, in the order their changes were taken.  A save, and the startup's
+    /// migration and load, are tried again <see cref="RetryAttempts"/> times, the wait doubling from <see cref="RetryDelay"/>, to
+    /// ride out an Azure SQL failover or the database resuming from its pause (up to about a minute); a save that still fails
+    /// stops the Brokerage (fail-stop).  A save is one database transaction, so trying it again writes it once.
     /// </summary>
     /// <param name="book">The books.</param>
     /// <param name="store">The database, or null to keep the books in memory only.</param>
@@ -31,6 +33,12 @@ namespace TangentAtlas.PlayMoney.Service.Storage
         /// <summary>Gets the connection string to migrate before loading, if the store is the SQL database.</summary>
         public string? MigrateConnectionString { get; init; }
 
+        /// <summary>Gets how many times a failed save, or the startup's migration and load, is tried again (none by default).</summary>
+        public int RetryAttempts { get; init; }
+
+        /// <summary>Gets the wait before the first try again; each later wait is twice the one before.</summary>
+        public TimeSpan RetryDelay { get; init; } = TimeSpan.FromMilliseconds(200);
+
         /// <inheritdoc/>
         public async Task StartAsync(CancellationToken cancellationToken)
         {
@@ -39,13 +47,19 @@ namespace TangentAtlas.PlayMoney.Service.Storage
                 return;
             }
 
-            if (this.MigrateConnectionString is { } connection)
-            {
-                await using var context = PlayMoneyDbContextFactory.Create(connection);
-                await context.Database.MigrateAsync(cancellationToken);
-            }
+            var snapshot = await this.RetryAsync(
+                async () =>
+                {
+                    if (this.MigrateConnectionString is { } connection)
+                    {
+                        await using var context = PlayMoneyDbContextFactory.Create(connection);
+                        await context.Database.MigrateAsync(cancellationToken);
+                    }
 
-            book.Restore(await store.LoadAsync(cancellationToken));
+                    return await store.LoadAsync(cancellationToken);
+                },
+                cancellationToken);
+            book.Restore(snapshot);
             _ = book.TakeChanges();
         }
 
@@ -79,7 +93,13 @@ namespace TangentAtlas.PlayMoney.Service.Storage
 
                 try
                 {
-                    await store.SaveAsync(changes, CancellationToken.None);
+                    await this.RetryAsync(
+                        async () =>
+                        {
+                            await store.SaveAsync(changes, CancellationToken.None);
+                            return true;
+                        },
+                        CancellationToken.None);
                 }
                 catch (Exception exception)
                 {
@@ -100,5 +120,27 @@ namespace TangentAtlas.PlayMoney.Service.Storage
 
         [LoggerMessage(Level = LogLevel.Critical, Message = "A save failed; the Brokerage is stopping.")]
         private static partial void LogSaveFailed(ILogger logger, Exception exception);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "The database didn't answer ({Reason}); trying again in {Delay} (attempt {Attempt} of {Attempts}).")]
+        private static partial void LogRetry(ILogger logger, string reason, TimeSpan delay, int attempt, int attempts);
+
+        private async Task<T> RetryAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken)
+        {
+            var delay = this.RetryDelay;
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    return await action();
+                }
+                catch (Exception exception) when (attempt < this.RetryAttempts && exception is not OperationCanceledException)
+                {
+                    LogRetry(logger, exception.Message, delay, attempt + 1, this.RetryAttempts);
+                }
+
+                await Task.Delay(delay, cancellationToken);
+                delay *= 2;
+            }
+        }
     }
 }

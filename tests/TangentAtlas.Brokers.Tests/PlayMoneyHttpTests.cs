@@ -30,6 +30,21 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
+        public async Task HealthAndVersionAnswerWithoutAConnection()
+        {
+            // App Service checks /health; the release waits until /version names the commit it deployed.
+            await using var fixture = new PlayMoneyHttpFixture();
+            using var http = new HttpClient { BaseAddress = fixture.BaseAddress };
+
+            using var health = await http.GetAsync("health", Token);
+            var version = await http.GetStringAsync("version", Token);
+
+            Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+            Assert.Equal(TangentAtlas.PlayMoney.Service.PlayMoneyServer.BuildCommit, version);
+            Assert.False(string.IsNullOrEmpty(version));
+        }
+
+        [Fact]
         public async Task ABrokerageNotStartedYetIsTryLaterNotALostAnswer()
         {
             // Founder, December 11: the ledger and the broker don't depend on one another.  No connection means the request never

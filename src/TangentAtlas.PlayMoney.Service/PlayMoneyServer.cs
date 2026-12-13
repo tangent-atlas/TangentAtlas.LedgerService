@@ -6,6 +6,7 @@ namespace TangentAtlas.PlayMoney.Service
 {
     using System;
     using System.Net.Http;
+    using System.Reflection;
     using Microsoft.AspNetCore.Builder;
     using Microsoft.Extensions.Configuration;
     using Microsoft.Extensions.DependencyInjection;
@@ -28,6 +29,20 @@ namespace TangentAtlas.PlayMoney.Service
 
         /// <summary>The name of the database's connection string; with none, the books are kept in memory only.</summary>
         public const string ConnectionName = "PlayMoney";
+
+        /// <summary>
+        /// Gets the commit the running Brokerage was built from: the one the .NET SDK stamps into the assembly's informational
+        /// version (<c>1.0.0+&lt;commit&gt;</c>) when it builds from a Git checkout, otherwise "development".
+        /// </summary>
+        public static string BuildCommit
+        {
+            get
+            {
+                var informational = typeof(PlayMoneyServer).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+                var plus = informational?.IndexOf('+', StringComparison.Ordinal) ?? -1;
+                return plus >= 0 && plus < informational!.Length - 1 ? informational[(plus + 1)..] : "development";
+            }
+        }
 
         /// <summary>Builds the application.</summary>
         /// <param name="args">The command line.</param>
@@ -61,6 +76,7 @@ namespace TangentAtlas.PlayMoney.Service
                 services.GetRequiredService<ILogger<PlayMoneyPersistence>>())
             {
                 MigrateConnectionString = string.IsNullOrEmpty(connectionString) ? null : connectionString,
+                RetryAttempts = configuration.GetValue($"{SectionName}:Persistence:RetryAttempts", 0),
             });
             builder.Services.AddHostedService(services => services.GetRequiredService<PlayMoneyPersistence>());
 
@@ -100,6 +116,12 @@ namespace TangentAtlas.PlayMoney.Service
             var app = builder.Build();
             app.UseMiddleware<BrokerFailureMiddleware>();
             PlayMoneyApi.Map(app);
+
+            // For App Service and the release: alive (the books are loaded before the first request is taken), and the commit
+            // it was built from.  Neither says anything about an account, so neither needs a connection.
+            var commit = BuildCommit;
+            app.MapGet("/health", () => "Healthy");
+            app.MapGet("/version", () => commit);
             return app;
         }
     }

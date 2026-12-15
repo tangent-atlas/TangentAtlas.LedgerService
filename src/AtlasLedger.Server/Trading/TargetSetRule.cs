@@ -17,7 +17,7 @@ namespace AtlasLedger.Server.Trading
     /// A pool's targets in each currency its primary broker trades, from its model's Weight rows and nothing else (founder,
     /// December 11, 2026): every kind of model meets here as saved rows, whoever wrote them (the customer, or the ledger for a
     /// personal index), and nothing after this knows which kind it was.  It never reads a ranking, the thermostat or a price.
-    /// On the model's rebalance day every holding is traded to its weight, whatever the band.
+    /// On the model's rebalance day, until its close, every holding is traded to its weight, whatever the band.
     /// </summary>
     [Name("Trading.TargetSet")]
     public sealed class TargetSetRule : Rule
@@ -32,7 +32,7 @@ namespace AtlasLedger.Server.Trading
         /// <param name="assets">The assets.</param>
         /// <param name="tickers">The ticker symbols.</param>
         /// <param name="restricted">The portfolio's restrictions.</param>
-        /// <param name="tradingDay">The market day now.</param>
+        /// <param name="now">The time.</param>
         /// <returns>The targets; null when nothing in the currency is to be traded.</returns>
         public static TargetSet? TargetsOf(
             TradingAccount trading,
@@ -44,13 +44,13 @@ namespace AtlasLedger.Server.Trading
             IEnumerable<AssetFact> assets,
             IEnumerable<SymbolFact> tickers,
             RestrictedSet restricted,
-            DateOnly tradingDay)
+            DateTimeOffset now)
         {
             ArgumentNullException.ThrowIfNull(trading);
             ArgumentNullException.ThrowIfNull(portfolio);
             ArgumentNullException.ThrowIfNull(model);
             ArgumentNullException.ThrowIfNull(restricted);
-            var band = model.RebalanceDay == tradingDay ? 0m : model.Band;
+            var band = TradingWindow.IsRebalanceDue(model.RebalanceDay, now) ? 0m : model.Band;
             var accounts = members.Select(member => member.AccountId).ToHashSet();
             var held = positions.Where(position => accounts.Contains(position.AccountId) && position.Quantity != 0m).Select(position => position.AssetId).Distinct();
             var restrictedAssets = tickers.Where(symbol => restricted.Keys.Contains(RestrictedSetRule.KeyOf(symbol.Scheme, symbol.Code))).Select(symbol => symbol.NodeId).ToHashSet();
@@ -83,7 +83,7 @@ namespace AtlasLedger.Server.Trading
                 .Query(() => positions, query => query.Match<PositionState>(position => position.QuoteCurrency == trading.Currency).Collect())
                 .Query(() => assets, query => query.Match<AssetFact>().Collect())
                 .Query(() => tickers, query => query.Match<SymbolFact>(symbol => symbol.Scheme == SymbolScheme.Ticker).Collect())
-                .Let(() => targets, () => TargetsOf(trading, portfolio, model, lines, members, positions, assets, tickers, restricted, window.TradingDay))
+                .Let(() => targets, () => TargetsOf(trading, portfolio, model, lines, members, positions, assets, tickers, restricted, window.Now))
                 .Having(() => targets != null);
 
             this.Then()

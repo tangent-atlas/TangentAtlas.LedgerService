@@ -21,8 +21,8 @@ namespace AtlasLedger.Tests
     using Xunit;
 
     /// <summary>
-    /// The rankings endpoint (December 1): every ranking the ledger kept for TA500, oldest first, for a member of the
-    /// tenant; and the rank command's conversion to what is kept (the top 150, the company's full value).
+    /// The rankings endpoint (December 1): every ranking the ledger kept for an index, oldest first, for a member of the
+    /// tenant; the indexes with rankings kept (December 15); and the rank command's conversion to what is kept (the top 150, the company's full value).
     /// </summary>
     public sealed class MarketRankingsEndpointTests
     {
@@ -50,9 +50,41 @@ namespace AtlasLedger.Tests
             Assert.Equal(1, rankings[1].GetProperty("companies")[0].GetProperty("rank").GetInt32());
 
             using var unknown = await GetAsync(tool, server, $"v1/tenants/{Guid.NewGuid()}/market/rankings", cancellationToken);
-            using var other = await GetAsync(tool, server, $"v1/tenants/{tenantId}/market/rankings?index=SP500", cancellationToken);
+            using var malformed = await GetAsync(tool, server, $"v1/tenants/{tenantId}/market/rankings?index=TA-500", cancellationToken);
             Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
-            Assert.Equal(HttpStatusCode.BadRequest, other.StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
+        }
+
+        [Fact]
+        public async Task AnyIndexWithRankingsIsServedAndListed()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var store = new InMemoryRankingStore();
+            await store.SaveAsync("TA500", Ranking(new DateOnly(2026, 9, 11), "NVDA", "AAPL"), cancellationToken);
+            await store.SaveAsync("TA500Q", Ranking(new DateOnly(2026, 9, 11), "AAPL", "MSFT"), cancellationToken);
+            await using var server = ServerFixture.With([], services => services.AddSingleton<IRankingStore>(store));
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(Joe10State.Generic(DateTimeOffset.UtcNow.AddDays(-3))), cancellationToken);
+
+            using var indexes = await GetAsync(tool, server, $"v1/tenants/{tenantId}/market/rankings/indexes", cancellationToken);
+            Assert.Equal(HttpStatusCode.OK, indexes.StatusCode);
+            using var listed = JsonDocument.Parse(await indexes.Content.ReadAsStringAsync(cancellationToken));
+            Assert.Equal(["TA500", "TA500Q"], listed.RootElement.GetProperty("indexCodes").EnumerateArray().Select(code => code.GetString()));
+
+            using var quality = await GetAsync(tool, server, $"v1/tenants/{tenantId}/market/rankings?index=ta500q", cancellationToken);
+            using var answer = JsonDocument.Parse(await quality.Content.ReadAsStringAsync(cancellationToken));
+            Assert.Equal("TA500Q", answer.RootElement.GetProperty("indexCode").GetString());
+            Assert.Equal(["AAPL", "MSFT"], answer.RootElement.GetProperty("rankings")[0].GetProperty("companies").EnumerateArray().Select(company => company.GetProperty("ticker").GetString()));
+
+            using var none = await GetAsync(tool, server, $"v1/tenants/{tenantId}/market/rankings?index=SP500", cancellationToken);
+            using var empty = JsonDocument.Parse(await none.Content.ReadAsStringAsync(cancellationToken));
+            Assert.Equal(HttpStatusCode.OK, none.StatusCode);
+            Assert.Empty(empty.RootElement.GetProperty("rankings").EnumerateArray());
+
+            using var stranger = await GetAsync(tool, server, $"v1/tenants/{Guid.NewGuid()}/market/rankings/indexes", cancellationToken);
+            Assert.Equal(HttpStatusCode.NotFound, stranger.StatusCode);
         }
 
         [Fact]

@@ -10,7 +10,8 @@ namespace AtlasLedger.Server.Trading
 
     /// <summary>
     /// A line of a model: one per Weight row, in the security's currency, for every kind of model.  The customer writes a
-    /// fixed-weights model's rows; the ledger writes a personal index's from its members (IndexModelWeightsRule).
+    /// fixed-weights model's rows; the ledger writes a personal index's from its members (IndexModelWeightsRule).  A Manual
+    /// model has none: it is never traded, and a held security a model doesn't name would be sold.
     /// </summary>
     [Name("Trading.ModelLine")]
     public sealed class ModelLineRule : Rule
@@ -25,7 +26,7 @@ namespace AtlasLedger.Server.Trading
 
             this.When()
                 .Match(() => portfolio, candidate => candidate.ModelId != null)
-                .Match(() => model, candidate => candidate.ModelId == portfolio.ModelId)
+                .Match(() => model, candidate => candidate.ModelId == portfolio.ModelId, candidate => candidate.ModelKind != ModelKind.Manual)
                 .Match(() => weight, candidate => candidate.ModelId == model.ModelId)
                 .Match(() => asset, candidate => candidate.AssetId == weight.AssetId);
 

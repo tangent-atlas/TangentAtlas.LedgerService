@@ -10,6 +10,7 @@ namespace AtlasLedger.Server.Customers
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
     using AtlasLedger.Server.Events;
+    using AtlasLedger.Server.Market;
     using Microsoft.AspNetCore.Authorization;
     using Microsoft.AspNetCore.Http;
     using Microsoft.AspNetCore.Mvc;
@@ -31,17 +32,21 @@ namespace AtlasLedger.Server.Customers
 
         private readonly BrokerEntries entries;
 
+        private readonly SecurityList list;
+
         /// <summary>
         /// Initializes a new instance of the <see cref="AccountEntriesController"/> class.
         /// </summary>
         /// <param name="ledger">The ledger.</param>
         /// <param name="timeProvider">The clock: when an entry was made is the server's to say.</param>
         /// <param name="entries">Sends a brokerage account's entries to its broker.</param>
-        public AccountEntriesController(Ledger ledger, TimeProvider timeProvider, BrokerEntries entries)
+        /// <param name="list">The server's US list: what the Play Money Brokerage offers.</param>
+        public AccountEntriesController(Ledger ledger, TimeProvider timeProvider, BrokerEntries entries, SecurityList list)
         {
             this.ledger = ledger;
             this.timeProvider = timeProvider;
             this.entries = entries;
+            this.list = list;
         }
 
         /// <summary>Enters a new account's opening balance.</summary>
@@ -64,7 +69,7 @@ namespace AtlasLedger.Server.Customers
         [HttpPost("holdings")]
         [Authorize(Policy = LedgerAccessPolicies.AccountWrite)]
         public Task<IActionResult> ChangeAsync(Guid tenantId, Guid accountId, [FromBody] HoldingsChangeRequest request, CancellationToken cancellationToken) =>
-            this.AnswerAsync(tenantId, accountId, request?.TransactionId ?? Guid.Empty, partition => AccountEntries.Change(partition, accountId, request!, this.timeProvider.GetUtcNow(), this.entries.Has), cancellationToken);
+            this.AnswerAsync(tenantId, accountId, request?.TransactionId ?? Guid.Empty, partition => AccountEntries.Change(partition, accountId, request!, this.timeProvider.GetUtcNow(), this.entries.Has, this.list.Count == 0 ? null : this.list.Has), cancellationToken);
 
         private async Task<IActionResult> AnswerAsync(Guid tenantId, Guid accountId, Guid transactionId, Func<LedgerPartition, EntryDecision?> decide, CancellationToken cancellationToken)
         {

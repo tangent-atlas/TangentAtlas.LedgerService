@@ -7,6 +7,7 @@ namespace AtlasLedger.Server.Trading
     using System;
     using System.Collections.Generic;
     using System.Linq;
+    using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
     using AtlasLedger.Server.Portfolios;
     using NRules.Fluent.Dsl;
@@ -30,6 +31,7 @@ namespace AtlasLedger.Server.Trading
         public override void Define()
         {
             PortfolioFact portfolio = default!;
+            ModelFact model = default!;
             IEnumerable<PoolMember> members = default!;
             IEnumerable<NodeFact> nodes = default!;
             IEnumerable<EdgeFact> edges = default!;
@@ -38,6 +40,7 @@ namespace AtlasLedger.Server.Trading
 
             this.When()
                 .Match(() => portfolio, candidate => candidate.ModelId != null)
+                .Match(() => model, candidate => candidate.ModelId == portfolio.ModelId, candidate => candidate.ModelKind != ModelKind.Manual)
                 .Query(() => members, query => query.Match<PoolMember>(member => member.PortfolioId == portfolio.PortfolioId).Collect())
                 .Query(() => nodes, query => query.Match<NodeFact>(node => PortfolioTree.IsInTree(node.NodeType)).Collect())
                 .Query(() => edges, query => query.Match<EdgeFact>().Collect())

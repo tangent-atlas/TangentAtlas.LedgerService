@@ -5,6 +5,7 @@
 namespace AtlasLedger.Server.Trading
 {
     using System.Collections.Generic;
+    using System.Linq;
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
     using AtlasLedger.Server.Portfolios;
@@ -29,6 +30,7 @@ namespace AtlasLedger.Server.Trading
                 .Query(() => nodes, query => query.Match<NodeFact>(item => item.NodeId == portfolio.PortfolioId).Collect())
                 .Query(() => models, query => query.Match<ModelFact>(item => item.ModelId == portfolio.ModelId).Collect())
                 .Query(() => governances, query => query.Match<Governance>(item => item.GoverningPortfolioId == portfolio.PortfolioId).Collect())
+                .Having(() => !models.Any(model => model.ModelKind == ModelKind.Manual)) // Manual is never traded: nothing to warn of
                 .Let(() => reason, () => PortfolioRules.WhyNotTrading(portfolio.PortfolioId, portfolios, nodes, models, governances))
                 .Having(() => reason != null);
             this.Then()

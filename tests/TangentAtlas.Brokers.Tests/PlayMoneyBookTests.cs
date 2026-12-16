@@ -15,6 +15,20 @@ namespace TangentAtlas.Brokers.Tests
     {
         private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+        /// <summary>A movement whose key is longer than the books keep is refused before anything moves: taken, it could never be saved.</summary>
+        /// <returns>A task that completes when the test is done.</returns>
+        [Fact]
+        public async Task AMovementWhoseKeyIsTooLongToKeepIsRefused()
+        {
+            var fixture = new PlayMoneyFixture();
+            var token = TestContext.Current.CancellationToken;
+            var longest = new string('k', PlayMoneyBook.MaximumRequestKeyLength);
+            var shares = await Assert.ThrowsAsync<BrokerException>(() => fixture.Book.MoveSharesAsync(fixture.Connection, fixture.Account, longest + "k", fixture.Held.Id, 1, token));
+            var cash = await Assert.ThrowsAsync<BrokerException>(() => fixture.Book.MoveCashAsync(fixture.Connection, fixture.Account, longest + "k", 1, token));
+            Assert.Equal((BrokerFailureKind.Refused, BrokerFailureKind.Refused), (shares.Kind, cash.Kind));
+            Assert.Equal(1, (await fixture.Book.MoveSharesAsync(fixture.Connection, fixture.Account, longest, fixture.Held.Id, 1, token)).Quantity);
+        }
+
         [Fact]
         public async Task RepeatingAMovementChangesNothing()
         {

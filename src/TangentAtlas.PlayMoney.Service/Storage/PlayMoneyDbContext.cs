@@ -101,7 +101,7 @@ namespace TangentAtlas.PlayMoney.Service.Storage
                 e.Property(r => r.Fees).HasPrecision(28, 10);
                 e.Property(r => r.OrderId).HasMaxLength(KeyLength);
                 e.Property(r => r.Description).HasMaxLength(TextLength);
-                e.Property(r => r.RequestKey).HasMaxLength(KeyLength);
+                e.Property(r => r.RequestKey).HasMaxLength(PlayMoneyBook.MaximumRequestKeyLength);
             });
             modelBuilder.Entity<CounterRow>(e =>
             {

@@ -28,6 +28,9 @@ namespace TangentAtlas.PlayMoney
     /// </remarks>
     public sealed class PlayMoneyBook : IBroker, IPlayMoneyAccounts
     {
+        /// <summary>The longest key a movement of cash or shares may carry: what the books keep it in.</summary>
+        public const int MaximumRequestKeyLength = 64;
+
         private const string SequenceName = "Sequence";
         private readonly Lock gate = new();
         private readonly TimeProvider clock;
@@ -522,7 +525,7 @@ namespace TangentAtlas.PlayMoney
         /// <inheritdoc/>
         public Task<BrokerTransaction> MoveCashAsync(BrokerConnection connection, BrokerAccountId account, string requestKey, decimal amount, CancellationToken cancellationToken)
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(requestKey);
+            CheckRequestKey(requestKey);
             lock (this.gate)
             {
                 var found = this.Find(connection, account);
@@ -553,7 +556,7 @@ namespace TangentAtlas.PlayMoney
         /// <inheritdoc/>
         public Task<BrokerTransaction> MoveSharesAsync(BrokerConnection connection, BrokerAccountId account, string requestKey, string securityId, decimal quantity, CancellationToken cancellationToken)
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(requestKey);
+            CheckRequestKey(requestKey);
             lock (this.gate)
             {
                 var found = this.Find(connection, account);
@@ -789,6 +792,16 @@ namespace TangentAtlas.PlayMoney
         private static string NewToken() => Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
 
         private static string Hash(string token) => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)));
+
+        // A key too long for the books is refused here: taken, it could never be saved, and nothing after it would be either.
+        private static void CheckRequestKey(string requestKey)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(requestKey);
+            if (requestKey.Length > MaximumRequestKeyLength)
+            {
+                throw Refused(Invariant($"The request's key is {requestKey.Length} characters long; the most is {MaximumRequestKeyLength}."));
+            }
+        }
 
         private static BrokerException Refused(string reason) => new(new BrokerFailure(BrokerFailureKind.Refused, reason));
 

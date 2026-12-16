@@ -23,9 +23,6 @@ namespace AtlasLedger.Server.Trading
     /// </summary>
     public sealed partial class RankingBook : BackgroundService
     {
-        /// <summary>The indexes the book follows.</summary>
-        public static readonly IReadOnlyList<string> Indexes = [MarketRankingsController.TA500];
-
         /// <summary>How often the book looks for a new ranking or the rebalance's closes.</summary>
         private static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(30);
 
@@ -74,7 +71,16 @@ namespace AtlasLedger.Server.Trading
                 var now = this.time.GetUtcNow();
                 var changed = false;
                 var next = new List<RankedCompanyFact>();
-                foreach (var indexCode in Indexes)
+
+                // Every index with rankings kept (founder, December 15: a personal index may be ranked by any of them).
+                var indexes = await this.rankings.ReadIndexCodesAsync(cancellationToken).ConfigureAwait(false);
+                foreach (var indexCode in this.built.Keys.Except(indexes, StringComparer.Ordinal).ToArray())
+                {
+                    this.built.Remove(indexCode);
+                }
+
+                changed |= this.Companies.Any(company => !indexes.Contains(company.IndexCode, StringComparer.Ordinal));
+                foreach (var indexCode in indexes)
                 {
                     var stored = await this.rankings.ReadAsync(indexCode, cancellationToken).ConfigureAwait(false);
 

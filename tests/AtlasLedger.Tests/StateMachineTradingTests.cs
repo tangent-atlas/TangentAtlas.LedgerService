@@ -8,6 +8,7 @@ namespace AtlasLedger.Tests
     extern alias server;
 
     using System;
+    using System.Collections.Generic;
     using System.Linq;
     using System.Threading;
     using System.Threading.Tasks;
@@ -319,6 +320,44 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public async Task APersonalIndexRankedByAnotherIndexHoldsThatRankingsCompanies()
+        {
+            // Founder, December 15: the portfolio page's "Ranked by" writes IndexModel.IndexCode, and the ledger draws the
+            // members, and so the model's weights, from the ranking that code names.
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var brokerage = Brokerage("CCC", "DDD", "EEE");
+            await using var server = InTheWindow(Trading, brokerage);
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(OrderRoutingTests.ReadState()), cancellationToken);
+            await brokerage.OpenAsync(tenantId, Joe10Account.ExternalAccountNumber, 1_000_000m);
+            await OrderRoutingTests.FundedAsync(tool, tenantId, 1_000_000m, cancellationToken);
+            await MakeIndexAsync(tool, tenantId, companies: 2, cancellationToken);
+            await PublishRankingAsync(server, "TA500Q", cancellationToken, ("EEE", "1003", 300m), ("CCC", "1001", 600m), ("DDD", "1002", 400m));
+            await PublishRankingAsync(server, cancellationToken, ("CCC", "1001", 600m), ("DDD", "1002", 400m), ("EEE", "1003", 300m));
+            PublishCloses(server, tenantId, "USD", ("CCC", 0.02m), ("DDD", 0.02m), ("EEE", 0.02m));
+            var ccc = SecurityKeys.ForCompany("1001", "USD");
+            var ddd = SecurityKeys.ForCompany("1002", "USD");
+            var eee = SecurityKeys.ForCompany("1003", "USD");
+
+            // By market value (TA500): CCC and DDD.
+            await OrderRoutingTests.WaitForAsync(
+                () => tool.ListAsync<WeightDto>(tenantId, "Weight", cancellationToken),
+                found => Held(found).SetEquals([ccc, ddd]));
+
+            // Ranked by the other index: EEE and CCC, and DDD no longer held.
+            var index = await tool.GetAsync<IndexModelDto>(tenantId, "IndexModel", Joe10Account.ModelId.ToString(), cancellationToken);
+            index.IndexCode = "TA500Q";
+            await tool.ApplyAsync(tenantId, new LedgerScript().Update("IndexModel", new { index.ModelId }, index), cancellationToken);
+            await OrderRoutingTests.WaitForAsync(
+                () => tool.ListAsync<WeightDto>(tenantId, "Weight", cancellationToken),
+                found => Held(found).SetEquals([eee, ccc]));
+
+            HashSet<Guid> Held(IEnumerable<WeightDto> rows) => [.. rows.Where(row => row.ModelId == Joe10Account.ModelId && row.Fraction > 0m && row.AssetId != CurrencyAssets.UnitedStatesDollarId).Select(row => row.AssetId)];
+        }
+
+        [Fact]
         public async Task APersonalIndexKeepsItsWeightsUntilTheMarketHistoryIsLoaded()
         {
             // December 12: after a restart, until the market history is loaded, the thermostat can't measure.  That isn't a
@@ -512,14 +551,17 @@ namespace AtlasLedger.Tests
                 cancellationToken);
         }
 
-        private static async Task PublishRankingAsync(ServerFixture server, CancellationToken cancellationToken, params (string Code, string Cik, decimal Billions)[] companies)
+        private static Task PublishRankingAsync(ServerFixture server, CancellationToken cancellationToken, params (string Code, string Cik, decimal Billions)[] companies) =>
+            PublishRankingAsync(server, "TA500", cancellationToken, companies);
+
+        private static async Task PublishRankingAsync(ServerFixture server, string indexCode, CancellationToken cancellationToken, params (string Code, string Cik, decimal Billions)[] companies)
         {
             // A ranking whose rebalance closed long ago: in force now.  No market history: each company's value is as ranked.
             var ranking = new StoredRanking(
                 new DateOnly(2026, 9, 11),
                 new DateOnly(2026, 9, 11),
                 [.. companies.Select((company, index) => new RankingEntry(index + 1, company.Code, company.Cik, company.Code + " Inc.", "NYSE", company.Billions * 1_000_000_000m))]);
-            await server.Services.GetRequiredService<IRankingStore>().SaveAsync("TA500", ranking, cancellationToken);
+            await server.Services.GetRequiredService<IRankingStore>().SaveAsync(indexCode, ranking, cancellationToken);
             await server.Services.GetRequiredService<RankingBook>().RefreshAsync(cancellationToken);
             server.Services.GetRequiredService<RulesWakeups>().WakeAll();
         }

@@ -29,13 +29,16 @@ namespace AtlasLedger.Server.Portfolios
 
         private readonly Dictionary<Guid, Guid?> models;
 
+        private readonly HashSet<Guid> manual;
+
         private readonly HashSet<Guid>? traded;
 
-        private PortfolioTree(Dictionary<Guid, NodeFact> nodes, Dictionary<Guid, Guid> parents, Dictionary<Guid, Guid?> models, HashSet<Guid>? traded)
+        private PortfolioTree(Dictionary<Guid, NodeFact> nodes, Dictionary<Guid, Guid> parents, Dictionary<Guid, Guid?> models, HashSet<Guid>? traded, HashSet<Guid> manual)
         {
             this.nodes = nodes;
             this.parents = parents;
             this.models = models;
+            this.manual = manual;
             this.traded = traded;
         }
 
@@ -47,9 +50,12 @@ namespace AtlasLedger.Server.Portfolios
         /// <param name="portfolios">The tenant's portfolios.</param>
         /// <param name="accounts">The tenant's accounts, to tell which a model may trade (<see cref="IsTraded"/>); without
         /// them every account is taken as tradable (for checking the tree's shape, which doesn't depend on it).</param>
+        /// <param name="kinds">The tenant's models, to tell a Manual one (<see cref="ModelKind.Manual"/>): a portfolio with one
+        /// governs nothing, and the portfolios above it don't govern beneath it either.  Without them no model is taken as Manual.</param>
         /// <returns>The tree.</returns>
-        public static PortfolioTree From(IEnumerable<NodeFact> nodes, IEnumerable<EdgeFact> edges, IEnumerable<PortfolioFact> portfolios, IEnumerable<AccountFact>? accounts = null)
+        public static PortfolioTree From(IEnumerable<NodeFact> nodes, IEnumerable<EdgeFact> edges, IEnumerable<PortfolioFact> portfolios, IEnumerable<AccountFact>? accounts = null, IEnumerable<ModelFact>? kinds = null)
         {
+            var manualModels = kinds?.Where(model => model.ModelKind == ModelKind.Manual).Select(model => model.ModelId).ToHashSet() ?? [];
             ArgumentNullException.ThrowIfNull(nodes);
             ArgumentNullException.ThrowIfNull(edges);
             ArgumentNullException.ThrowIfNull(portfolios);
@@ -57,7 +63,8 @@ namespace AtlasLedger.Server.Portfolios
                 nodes.Where(node => IsInTree(node.NodeType)).ToDictionary(node => node.NodeId),
                 edges.ToDictionary(edge => edge.ChildNodeId, edge => edge.ParentNodeId),
                 portfolios.ToDictionary(portfolio => portfolio.PortfolioId, portfolio => portfolio.ModelId),
-                accounts?.Where(account => IsTraded(account.AccountType, account.IsReadOnly)).Select(account => account.AccountId).ToHashSet());
+                accounts?.Where(account => IsTraded(account.AccountType, account.IsReadOnly)).Select(account => account.AccountId).ToHashSet(),
+                portfolios.Where(portfolio => portfolio.ModelId is { } modelId && manualModels.Contains(modelId)).Select(portfolio => portfolio.PortfolioId).ToHashSet());
         }
 
         /// <summary>
@@ -126,10 +133,10 @@ namespace AtlasLedger.Server.Portfolios
 
         /// <summary>
         /// The portfolio whose model governs a node: the node itself if it is a portfolio with a model, or else its nearest
-        /// parent portfolio with one.
+        /// parent portfolio with one.  A Manual model governs nothing: the walk stops there, with none.
         /// </summary>
         /// <param name="nodeId">The node.</param>
-        /// <returns>The portfolio; null when none has a model, or the node is in a loop.</returns>
+        /// <returns>The portfolio; null when none has a model, the nearest has a Manual one, or the node is in a loop.</returns>
         public Guid? GoverningPortfolioOf(Guid nodeId)
         {
             if (this.IsInLoop(nodeId))
@@ -141,7 +148,7 @@ namespace AtlasLedger.Server.Portfolios
             {
                 if (this.models.TryGetValue(id, out var model) && model is not null && this.IsActivePortfolio(id))
                 {
-                    return id;
+                    return this.manual.Contains(id) ? null : id;
                 }
             }
 

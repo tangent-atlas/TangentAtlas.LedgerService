@@ -93,13 +93,14 @@ namespace AtlasLedger.Server.Customers
         /// <param name="request">What it should hold.</param>
         /// <param name="now">The time.</param>
         /// <param name="hasBroker">Whether the ledger reaches a broker.</param>
+        /// <param name="isListed">Whether the US list, which the Play Money Brokerage offers, has a ticker; null while it isn't loaded, and then not checked.</param>
         /// <returns>What became of it, or what to send to the broker; null when the tenant has no such account.</returns>
         /// <remarks>
         /// What the account holds now is added up from the log, under the tenant's lock, not read from the Position table:
         /// that is the rules' and can be a cycle behind, and a second change sent at once would be measured from the holdings
         /// before the first.
         /// </remarks>
-        public static EntryDecision? Change(LedgerPartition partition, Guid accountId, HoldingsChangeRequest request, DateTimeOffset now, Func<EventSource, bool> hasBroker)
+        public static EntryDecision? Change(LedgerPartition partition, Guid accountId, HoldingsChangeRequest request, DateTimeOffset now, Func<EventSource, bool> hasBroker, Func<string, bool>? isListed = null)
         {
             ArgumentNullException.ThrowIfNull(hasBroker);
             ArgumentNullException.ThrowIfNull(partition);
@@ -125,7 +126,7 @@ namespace AtlasLedger.Server.Customers
 
                 var held = HeldOf(partition, accountId, activity, now);
                 var cashId = CashOf(partition);
-                var problems = Problems(partition, account, wanted, request.Cash, held, cashId);
+                var problems = Problems(partition, account, wanted, request.Cash, held, cashId, isListed);
                 if (problems.Count > 0)
                 {
                     return Decided(new TransactionOutcome(new TransactionResult(request.TransactionId, TransactionStatus.Refused, null, problems)));
@@ -196,7 +197,8 @@ namespace AtlasLedger.Server.Customers
                     continue;
                 }
 
-                moves.Add(new BrokerMove($"{request.TransactionId:N}/{holding.AssetId:N}", ticker, holding.Quantity - held.GetValueOrDefault(holding.AssetId)));
+                // The two IDs run together: 64 characters, the most the Brokerage keeps (PlayMoneyBook.MaximumRequestKeyLength).
+                moves.Add(new BrokerMove($"{request.TransactionId:N}{holding.AssetId:N}", ticker, holding.Quantity - held.GetValueOrDefault(holding.AssetId)));
             }
 
             if (request.Cash is { } cash && cash - held.GetValueOrDefault(cashId!.Value) is var moved and not 0m)
@@ -216,7 +218,7 @@ namespace AtlasLedger.Server.Customers
 
         private static EntryDecision Decided(TransactionOutcome outcome) => new(outcome, null, null, []);
 
-        private static List<string> Problems(LedgerPartition partition, Account account, IReadOnlyList<HoldingQuantity> wanted, decimal? cash, Dictionary<Guid, decimal> held, Guid? cashId)
+        private static List<string> Problems(LedgerPartition partition, Account account, IReadOnlyList<HoldingQuantity> wanted, decimal? cash, Dictionary<Guid, decimal> held, Guid? cashId, Func<string, bool>? isListed)
         {
             var problems = new List<string>();
             if (account.IsReadOnly && wanted.Any(holding => holding.Quantity != 0m))
@@ -238,6 +240,11 @@ namespace AtlasLedger.Server.Customers
                 else if (asset.QuoteCurrency != CurrencyCode.PlayMoney && held.GetValueOrDefault(holding.AssetId) == 0m)
                 {
                     problems.Add($"Asset {holding.AssetId} isn't a Play Money listing.");
+                }
+                else if (holding.Quantity > 0m && held.GetValueOrDefault(holding.AssetId) == 0m && isListed is not null && !IsOffered(account, asset, isListed))
+                {
+                    // Only what its broker offers can be added (founder, December 15); what it holds already stays, and can be changed.
+                    problems.Add($"{TickerOf(asset) ?? asset.Node.DisplayName} isn't offered by {account.Institution!.Name}.");
                 }
 
                 if (holding.Quantity < 0m || holding.Quantity > MaximumQuantity || decimal.Round(holding.Quantity, QuantityPlaces) != holding.Quantity)
@@ -265,6 +272,13 @@ namespace AtlasLedger.Server.Customers
 
             return problems;
         }
+
+        /// <summary>Whether an account's broker offers an asset: one of its own listings, or on the US list by its ticker.</summary>
+        private static bool IsOffered(Account account, Asset asset, Func<string, bool> isListed) =>
+            account.Institution!.Listings.Any(listing => listing.AssetId == asset.AssetId) || (TickerOf(asset) is { } ticker && isListed(ticker));
+
+        private static string? TickerOf(Asset asset) =>
+            asset.Node.Symbols.Where(symbol => symbol.Scheme == SymbolScheme.Ticker).Select(symbol => symbol.Code).Order(StringComparer.Ordinal).FirstOrDefault();
 
         /// <summary>
         /// Why an account isn't entered by hand; null when it is.  Its institution is the Play Money broker, and nothing in the

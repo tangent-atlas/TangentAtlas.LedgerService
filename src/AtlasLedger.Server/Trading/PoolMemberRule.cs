@@ -22,6 +22,7 @@ namespace AtlasLedger.Server.Trading
             IEnumerable<EdgeFact> edges = default!;
             IEnumerable<PortfolioFact> portfolios = default!;
             IEnumerable<AccountFact> accounts = default!;
+            IEnumerable<ModelFact> models = default!;
             (Guid PortfolioId, Guid ModelId, bool IsTradable)? membership = default;
 
             this.When()
@@ -30,7 +31,8 @@ namespace AtlasLedger.Server.Trading
                 .Query(() => edges, query => query.Match<EdgeFact>().Collect())
                 .Query(() => portfolios, query => query.Match<PortfolioFact>().Collect())
                 .Query(() => accounts, query => query.Match<AccountFact>().Collect())
-                .Let(() => membership, () => PortfolioTree.From(nodes, edges, portfolios, accounts).MembershipOf(account.AccountId))
+                .Query(() => models, query => query.Match<ModelFact>().Collect())
+                .Let(() => membership, () => PortfolioTree.From(nodes, edges, portfolios, accounts, models).MembershipOf(account.AccountId))
                 .Having(() => membership != null);
 
             this.Then()

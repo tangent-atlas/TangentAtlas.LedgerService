@@ -26,6 +26,12 @@ namespace AtlasLedger.Client.Api
         public const string Advisor = "advisor";
 
         /// <summary>
+        /// The one person of the ledger on a developer's computer, as themselves: what the website sends when it runs there
+        /// without sign-in.  A development server with an identity provider accepts only this one, from its own computer.
+        /// </summary>
+        public const string Person = "person";
+
+        /// <summary>
         /// The issuer of the development identities.
         /// </summary>
         public const string Issuer = "https://example.ciamlogin.com/example/v2.0";

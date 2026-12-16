@@ -37,5 +37,15 @@ namespace AtlasLedger.Server.Ranking
                 return Task.FromResult(found);
             }
         }
+
+        /// <inheritdoc/>
+        public Task<IReadOnlyList<string>> ReadIndexCodesAsync(CancellationToken cancellationToken)
+        {
+            lock (this.gate)
+            {
+                IReadOnlyList<string> found = [.. this.rankings.Keys.Select(key => key.Index).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+                return Task.FromResult(found);
+            }
+        }
     }
 }

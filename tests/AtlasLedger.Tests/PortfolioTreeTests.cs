@@ -57,6 +57,25 @@ namespace AtlasLedger.Tests
         }
 
         /// <summary>
+        /// A Manual model (founder, December 15, 2026) governs nothing: the Joe 10's accounts are in no book and have no model,
+        /// and Retirement's model doesn't reach past it either; Picks, beside it, still inherits Retirement's.
+        /// </summary>
+        [Fact]
+        public void AManualModelGovernsNothingAndStopsTheModelAboveIt()
+        {
+            var tree = PortfolioTree.From(
+                [Node(Household, NodeType.Household), Node(Retirement, NodeType.Portfolio), Node(Joe10, NodeType.Portfolio), Node(Picks, NodeType.Portfolio), Node(Ira, NodeType.Account), Node(RothIra, NodeType.Account), Node(PicksAccount, NodeType.Account)],
+                [Edge(Retirement, Household), Edge(Joe10, Retirement), Edge(Picks, Retirement, 1), Edge(Ira, Joe10), Edge(RothIra, Joe10, 1), Edge(PicksAccount, Picks)],
+                [Portfolio(Retirement, RetirementModel), Portfolio(Joe10, Joe10Model), Portfolio(Picks, null)],
+                kinds: [Model(ModelKind.Manual, CashRule.None)]);
+
+            Assert.Null(tree.GovernanceOf(Ira).ModelId);
+            Assert.Null(tree.MembershipOf(RothIra));
+            Assert.Empty(tree.BookOf(Joe10));
+            Assert.Equal((Retirement, RetirementModel), Governing(tree, PicksAccount));
+        }
+
+        /// <summary>
         /// Read-only accounts in the Joe 10 portfolio count toward it but are never traded: a checking account, a credit card,
         /// and a brokerage account linked read-only are in no book and have no model, so the Joe 10 still governs only its
         /// tradable brokerage account and keeps trading.

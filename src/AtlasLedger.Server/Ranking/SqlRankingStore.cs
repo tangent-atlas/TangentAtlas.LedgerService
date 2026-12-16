@@ -65,6 +65,10 @@ namespace AtlasLedger.Server.Ranking
         public Task<IReadOnlyList<StoredRanking>> ReadAsync(string indexCode, CancellationToken cancellationToken) =>
             WithRetriesAsync(() => this.ReadOnceAsync(indexCode, cancellationToken), RetryDelay, cancellationToken);
 
+        /// <inheritdoc/>
+        public Task<IReadOnlyList<string>> ReadIndexCodesAsync(CancellationToken cancellationToken) =>
+            WithRetriesAsync(() => this.ReadIndexCodesOnceAsync(cancellationToken), RetryDelay, cancellationToken);
+
         /// <summary>Runs a database step, trying it again on a transient error.</summary>
         /// <typeparam name="T">What it returns.</typeparam>
         /// <param name="step">The step, run whole each try (its own connection and transaction).</param>
@@ -128,6 +132,21 @@ namespace AtlasLedger.Server.Ranking
             }
 
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task<IReadOnlyList<string>> ReadIndexCodesOnceAsync(CancellationToken cancellationToken)
+        {
+            await using var connection = new SqlConnection(this.connectionString);
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = new SqlCommand("SELECT DISTINCT IndexCode FROM market.Ranking;", connection);
+            var codes = new List<string>();
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                codes.Add(reader.GetString(0));
+            }
+
+            return [.. codes.Order(StringComparer.Ordinal)];
         }
 
         private async Task<IReadOnlyList<StoredRanking>> ReadOnceAsync(string indexCode, CancellationToken cancellationToken)

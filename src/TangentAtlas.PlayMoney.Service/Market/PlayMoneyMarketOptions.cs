@@ -58,6 +58,17 @@ namespace TangentAtlas.PlayMoney.Service.Market
         /// <summary>Gets how recently a quote must have been asked for, for live mode to keep fetching it.</summary>
         public TimeSpan WatchWindow { get; init; } = TimeSpan.FromMinutes(10);
 
+        /// <summary>
+        /// Gets when, in the market's time zone, live mode starts asking EODHD for prices on a trading day.  Each security asked
+        /// for costs a call of the day's allowance, so by default prices are asked for only over the order window before the
+        /// market-on-close cutoff (founder, December 16: the ledger sizes its orders at 3:40 from these prices).  Before this the
+        /// last close stands.
+        /// </summary>
+        public TimeOnly LiveFrom { get; init; } = new(15, 30);
+
+        /// <summary>Gets how often live mode asks EODHD for the watched securities' prices (EODHD's delayed prices move once a minute).</summary>
+        public TimeSpan LiveInterval { get; init; } = TimeSpan.FromMinutes(1);
+
         /// <summary>Gets how many securities go in one live request.</summary>
         public int LiveBatchSize { get; init; } = 20;
 

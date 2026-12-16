@@ -54,6 +54,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
             options.DefaultDailyVolatility,
             options.DefaultTradesPerSecond);
 
+        private DateTimeOffset? nextLiveAt;
         private DateOnly? loaded;
         private DateTimeOffset? retryLoadAt;
         private DateOnly? closed;
@@ -101,7 +102,17 @@ namespace TangentAtlas.PlayMoney.Service.Market
             {
                 if (options.Mode == PlayMoneyPriceMode.Live && feed is not null)
                 {
-                    var watched = book.WatchedSecurities(clock.GetUtcNow() - options.WatchWindow).Order(StringComparer.Ordinal).ToList();
+                    // Each security asked for is a call of EODHD's daily allowance: ask only over the order window, and only
+                    // as often as the delayed prices move, not on every tick.
+                    var now = clock.GetUtcNow();
+                    if (time < options.LiveFrom || now < this.nextLiveAt)
+                    {
+                        await persistence.FlushAsync(cancellationToken);
+                        return;
+                    }
+
+                    this.nextLiveAt = now + options.LiveInterval;
+                    var watched = book.WatchedSecurities(now - options.WatchWindow).Order(StringComparer.Ordinal).ToList();
                     foreach (var batch in watched.Chunk(Math.Max(1, options.LiveBatchSize)))
                     {
                         book.SetPrices(await feed.GetLiveAsync(batch, cancellationToken), BrokerQuoteKind.Delayed);

@@ -34,6 +34,12 @@ namespace AtlasLedger.Server
                 return;
             }
 
+            if (args.Length > 0 && args[0] == AtlasLedger.Server.Market.Archive.ArchiveCommand.Name)
+            {
+                await AtlasLedger.Server.Market.Archive.ArchiveCommand.RunAsync(args[1..], CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
+
             if (args.Length > 0 && args[0] == RankingCommand.Name)
             {
                 await RankingCommand.RunAsync(args[1..], CancellationToken.None).ConfigureAwait(false);

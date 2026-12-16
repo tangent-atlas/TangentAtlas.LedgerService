@@ -47,10 +47,6 @@ namespace AtlasLedger.Server.Ranking
         {
             this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
             this.options = options ?? throw new ArgumentNullException(nameof(options));
-            if (string.IsNullOrEmpty(options.EodhdApiToken))
-            {
-                throw new InvalidOperationException("MarketHistory:EodhdApiToken is not set.");
-            }
         }
 
         /// <summary>
@@ -61,6 +57,13 @@ namespace AtlasLedger.Server.Ranking
 
         /// <summary>Gets or sets a value indicating whether to ask the vendor even for answers kept and current (still keeping what comes).</summary>
         public bool Fresh { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether only kept answers are read, whatever their age, and the vendor is never
+        /// asked: a request not kept stops the run.  Rebuilds a past ranking from exactly what was kept, at no cost in API
+        /// calls (the quality ranking of a day already ranked by market value).
+        /// </summary>
+        public bool Offline { get; set; }
 
         /// <summary>Gets or sets the clock (tests).</summary>
         public TimeProvider Clock { get; set; } = TimeProvider.System;
@@ -410,6 +413,17 @@ namespace AtlasLedger.Server.Ranking
         private async Task<JsonDocument?> GetAsync(string path, string query, CancellationToken cancellationToken)
         {
             var request = query.Length > 0 ? $"{path}?{query}" : path;
+            if (this.Offline)
+            {
+                if (this.Answers is { } offline && await offline.LatestAsync(StoreSource, request, cancellationToken).ConfigureAwait(false) is { } found)
+                {
+                    this.FromStore++;
+                    return Read(found.Body);
+                }
+
+                throw new InvalidOperationException($"EODHD {path}: not kept, and the run reads only kept answers (--offline).");
+            }
+
             if (this.Answers is { } answers && !this.Fresh)
             {
                 var now = this.Clock.GetUtcNow().UtcDateTime;
@@ -438,6 +452,11 @@ namespace AtlasLedger.Server.Ranking
         /// </summary>
         private async Task<byte[]> FetchAsync(string path, string query, CancellationToken cancellationToken)
         {
+            if (string.IsNullOrEmpty(this.options.EodhdApiToken))
+            {
+                throw new InvalidOperationException("MarketHistory:EodhdApiToken is not set.");
+            }
+
             var address = new Uri(this.options.EodhdAddress, $"{path}?fmt=json{(query.Length > 0 ? "&" + query : string.Empty)}&api_token={Uri.EscapeDataString(this.options.EodhdApiToken!)}");
             var endpoint = path.Split('/')[0];
             for (var attempt = 1; ; attempt++)

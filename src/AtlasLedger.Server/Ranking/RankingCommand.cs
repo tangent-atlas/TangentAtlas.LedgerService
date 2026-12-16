@@ -30,8 +30,9 @@ namespace AtlasLedger.Server.Ranking
     /// <item><c>--quality true</c> with either: also rank each day's 200 largest by profitability (TA500Q,
     /// <see cref="QualityRules"/>) from the SEC's company facts, kept with EODHD's answers (source SEC); with
     /// <c>--store true</c> its top 150 are kept too, under TA500Q.</item>
-    /// <item><c>--offline true</c>: read only the answers kept, whatever their age, and never ask EODHD or the SEC (a request
-    /// not kept stops the run): a past day ranked again at no cost in API calls.  No token is needed.</item>
+    /// <item><c>--offline true</c>: read only EODHD's answers kept, whatever their age, and never ask EODHD (a request not kept
+    /// stops the run): a past day ranked again at no cost in API calls.  No token is needed.  The SEC, which is free, is
+    /// still asked for company facts not kept; <c>--sec-offline true</c> reads only kept ones too.</item>
     /// <item><c>--answers FOLDER</c> and <c>--sec-answers FOLDER</c>: read (and keep) the answers in folders in the forward
     /// test's format (<see cref="FolderVendorAnswerStore"/>) instead of the database: the forward test's own answers for a
     /// day, for the parity check.</item>
@@ -131,7 +132,7 @@ namespace AtlasLedger.Server.Ranking
                 ? new SecCompanyFactsSource(secClient)
                 {
                     Answers = configuration["sec-answers"] is { Length: > 0 } secFolder ? new FolderVendorAnswerStore(secFolder, SecCompanyFactsSource.StoreSource) : database,
-                    Offline = offline,
+                    Offline = IsOn(configuration, "sec-offline"),
                 }
                 : null;
             var builder = new RankingBuilder(source);

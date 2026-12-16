@@ -42,8 +42,9 @@
     they are.
 
 .PARAMETER Offline
-    Read only the answers already kept in the database, whatever their age, and never ask EODHD or the SEC: a day already
-    ranked, ranked again at no cost in API calls.  A request not kept stops the run.  No EODHD token is needed.
+    Read only EODHD's answers already kept in the database, whatever their age, and never ask EODHD: a day already ranked,
+    ranked again at no cost in API calls.  A request not kept stops the run.  No EODHD token is needed.  With -Quality the
+    SEC (free) is still asked for the company facts not kept yet.
 
 .PARAMETER Store
     Keep each ranking's top 150 in the ledger's database (market.Ranking), replacing what was kept for the same day: the

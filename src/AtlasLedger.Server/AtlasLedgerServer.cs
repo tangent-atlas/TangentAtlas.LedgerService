@@ -213,6 +213,23 @@ namespace AtlasLedger.Server
                 builder.Services.AddSingleton<FundamentalsBook>();
             }
 
+            // The market archive (market-archive-design.md): EODHD's data in the eodhd schema, kept up each market day on its own
+            // switch.  Needs the vendor's token and the ledger's database; the backfill is tools\Fill-Archive.ps1, by hand.
+            builder.Services.Configure<Market.Archive.MarketArchiveOptions>(configuration.GetSection(Market.Archive.MarketArchiveOptions.SectionName));
+            if (configuration.GetSection(Market.Archive.MarketArchiveOptions.SectionName).Get<Market.Archive.MarketArchiveOptions>()?.Enabled == true
+                && configuration.GetSection(MarketHistoryOptions.SectionName).Get<MarketHistoryOptions>()?.EodhdApiToken is { Length: > 0 }
+                && configuration.GetConnectionString(PersistenceOptions.ConnectionName) is { Length: > 0 } archiveConnection)
+            {
+                builder.Services.AddSingleton<Market.Archive.IMarketArchive>(new Market.Archive.SqlMarketArchive(archiveConnection));
+                builder.Services.AddHttpClient<Market.Archive.IArchiveFeed, Market.Archive.EodhdArchiveFeed>((client, services) =>
+                {
+                    client.Timeout = TimeSpan.FromSeconds(180);
+                    client.DefaultRequestHeaders.UserAgent.ParseAdd("TangentAtlas-Ledger/1.0");
+                    return new Market.Archive.EodhdArchiveFeed(client, services.GetRequiredService<IOptions<MarketHistoryOptions>>().Value);
+                });
+                builder.Services.AddHostedService<Market.Archive.ArchiveService>();
+            }
+
             builder.Services.AddHostedService<SecurityListService>();
 
             // Brokers: the order router sends broker orders and records the brokers' answers, while its switch is on.  Each

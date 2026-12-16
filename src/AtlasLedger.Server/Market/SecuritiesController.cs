@@ -24,6 +24,9 @@ namespace AtlasLedger.Server.Market
         /// <summary>The most tickers one lookup names.</summary>
         public const int MaximumCodes = 100;
 
+        /// <summary>The answer's header that says how many securities the list holds: 0 until it is loaded.</summary>
+        public const string ListedHeader = "Securities-Listed";
+
         private readonly Ledger ledger;
 
         private readonly SecurityList list;
@@ -62,6 +65,7 @@ namespace AtlasLedger.Server.Market
                 return this.BadRequest($"Name at most {MaximumCodes} tickers.");
             }
 
+            this.Response.Headers[ListedHeader] = this.list.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var found = asked.Length > 0 ? this.list.Find(asked) : this.list.Search(q, Math.Clamp(take, 1, SecurityList.MostResults));
             return this.Ok(found.Select(security => new ListedSecurityDto(security.Code, security.Name, security.AssetType, security.Exchange, security.Currency)).ToArray());
         }

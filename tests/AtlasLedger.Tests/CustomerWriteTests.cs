@@ -110,6 +110,32 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public async Task OnlyWhatTheBrokerOffersIsAddedByHand()
+        {
+            // The list is loaded, without BBB: the Play Money Brokerage doesn't offer it.
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var brokerage = new TestBrokerage(new MarketHoursClock(), ("AAA", 100m));
+            var list = new server::AtlasLedger.Server.Market.SecurityList();
+            list.Replace([new("AAA", "Triple A Corporation", AssetType.Equity, "NYSE", "USD")], DateTimeOffset.UnixEpoch);
+            await using var entering = ServerFixture.With(["--Services:StartOn=rules"], services =>
+            {
+                brokerage.AddTo(services);
+                services.AddSingleton(list);
+            });
+            await entering.InitializeAsync();
+            var (_, person, tenantId, _) = await TenantAsync(entering, EventSource.Simulator, PlayMoney, cancellationToken);
+            var account = Joe10Account.AccountId;
+
+            Assert.Equal(TransactionStatus.Committed, (await person.EnterHoldingsAsync(tenantId, account, new(Guid.NewGuid(), [new(Aaa, 100m)], 1_000m), cancellationToken)).Status);
+            await RefusedAsync(HttpStatusCode.UnprocessableEntity, () => person.EnterHoldingsAsync(tenantId, account, new(Guid.NewGuid(), [new(Joe10Account.AssetIdOf("BBB", PlayMoney), 1m)]), cancellationToken));
+
+            // No longer offered: what is held is still changed and sold, as any holding is.
+            list.Replace([new("CCC", "Triple C Corporation", AssetType.Equity, "NYSE", "USD")], DateTimeOffset.UnixEpoch);
+            Assert.Equal(TransactionStatus.Committed, (await person.EnterHoldingsAsync(tenantId, account, new(Guid.NewGuid(), [new(Aaa, 50m)]), cancellationToken)).Status);
+            Assert.Equal(TransactionStatus.Committed, (await person.EnterHoldingsAsync(tenantId, account, new(Guid.NewGuid(), [new(Aaa, 0m)]), cancellationToken)).Status);
+        }
+
+        [Fact]
         public async Task APlayMoneyBrokerageAccountIsntEnteredWithoutTheBrokerage()
         {
             var cancellationToken = TestContext.Current.CancellationToken;

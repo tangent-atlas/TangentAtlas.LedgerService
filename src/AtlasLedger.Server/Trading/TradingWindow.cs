@@ -35,6 +35,17 @@ namespace AtlasLedger.Server.Trading
             return new DateTimeOffset(local, MarketCalendar.Zone.GetUtcOffset(local));
         }
 
+        /// <summary>
+        /// Whether a rebalance day is due: it is today, and its close hasn't passed (December 14: after the close the run is
+        /// over, and measuring every holding to the share at the evening's prices showed holdings out of sync that the next run,
+        /// a day later and at the band, would not trade).
+        /// </summary>
+        /// <param name="rebalanceDay">The rebalance day, if any.</param>
+        /// <param name="now">The time.</param>
+        /// <returns>True from midnight to the close on that day, in New York.</returns>
+        public static bool IsRebalanceDue(DateOnly? rebalanceDay, DateTimeOffset now) =>
+            rebalanceDay is { } day && day == DayOf(now) && now < MarketCalendar.CloseTime(day);
+
         /// <summary>Whether the window is open at a time.</summary>
         /// <param name="now">The time.</param>
         /// <returns>True from the sweep to the close on a market day.</returns>

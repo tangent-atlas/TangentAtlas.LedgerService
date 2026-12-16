@@ -21,5 +21,11 @@ namespace AtlasLedger.Model
 
         /// <summary>Companies the customer names, weighted by a published method.</summary>
         CustomList = 3,
+
+        /// <summary>
+        /// Securities the customer names and trades himself (founder, December 15, 2026): its Weight rows have no weight, and
+        /// the ledger never trades it, governs no account with it and raises no trading alert for it.
+        /// </summary>
+        Manual = 4,
     }
 }

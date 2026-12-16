@@ -28,7 +28,7 @@ namespace AtlasLedger.Server.Security
         /// doesn't; while a version is unreleased, its fingerprint may be recorded again instead.  The client package's third
         /// number (1.3.0, 1.3.1) is a build and has no part in the contract.
         /// </summary>
-        public static readonly (string Version, string Fingerprint) ThisRelease = ("1.3", "a60c3afbabb725e7612d478cefb191b5");
+        public static readonly (string Version, string Fingerprint) ThisRelease = ("1.4", "199840bcb4a6675ea75254a94c9c64f5");
 
         /// <summary>
         /// The earlier releases accepted for reads, by version, with each one's fingerprint.  A release is listed only after
@@ -41,10 +41,14 @@ namespace AtlasLedger.Server.Security
         /// TradeAllocation (which the 1.2 website doesn't sync), the column Model.RebalanceDay (nullable), and the members
         /// EventSource.Customer and EventType.AllocationCleared, which appear only in Event rows, which the 1.2 website doesn't
         /// sync.  The endpoints it reads directly (securities, market history, rankings, me) answer as they did.
+        /// 1.3, in production since December 13, 2026 (checked December 15): 1.4 adds the member ModelKind.Manual, which a 1.3
+        /// website would fail to read in a Model row; only a 1.4 website writes one (Commit Changes in Manual), and a 1.3 one may
+        /// not write, so none exists while a 1.3 website reads.
         /// </remarks>
         public static readonly IReadOnlyDictionary<string, string> AcceptedReleases = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["1.2"] = "d76d69439b5fbecb0a92627901cb399b",
+            ["1.3"] = "a60c3afbabb725e7612d478cefb191b5",
         };
 
         /// <summary>What the contract allows a request.</summary>

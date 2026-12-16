@@ -26,5 +26,13 @@ namespace AtlasLedger.Server.Ranking
         /// <param name="cancellationToken">Cancels it.</param>
         /// <returns>The rankings.</returns>
         Task<IReadOnlyList<StoredRanking>> ReadAsync(string indexCode, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// The indexes with at least one ranking kept, in order: what a personal index may be ranked by (founder, December
+        /// 15: the page offers only rankings that exist).
+        /// </summary>
+        /// <param name="cancellationToken">Cancels it.</param>
+        /// <returns>The index codes.</returns>
+        Task<IReadOnlyList<string>> ReadIndexCodesAsync(CancellationToken cancellationToken);
     }
 }

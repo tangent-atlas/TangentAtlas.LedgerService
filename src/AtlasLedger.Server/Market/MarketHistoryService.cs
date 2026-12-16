@@ -15,6 +15,7 @@ namespace AtlasLedger.Server.Market
     using AtlasLedger.Model.Primary;
     using AtlasLedger.Server.Diagnostics;
     using AtlasLedger.Server.Switches;
+    using Bellerophon.Rules;
     using Microsoft.Extensions.Hosting;
     using Microsoft.Extensions.Logging;
     using Microsoft.Extensions.Options;
@@ -25,7 +26,9 @@ namespace AtlasLedger.Server.Market
     /// close, that day's.  History only: a ticker's latest price is its broker's quote, never a close of ours.  The vendor is
     /// asked once per ticker for what no tenant has yet, so a thousand tenants holding the same stocks cost the same calls
     /// as one.  Behind it, the source keeps what it fetches in our database (StoredMarketHistorySource), so a restart
-    /// reads the database, and the vendor is asked only for what is new.
+    /// reads the database, and the vendor is asked only for what is new.  A pass runs every refresh interval, and at once when
+    /// a tenant is created or something is committed in it (seen after its next rules cycle): a personal index's new
+    /// companies can't be weighed until their closes are in (December 14: the holdings took up to a minute to appear).
     /// </summary>
     internal sealed partial class MarketHistoryService : BackgroundService
     {
@@ -52,14 +55,21 @@ namespace AtlasLedger.Server.Market
 
         private readonly ConcurrentDictionary<string, Series<DailyRate>> rates = new ConcurrentDictionary<string, Series<DailyRate>>(StringComparer.OrdinalIgnoreCase);
 
-        private readonly SemaphoreSlim partitionCreated = new SemaphoreSlim(0);
+        private readonly RulesEngineHost rules;
+
+        /// <summary>Released to run a pass now; never counts past one, so a burst of writes is one pass.</summary>
+        private readonly SemaphoreSlim wake = new SemaphoreSlim(0, 1);
+
+        /// <summary>Each tenant's committed sequence at its last rules cycle: a pass runs when it moves.</summary>
+        private readonly ConcurrentDictionary<Guid, long> committed = new ConcurrentDictionary<Guid, long>();
 
         /// <summary>Whether a series failed to load in the pass under way.</summary>
         private bool loadFailed;
 
-        public MarketHistoryService(Ledger ledger, IMarketHistorySource source, IOptions<MarketHistoryOptions> options, ServiceSwitchboard switchboard, TimeProvider timeProvider, ILogger<MarketHistoryService> logger)
+        public MarketHistoryService(Ledger ledger, RulesEngineHost rules, IMarketHistorySource source, IOptions<MarketHistoryOptions> options, ServiceSwitchboard switchboard, TimeProvider timeProvider, ILogger<MarketHistoryService> logger)
         {
             this.ledger = ledger;
+            this.rules = rules;
             this.source = source;
             this.options = options.Value;
             this.serviceSwitch = switchboard[ServiceSwitchboard.MarketHistory];
@@ -70,7 +80,7 @@ namespace AtlasLedger.Server.Market
 
         public override void Dispose()
         {
-            this.partitionCreated.Dispose();
+            this.wake.Dispose();
             base.Dispose();
         }
 
@@ -131,6 +141,7 @@ namespace AtlasLedger.Server.Market
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             this.ledger.PartitionCreated += this.OnPartitionCreated;
+            this.rules.CycleCompleted += this.OnCycleCompleted;
             try
             {
                 while (!stoppingToken.IsCancellationRequested)
@@ -160,7 +171,7 @@ namespace AtlasLedger.Server.Market
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                     await Task.WhenAny(
                         this.serviceSwitch.WaitForChangeAsync(linked.Token),
-                        this.partitionCreated.WaitAsync(linked.Token),
+                        this.wake.WaitAsync(linked.Token),
                         Task.Delay(this.options.RefreshInterval, this.timeProvider, linked.Token)).ConfigureAwait(false);
                     await linked.CancelAsync().ConfigureAwait(false);
                 }
@@ -171,6 +182,7 @@ namespace AtlasLedger.Server.Market
             finally
             {
                 this.ledger.PartitionCreated -= this.OnPartitionCreated;
+                this.rules.CycleCompleted -= this.OnCycleCompleted;
             }
         }
 
@@ -347,7 +359,45 @@ namespace AtlasLedger.Server.Market
             return count;
         }
 
-        private void OnPartitionCreated(object? sender, LedgerPartition partition) => this.partitionCreated.Release();
+        private void OnPartitionCreated(object? sender, LedgerPartition partition) => this.Wake();
+
+        /// <summary>
+        /// After a tenant's rules cycle: if anything was committed since the last one (by the rules or through the API), a
+        /// pass now, which loads only tickers it hasn't got.  A price tick commits nothing, so it runs no pass.
+        /// </summary>
+        private void OnCycleCompleted(object? sender, RulesCycleEventArgs eventArgs)
+        {
+            var tenantId = eventArgs.Result.TenantId;
+            if (this.ledger.FindPartition(tenantId) is not { } partition)
+            {
+                return;
+            }
+
+            var sequence = partition.CommittedSequence;
+            if (this.committed.TryGetValue(tenantId, out var seen) && seen == sequence)
+            {
+                return;
+            }
+
+            this.committed[tenantId] = sequence;
+            this.Wake();
+        }
+
+        private void Wake()
+        {
+            try
+            {
+                this.wake.Release();
+            }
+            catch (SemaphoreFullException)
+            {
+                // A pass is already due.
+            }
+            catch (ObjectDisposedException)
+            {
+                // Stopping.
+            }
+        }
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Market history: published {Count} new value(s) to {Tenants} tenant(s), from {From} through the close of {Latest}.")]
         private partial void LogPublished(int count, int tenants, DateOnly from, DateOnly latest);

@@ -64,6 +64,18 @@ namespace AtlasLedger.Server.Market
         }
 
         /// <summary>
+        /// Whether it has a ticker, however a share class is written (BRK.B or BRK-B).
+        /// </summary>
+        /// <param name="code">The ticker.</param>
+        /// <returns>Whether it is listed.</returns>
+        public bool Has(string code)
+        {
+            ArgumentNullException.ThrowIfNull(code);
+            var wanted = code.Trim().Replace('.', '-');
+            return Volatile.Read(ref this.entries).Any(entry => string.Equals(entry.Security.Code.Replace('.', '-'), wanted, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
         /// The best matches for what was typed, best first; none for an empty query.
         /// </summary>
         /// <param name="query">What was typed.</param>

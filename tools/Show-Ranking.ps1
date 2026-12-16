@@ -34,6 +34,17 @@
     answer EODHD gave before is read from market.VendorAnswer: a past day's bulk file and closes for good, fundamentals,
     splits and the symbol lists for a week.  A rerun then costs only what is new.
 
+.PARAMETER Quality
+    Also rank each day's 200 largest by profitability (TA500Q, the Joe 100 Quality's rule: gross profit to assets, or
+    return on assets for banks and insurers, from the SEC filings made by the ranking day) and print it.  The SEC's company
+    facts (data.sec.gov, free, no key, about 30 seconds the first time) are kept with EODHD's answers and read from there
+    afterwards.  With -Store its top 150 are kept too, under TA500Q: the portfolio page's "Ranked by" offers Quality once
+    they are.
+
+.PARAMETER Offline
+    Read only the answers already kept in the database, whatever their age, and never ask EODHD or the SEC: a day already
+    ranked, ranked again at no cost in API calls.  A request not kept stops the run.  No EODHD token is needed.
+
 .PARAMETER Store
     Keep each ranking's top 150 in the ledger's database (market.Ranking), replacing what was kept for the same day: the
     portfolio page's tiles and Five Year History read them.  Start-LocalLedger.ps1 applies the table's migration.
@@ -58,6 +69,14 @@
     Every ranking since 2021, kept, then the corporate-action audit and the cross-check against the SEC's counts.
 
 .EXAMPLE
+    .\tools\Show-Ranking.ps1 -Date 2026-12-11 -Quality -Offline -Top 100
+    The quality ranking of December 11 from the answers kept that evening: no EODHD calls.
+
+.EXAMPLE
+    .\tools\Show-Ranking.ps1 -Since 2021 -Quality -Offline -Store
+    Every quality ranking since 2021, kept for the portfolio page (TA500 is kept again too, from the same answers).
+
+.EXAMPLE
     .\tools\Show-Ranking.ps1 -Since 2021 -Audit
     Every ranking since 2021, then the corporate-action audit (about an hour and 30,000 credits the first time).
 #>
@@ -69,13 +88,17 @@ param(
     [switch]$Store,
     [switch]$Edgar,
     [switch]$Fresh,
+    [switch]$Quality,
+    [switch]$Offline,
     [string]$Connection = 'Server=localhost;Database=AtlasLedger;Trusted_Connection=True;TrustServerCertificate=True',
     [ValidateRange(1, 300)][int]$Top = 0
 )
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path $PSScriptRoot -Parent
 $tokenPath = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'TangentAtlas\eodhd-token.xml'
-if ($env:EODHD_API_TOKEN) {
+if ($Offline) {
+    $plain = ''
+} elseif ($env:EODHD_API_TOKEN) {
     $plain = $env:EODHD_API_TOKEN
 } elseif (Test-Path $tokenPath) {
     $plain = [Net.NetworkCredential]::new('', (Import-Clixml -Path $tokenPath)).Password
@@ -90,6 +113,11 @@ if ($Since) { $arguments += '--since', $Since }
 $arguments += "--ConnectionStrings:Ledger=$Connection"
 if ($Store) { $arguments += '--store', 'true' }
 if ($Fresh) { $arguments += '--fresh', 'true' }
+if ($Quality) { $arguments += '--quality', 'true' }
+if ($Offline) {
+    if ($Fresh) { throw '-Offline reads only kept answers; -Fresh asks again.  Choose one.' }
+    $arguments += '--offline', 'true'
+}
 if ($Audit) {
     if (-not $Since) { throw '-Audit goes with -Since (the audit covers the companies of every ranking printed).' }
     $arguments += '--audit', 'true'

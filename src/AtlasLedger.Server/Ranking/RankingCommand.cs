@@ -27,6 +27,14 @@ namespace AtlasLedger.Server.Ranking
     /// 150 beside what the company told the SEC (<see cref="EdgarCheck"/>; SEC EDGAR, free, no key).</item>
     /// <item><c>--store true</c> with either: keep each ranking's top 150 in the ledger's database (<c>market.Ranking</c>),
     /// replacing what was kept for the same day; the portfolio page reads them (needs <c>--ConnectionStrings:Ledger</c>).</item>
+    /// <item><c>--quality true</c> with either: also rank each day's 200 largest by profitability (TA500Q,
+    /// <see cref="QualityRules"/>) from the SEC's company facts, kept with EODHD's answers (source SEC); with
+    /// <c>--store true</c> its top 150 are kept too, under TA500Q.</item>
+    /// <item><c>--offline true</c>: read only the answers kept, whatever their age, and never ask EODHD or the SEC (a request
+    /// not kept stops the run): a past day ranked again at no cost in API calls.  No token is needed.</item>
+    /// <item><c>--answers FOLDER</c> and <c>--sec-answers FOLDER</c>: read (and keep) the answers in folders in the forward
+    /// test's format (<see cref="FolderVendorAnswerStore"/>) instead of the database: the forward test's own answers for a
+    /// day, for the parity check.</item>
     /// </list>
     /// The token is <c>MarketHistory__EodhdApiToken</c> or <c>EODHD_API_TOKEN</c> in the environment (tools\Show-Ranking.ps1
     /// sets it from the token kept for Start-LocalLedger.ps1).
@@ -49,6 +57,38 @@ namespace AtlasLedger.Server.Ranking
                 ranking.RankingDay,
                 ranking.TradingDay,
                 [.. ranking.Companies.Take(Keep).Select(company => new RankingEntry(company.Rank, company.Code, company.Cik, company.Name, company.Exchange, company.Value))]);
+        }
+
+        /// <summary>The quality ranking of a market-value ranking (TA500Q): its 200 largest by profitability.</summary>
+        /// <param name="ranking">The market-value ranking.</param>
+        /// <param name="sec">The SEC's company facts.</param>
+        /// <param name="cancellationToken">Cancels it.</param>
+        /// <returns>Every company that could be measured, the most profitable first.</returns>
+        public static async Task<IReadOnlyList<QualityRankedCompany>> RankByQualityAsync(Ranking ranking, SecCompanyFactsSource sec, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(ranking);
+            ArgumentNullException.ThrowIfNull(sec);
+            var profitability = new Dictionary<string, Profitability?>(StringComparer.Ordinal);
+            foreach (var company in ranking.Companies.Take(QualityRules.Universe).Where(company => company.Cik.Length > 0))
+            {
+                profitability[company.Cik] = await sec.GetAsync(company.Cik, ranking.RankingDay, cancellationToken).ConfigureAwait(false);
+            }
+
+            return QualityRanking.Rank(ranking.Companies, profitability, ranking.TradingDay);
+        }
+
+        /// <summary>A quality ranking as kept: its leading companies, each with its market value, under TA500Q.</summary>
+        /// <param name="ranking">The market-value ranking it was drawn from.</param>
+        /// <param name="quality">The quality ranking.</param>
+        /// <returns>What is stored.</returns>
+        public static StoredRanking ToStored(Ranking ranking, IReadOnlyList<QualityRankedCompany> quality)
+        {
+            ArgumentNullException.ThrowIfNull(ranking);
+            ArgumentNullException.ThrowIfNull(quality);
+            return new StoredRanking(
+                ranking.RankingDay,
+                ranking.TradingDay,
+                [.. quality.Take(Keep).Select(row => new RankingEntry(row.Rank, row.Company.Code, row.Company.Cik, row.Company.Name, row.Company.Exchange, row.Company.Value))]);
         }
 
         /// <summary>Runs the command.</summary>
@@ -78,11 +118,22 @@ namespace AtlasLedger.Server.Ranking
             var top = int.Parse(configuration["top"] ?? "25", CultureInfo.InvariantCulture);
             using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
             httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("TangentAtlas-Ledger/1.0");
+            var database = configuration.GetConnectionString("Ledger") is { Length: > 0 } connection ? new SqlVendorAnswerStore(connection) : null;
+            var offline = IsOn(configuration, "offline");
             var source = new EodhdRankingSource(httpClient, options)
             {
-                Answers = configuration.GetConnectionString("Ledger") is { Length: > 0 } connection ? new SqlVendorAnswerStore(connection) : null,
-                Fresh = string.Equals(configuration["fresh"], "true", StringComparison.OrdinalIgnoreCase),
+                Answers = configuration["answers"] is { Length: > 0 } folder ? new FolderVendorAnswerStore(folder, EodhdRankingSource.StoreSource) : database,
+                Fresh = IsOn(configuration, "fresh"),
+                Offline = offline,
             };
+            using var secClient = EdgarSharesSource.CreateHttpClient();
+            var quality = IsOn(configuration, "quality")
+                ? new SecCompanyFactsSource(secClient)
+                {
+                    Answers = configuration["sec-answers"] is { Length: > 0 } secFolder ? new FolderVendorAnswerStore(secFolder, SecCompanyFactsSource.StoreSource) : database,
+                    Offline = offline,
+                }
+                : null;
             var builder = new RankingBuilder(source);
             if (configuration["examine"] is { Length: > 0 } examine)
             {
@@ -91,19 +142,25 @@ namespace AtlasLedger.Server.Ranking
 
             try
             {
-                await PrintRankingsAsync(configuration, source, builder, top, cancellationToken).ConfigureAwait(false);
+                await PrintRankingsAsync(configuration, source, builder, quality, top, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
                 var usage = source.Usage();
                 Console.WriteLine();
                 Console.WriteLine($"EODHD: {usage.Sum(row => row.Requests):N0} requests, {usage.Sum(row => row.Calls):N0} API calls ({string.Join(", ", usage.Select(row => $"{row.Endpoint} {row.Requests:N0}×{row.Calls / Math.Max(row.Requests, 1)}"))}); {source.FromStore:N0} answers from the store{(source.Answers is null ? " (none: no database given)" : string.Empty)}.");
+                if (quality is not null)
+                {
+                    Console.WriteLine($"SEC: {quality.Requests:N0} requests; {quality.FromStore:N0} answers from the store.");
+                }
             }
         }
 
+        private static bool IsOn(IConfiguration configuration, string name) => string.Equals(configuration[name], "true", StringComparison.OrdinalIgnoreCase);
+
         private static SqlRankingStore? StoreFor(IConfiguration configuration)
         {
-            if (!string.Equals(configuration["store"], "true", StringComparison.OrdinalIgnoreCase))
+            if (!IsOn(configuration, "store"))
             {
                 return null;
             }
@@ -113,7 +170,7 @@ namespace AtlasLedger.Server.Ranking
                 : throw new InvalidOperationException("--store true needs the ledger's database: pass --ConnectionStrings:Ledger (tools\\Show-Ranking.ps1 -Store does).");
         }
 
-        private static async Task PrintRankingsAsync(IConfiguration configuration, EodhdRankingSource source, RankingBuilder builder, int top, CancellationToken cancellationToken)
+        private static async Task PrintRankingsAsync(IConfiguration configuration, EodhdRankingSource source, RankingBuilder builder, SecCompanyFactsSource? quality, int top, CancellationToken cancellationToken)
         {
             var today = DateOnly.FromDateTime(DateTime.Today);
             var store = StoreFor(configuration);
@@ -134,6 +191,16 @@ namespace AtlasLedger.Server.Ranking
                     if (store is not null)
                     {
                         await store.SaveAsync(MarketRankingsController.TA500, ToStored(ranking), cancellationToken).ConfigureAwait(false);
+                    }
+
+                    if (quality is not null)
+                    {
+                        var byQuality = await RankByQualityAsync(ranking, quality, cancellationToken).ConfigureAwait(false);
+                        Console.WriteLine($"{ranking.TradingDay:yyyy-MM-dd}  {QualityRules.IndexCode}: {string.Join(' ', byQuality.Take(Math.Min(top, 25)).Select(row => row.Company.Code))}");
+                        if (store is not null)
+                        {
+                            await store.SaveAsync(QualityRules.IndexCode, ToStored(ranking, byQuality), cancellationToken).ConfigureAwait(false);
+                        }
                     }
                 }
 
@@ -172,6 +239,44 @@ namespace AtlasLedger.Server.Ranking
             {
                 await store.SaveAsync(MarketRankingsController.TA500, ToStored(result), cancellationToken).ConfigureAwait(false);
                 Console.WriteLine($"Kept in the ledger's database: its top {Keep}.");
+            }
+
+            if (quality is not null)
+            {
+                await PrintQualityAsync(configuration, result, quality, store, top, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// A day's quality ranking (TA500Q), printed; kept with <c>--store true</c>; and with <c>--csv FILE</c> written in full,
+        /// one line per company ranked, for the comparison with the forward test's (<c>forward/quality.py</c>).
+        /// </summary>
+        private static async Task PrintQualityAsync(IConfiguration configuration, Ranking ranking, SecCompanyFactsSource quality, SqlRankingStore? store, int top, CancellationToken cancellationToken)
+        {
+            var ranked = await RankByQualityAsync(ranking, quality, cancellationToken).ConfigureAwait(false);
+            var examined = Math.Min(QualityRules.Universe, ranking.Companies.Count);
+            var byReturnOnAssets = ranked.Count(row => row.Kind == QualityRules.ReturnOnAssets);
+            Console.WriteLine();
+            Console.WriteLine($"Quality ({QualityRules.IndexCode}) of {ranking.RankingDay:yyyy-MM-dd}: the {examined} largest examined, {ranked.Count} ranked ({ranked.Count - byReturnOnAssets} by gross profit ÷ assets, {byReturnOnAssets} by return on assets), {examined - ranked.Count} with no fiscal year to measure.");
+            var places = ranking.Companies.Select((company, index) => (company.Cik, Place: index + 1)).Where(row => row.Cik.Length > 0).DistinctBy(row => row.Cik).ToDictionary(row => row.Cik, row => row.Place, StringComparer.Ordinal);
+            foreach (var row in ranked.Take(top))
+            {
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{row.Rank,4}  {row.Company.Code,-7} {Shorten(row.Company.Name),-40} {(row.Kind == QualityRules.ReturnOnAssets ? "ROA " : "GP/A"),-4} {row.Value,8:0.0000}  FY {row.FiscalYearEnd:yyyy-MM-dd}   size #{places.GetValueOrDefault(row.Company.Cik)}"));
+            }
+
+            if (configuration["csv"] is { Length: > 0 } csv)
+            {
+                await System.IO.File.WriteAllLinesAsync(
+                    csv,
+                    ["rank,code,cik,kind,value,percentile,fiscal_year_end,market_value", .. ranked.Select(row => string.Create(CultureInfo.InvariantCulture, $"{row.Rank},{row.Company.Code},{row.Company.Cik},{row.Kind},{row.Value:R},{row.Percentile:R},{row.FiscalYearEnd:yyyy-MM-dd},{row.Company.Value}"))],
+                    cancellationToken).ConfigureAwait(false);
+                Console.WriteLine($"Written: {csv}");
+            }
+
+            if (store is not null)
+            {
+                await store.SaveAsync(QualityRules.IndexCode, ToStored(ranking, ranked), cancellationToken).ConfigureAwait(false);
+                Console.WriteLine($"Kept in the ledger's database under {QualityRules.IndexCode}: its top {Keep}.");
             }
         }
 

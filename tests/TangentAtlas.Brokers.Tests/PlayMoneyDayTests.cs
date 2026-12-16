@@ -132,6 +132,33 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
+        public async Task LivePricesAreAskedForOnlyInTheOrderWindowAndOnceAMinute()
+        {
+            // Founder, December 16: each security asked for is a call of EODHD's daily allowance.  Before 3:30 the close
+            // stands; from 3:30 the watched securities are asked for once a minute, not on every tick.
+            var fixture = new PlayMoneyFixture();
+            var eodhd = new MadeUpEodhd(fixture.Today);
+            var market = new PlayMoneyMarketOptions { Mode = PlayMoneyPriceMode.Live, Seed = 1 };
+            var engine = Engine(fixture, null, null, market, Feed(eodhd));
+            fixture.SetTime(new TimeOnly(15, 0));
+            await BuyAtTheCloseAsync(fixture, "PM-BBB", 10);
+
+            await engine.TickAsync(Token);
+            var beforeTheWindow = eodhd.LiveRequests;
+            fixture.SetTime(new TimeOnly(15, 30));
+            await engine.TickAsync(Token);
+            fixture.SetTime(new TimeOnly(15, 30, 30));
+            await engine.TickAsync(Token);   // too soon
+            var price = fixture.Book.LastPrices().ToDictionary()["PM-BBB"];
+            fixture.SetTime(new TimeOnly(15, 31, 1));
+            await engine.TickAsync(Token);
+
+            Assert.Equal(0, beforeTheWindow);
+            Assert.Equal(2, eodhd.LiveRequests);
+            Assert.Equal(57.5m, price);
+        }
+
+        [Fact]
         public async Task TheMorningLoadSeedsClosesAndAppliesSplitsAndDividends()
         {
             var fixture = new PlayMoneyFixture();
@@ -246,6 +273,9 @@ namespace TangentAtlas.Brokers.Tests
             /// <summary>Gets or sets a value indicating whether a day's closes are out: until they are, EODHD answers with the day before's.</summary>
             public bool ClosesPublished { get; set; } = true;
 
+            /// <summary>Gets how many live price requests were made.</summary>
+            public int LiveRequests { get; private set; }
+
             /// <summary>Gets how many dividend requests were made.</summary>
             public int DividendRequests { get; private set; }
 
@@ -259,7 +289,12 @@ namespace TangentAtlas.Brokers.Tests
 
                 var day = url.Split("date=").ElementAtOrDefault(1)?[..10];
                 string json;
-                if (url.Contains("type=common_stock", StringComparison.Ordinal))
+                if (url.Contains("real-time/", StringComparison.Ordinal))
+                {
+                    this.LiveRequests++;
+                    json = """[{"code":"PM-AAA.US","close":101},{"code":"PM-BBB.US","close":57.5}]""";
+                }
+                else if (url.Contains("type=common_stock", StringComparison.Ordinal))
                 {
                     json = """[{"Code":"PM-AAA","Name":"Alpha","Exchange":"NYSE","Currency":"USD","Type":"Common Stock"},{"Code":"PM-BBB","Name":"Beta","Exchange":"NASDAQ","Currency":"USD","Type":"Common Stock"},{"Code":"ZZZ","Name":"Over the counter","Exchange":"OTC","Currency":"USD","Type":"Common Stock"}]""";
                 }

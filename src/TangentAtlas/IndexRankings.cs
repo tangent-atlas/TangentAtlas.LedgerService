@@ -51,6 +51,24 @@ namespace AtlasLedger.Model
         }
 
         /// <summary>
+        /// The ranking traded by at a moment: the latest whose rebalance day has begun in New York.  On the rebalance day the
+        /// orders sent before the close are filled at that close, the moment the ranking takes effect, so they are sized by the
+        /// new ranking, not the one it replaces (December 17: trading by <see cref="InForce{T}"/> put the rebalance a trading
+        /// day late, at the next close, unlike the forward test, which trades it at the rebalance's own close).
+        /// </summary>
+        /// <typeparam name="T">The ranking.</typeparam>
+        /// <param name="rankings">The rankings, any order.</param>
+        /// <param name="rankingDay">A ranking's ranking day.</param>
+        /// <param name="now">The moment.</param>
+        /// <returns>The ranking, or the default before the first rebalance day.</returns>
+        public static T? TradedBy<T>(IEnumerable<T> rankings, Func<T, DateOnly> rankingDay, DateTimeOffset now)
+        {
+            var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, MarketCalendar.Zone).DateTime);
+            var endOfToday = MarketCalendar.CloseTime(today);
+            return InForce(rankings, rankingDay, endOfToday > now ? endOfToday : now);
+        }
+
+        /// <summary>
         /// A company's value at its ranking's rebalance: its value on the ranking's trading day grown by its daily total returns
         /// after that close through the rebalance's (<see cref="IndexWeights.Growth"/>; none known yet, no growth).
         /// </summary>

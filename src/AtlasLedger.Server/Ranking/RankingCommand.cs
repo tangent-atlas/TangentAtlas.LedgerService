@@ -220,7 +220,7 @@ namespace AtlasLedger.Server.Ranking
         }
 
         /// <summary>The ranking days a run covers: every one since <c>--since</c>, or the one day asked for (the latest by default).</summary>
-        private static IReadOnlyList<DateOnly> RankingDaysOf(IConfiguration configuration, DateOnly today)
+        private static List<DateOnly> RankingDaysOf(IConfiguration configuration, DateOnly today)
         {
             if (configuration["since"] is { Length: > 0 } since)
             {

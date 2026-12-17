@@ -22,6 +22,16 @@ namespace AtlasLedger.TestData
     {
         private const string Usage = """
             Usage: test-data joe10 [--state <joe10.json>] [--spy <spy-closes.json>] [--deposit <dollars>] [--out <folder>]
+                   test-data forward-test --start <yyyy-MM-dd> [--deposit <dollars>] [--out <folder>]
+
+            forward-test writes the forward test's household (the stats tenant) as scripts for script-loader:
+              forward-test-reference.json  the Play Money Brokerage, SPY, the "Forward Test" household and its three
+                                     portfolios, each with its model and its Play Money account: the Joe 20 @ 18% by
+                                     Size (TA500, 20 companies), the Joe 100 @ 18% by Quality (TA500Q, 100) and SPY
+                                     Fully Invested (all SPY, 0.5% band: it only ever buys SPY with its dividends)
+              forward-test-weights.json    SPY Fully Invested's weight (the personal indexes' come from their rankings)
+              forward-test-deposits.json   each account's Play Money deposit at the open of --start; the ledger
+                                     invests it at that day's trading window
 
             Writes a test account holding the Joe 10, as scripts for script-loader:
               joe10-reference.json   the account, its institution and model, and its assets (US dollars and the
@@ -78,6 +88,7 @@ namespace AtlasLedger.TestData
 
         private static async Task<int> Main(string[] args)
         {
+            DateOnly? start = null;
             string? statePath = null;
             string? spyPath = null;
             var deposit = 1_000_000m;
@@ -88,12 +99,32 @@ namespace AtlasLedger.TestData
                 switch (args[index])
                 {
                     case "--state" when index + 1 < args.Length: statePath = args[++index]; break;
+                    case "--start" when index + 1 < args.Length: start = DateOnly.ParseExact(args[++index], "yyyy-MM-dd", CultureInfo.InvariantCulture); break;
                     case "--spy" when index + 1 < args.Length: spyPath = args[++index]; break;
                     case "--deposit" when index + 1 < args.Length: deposit = decimal.Parse(args[++index], CultureInfo.InvariantCulture); break;
                     case "--out" when index + 1 < args.Length: folder = args[++index]; break;
                     case "--help" or "-h" or "-?": Console.WriteLine(Usage); return 0;
                     default: positional.Add(args[index]); break;
                 }
+            }
+
+            if (positional is ["forward-test"])
+            {
+                if (start is not { } day)
+                {
+                    Console.Error.WriteLine(Usage);
+                    return 2;
+                }
+
+                Directory.CreateDirectory(folder);
+                var reference = Path.Combine(folder, "forward-test-reference.json");
+                var weights = Path.Combine(folder, "forward-test-weights.json");
+                var deposits = Path.Combine(folder, "forward-test-deposits.json");
+                await WriteAsync(ForwardTestHousehold.Reference(day), reference).ConfigureAwait(false);
+                await WriteAsync(ForwardTestHousehold.Weights(), weights).ConfigureAwait(false);
+                await WriteAsync(ForwardTestHousehold.Deposits(day, deposit), deposits).ConfigureAwait(false);
+                Console.WriteLine($"Wrote {reference}, {weights} and {deposits}: three portfolios from {day:yyyy-MM-dd}, {deposit.ToString("C0", CultureInfo.GetCultureInfo("en-US"))} each. Tenant (suggested): {ForwardTestHousehold.DefaultTenantId}");
+                return 0;
             }
 
             if (positional is not ["joe10"])

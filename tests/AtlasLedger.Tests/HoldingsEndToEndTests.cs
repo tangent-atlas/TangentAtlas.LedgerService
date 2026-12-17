@@ -201,6 +201,36 @@ namespace AtlasLedger.Tests
             while (DateTimeOffset.UtcNow < watchUntil);
         }
 
+        /// <summary>
+        /// The forward test's household (founder, December 17, 2026): three portfolios, each with its own Play Money account of
+        /// $1,000,000 in Play Money, under its own model, with a valid tree.
+        /// </summary>
+        [Fact]
+        public async Task TheForwardTestHouseholdHasThreeFundedPortfolios()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var tool = new LedgerApiClient(this.server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            var start = new DateOnly(2026, 12, 31);
+            await tool.SetServiceAsync("rules", isOn: true, cancellationToken: cancellationToken);
+            await tool.ApplyAsync(tenantId, ForwardTestHousehold.Reference(start), cancellationToken);
+            await tool.ApplyAsync(tenantId, ForwardTestHousehold.Weights(), cancellationToken);
+            await tool.CommitTransactionsAsync(tenantId, ForwardTestHousehold.Deposits(start, 1_000_000m), cancellationToken);
+
+            var holdings = await WaitForAsync(tool, tenantId, found => found.Accounts.Count == 3, cancellationToken);
+            var playMoney = Joe10Account.CashIdOf(CurrencyCode.PlayMoney);
+            foreach (var member in ForwardTestHousehold.Members)
+            {
+                Assert.Equal(1_000_000m, holdings.Holdings.Single(holding => holding.AccountId == member.AccountId && holding.AssetId == playMoney).Quantity);
+                Assert.Equal(member.Name, holdings.Accounts.Single(account => account.AccountId == member.AccountId).ModelName);
+            }
+
+            var indexes = await tool.ListAsync<IndexModelDto>(tenantId, "IndexModel", cancellationToken);
+            Assert.Equal([("TA500", 20, 0.18m), ("TA500Q", 100, 0.18m)], indexes.OrderBy(index => index.Companies).Select(index => (index.IndexCode, index.Companies, index.VolatilityTarget)));
+            var alerts = await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken);
+            Assert.DoesNotContain(alerts, alert => alert.Rule.StartsWith("PortfolioTree", StringComparison.Ordinal));
+        }
+
         [Fact]
         public void TheBenchmarksShareInSpyIsTheThermostatsFromItsCloses()
         {

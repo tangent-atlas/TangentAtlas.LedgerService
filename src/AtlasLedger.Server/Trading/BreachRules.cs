@@ -53,6 +53,9 @@ namespace AtlasLedger.Server.Trading
         /// <summary>A broker's record names a security the household doesn't know: the record waits.</summary>
         public const string BrokerSecurityUnknown = "BrokerSecurityUnknown";
 
+        /// <summary>An account's broker hasn't answered for quotes for a while: its prices aren't moving.</summary>
+        public const string BrokerUnreachable = "BrokerUnreachable";
+
         /// <summary>A rule's name with its second subject.</summary>
         /// <param name="kind">The kind.</param>
         /// <param name="subject">The second subject.</param>

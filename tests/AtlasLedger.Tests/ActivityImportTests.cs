@@ -15,6 +15,8 @@ namespace AtlasLedger.Tests
     using client::AtlasLedger.Client.Api;
     using client::AtlasLedger.Client.TestData;
     using client::AtlasLedger.Model;
+    using Microsoft.Extensions.DependencyInjection;
+    using server::AtlasLedger.Server.Brokers;
     using server::AtlasLedger.Server.Trading;
     using TangentAtlas.Brokers;
     using Xunit;
@@ -80,6 +82,38 @@ namespace AtlasLedger.Tests
                 found => found is not null);
             Assert.Equal((Joe10Account.AccountId, AlertSeverity.Error), (alert!.NodeId, alert.Severity));
             Assert.StartsWith("Cash: the broker has ", alert.Detail, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A broker that doesn't answer for quotes is an error on each account there, and the error goes when the broker answers
+        /// again (founder, December 17): a healthy broker shows nothing.
+        /// </summary>
+        /// <returns>A task.</returns>
+        [Fact]
+        public async Task ABrokerThatDoesntAnswerIsAnErrorUntilItDoes()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var brokerage = new TestBrokerage(new MarketHoursClock(), ("AAA", 100m), ("BBB", 50m));
+            var down = true;
+            await using var server = ServerFixture.With(
+                ["--Services:StartOn=rules,market-feed", "--MarketFeed:TickInterval=00:00:00.100", "--MarketFeed:UnreachableAfter=00:00:00"],
+                services =>
+                {
+                    services.AddSingleton(brokerage.Clock);
+                    services.AddSingleton<IBrokerRoute>(new PlayMoneyRoute(_ => down ? Task.FromException<IBroker>(new System.Net.Http.HttpRequestException("The Brokerage is down.")) : Task.FromResult<IBroker>(brokerage.Book)));
+                });
+            var (tool, tenantId) = await HouseholdAsync(server, cancellationToken);
+            var rule = BreachRules.Named(BreachRules.BrokerUnreachable, Joe10Account.AccountId);
+
+            var alert = await OrderRoutingTests.WaitForAsync(
+                async () => (await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken)).FirstOrDefault(item => item.Rule == rule),
+                found => found is not null);
+            Assert.Equal((Joe10Account.AccountId, AlertSeverity.Error), (alert!.NodeId, alert.Severity));
+
+            down = false;
+            await OrderRoutingTests.WaitForAsync(
+                async () => (await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken)).Any(item => item.Rule == rule),
+                shown => !shown);
         }
 
         private static async Task<(LedgerApiClient Tool, Guid TenantId)> HouseholdAsync(ServerFixture server, CancellationToken cancellationToken)

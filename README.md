@@ -133,8 +133,8 @@ MarketHistory__EodhdApiToken=<token> Broker__PlayMoneyOperatorKey=<key> \
 
 ### The paper account in the website, on this computer
 
-To see the Joe 10 live in TangentAtlas.Web as the test person (ledger-tester@tangentatlas.com), with real sign-in and
-nothing deployed:
+To see the Joe 10 live in TangentAtlas.Web as the statistics person (statistics@tangentatlas.com), with real sign-in
+and nothing deployed:
 
 ```
 # once, from TangentAtlas.Platform: the Website gets Ledger.Read and a development certificate
@@ -145,13 +145,29 @@ nothing deployed:
 # encrypted for you in %APPDATA%\TangentAtlas\eodhd-token.xml
 .\tools\Start-LocalLedger.ps1 -MarketHistory
 
-# in another window: the Joe 10 in its tenant, and the test person as its user (a browser opens: sign in as them)
+# in another window: the Joe 10 in its tenant, and the statistics person as its user (a browser opens: sign in as them)
 .\tools\Set-Joe10.ps1 -SignOut
 ```
 
-Then run the website and sign in as the test person.  The Joe 10 is the forward test's: `state\joe10.json` in
+Then run the website and sign in as the statistics person.  The Joe 10 is the forward test's: `state\joe10.json` in
 TangentAtlas.ForwardTest, cloned beside this repository (`repos\tangent-atlas\TangentAtlas.ForwardTest`; another place
 with `-StatePath`).  `-Production` loads it into the ledger in Azure instead, for the website there.
+
+### The predefined people
+
+Three people sign in to the ledger and the website for Tangent Atlas itself (TangentAtlas.Platform's
+`Config.Production.psd1` lists them; its `Deploy-EntraApplications.ps1` creates them in the external tenant):
+
+- **statistics@tangentatlas.com** collects the forward test's statistics: the Joe 10, its benchmark, and the forward
+  test's Play Money accounts.  Its portfolios are read only by convention: look, but change nothing by hand.
+  `Set-Joe10.ps1` signs it in by default.
+- **test@tangentatlas.com** is for anyone's testing, Claude's included.  Nothing in it is assumed clean and nothing in it
+  is kept.  `New-Household.ps1` and `Test-LedgerDeployment.ps1` sign it in by default.
+- **demo@tangentatlas.com** demonstrates the product.
+
+The scripts take `-Person` for another of the three, and stop when the remembered sign-in is someone else's (`-SignOut`
+to choose again).  `.\tools\Add-TenantUser.ps1 -Person <email> [-TenantId <tenant>]` makes one of them a user of a
+tenant already loaded.
 
 ## The event log
 

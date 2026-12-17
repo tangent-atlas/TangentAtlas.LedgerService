@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
     Loads the Joe 10 paper account into a tenant of the ledger (the one on this computer, or with -Production the one in
-    Azure) and makes the test person a user of it, so the website shows it live when they sign in.
+    Azure) and makes the statistics person (statistics@tangentatlas.com; -Person for another) a user of it, so the website
+    shows it live when they sign in.
 
 .DESCRIPTION
     Against the server Start-LocalLedger.ps1 runs (its settings, %APPDATA%\TangentAtlas\ledger-client.local.json), or
@@ -13,14 +14,14 @@
          With the state, it also reads SPY's last closes from EODHD (the token as Start-LocalLedger.ps1 keeps it: the
          EODHD_API_TOKEN environment variable, or %APPDATA%\TangentAtlas\eodhd-token.xml, encrypted for you), which set
          the SPY Benchmark's share in SPY by the Joe 10's thermostat.  The licensed closes stay in the temporary folder.
-      2. access-test whoami signs the test person in (a browser opens the first time: sign in as the test person,
-         ledger-tester@tangentatlas.com); script-loader makes them a user of the tenant, first, so a page they have open
+      2. access-test whoami signs the person in (a browser opens the first time: sign in as -Person; it stops if the
+         remembered sign-in is someone else's); script-loader makes them a user of the tenant, first, so a page they have open
          shows the account as it loads (within the website's tenant refresh, ten seconds).
       3. The accounts (-Account): script-loader loads the reference (the household; the Joe 10 portfolio with its model
          and its Play Money account at the simulated broker, Play Money Brokerage; the assets), then the rest of the
          household (beside the Joe 10 the SPY Benchmark portfolio with its model and its own Play Money account), the Play
          Money broker's three funds for a reserve asset, stars the Joe 10 and the SPY Benchmark for
-         the test person, the jobs (orders at 3:45 pm New York on market days) and both
+         the person, the jobs (orders at 3:45 pm New York on market days) and both
          models' weights.  The accounts appear at $0.
       4. The holdings (-Holdings): script-loader loads the history (the deposit, then the purchases at the state's
          close), then the household's (the benchmark's deposit and its SPY), one
@@ -53,7 +54,7 @@
     Only load the holdings (the deposit and the purchases) into the account already created.
 
 .PARAMETER Favorites
-    Only star the Joe 10 and the SPY Benchmark for the test person, in a tenant already loaded (starring twice changes
+    Only star the Joe 10 and the SPY Benchmark for -Person, in a tenant already loaded (starring twice changes
     nothing).
 
 .PARAMETER Alerts
@@ -81,7 +82,12 @@
     Load it into the ledger in Azure instead of the one on this computer.
 
 .PARAMETER SignOut
-    Forget access-test's remembered sign-in first, so the browser opens and you can sign in as the test person.
+    Forget access-test's remembered sign-in first, so the browser opens and you can sign in as -Person.
+
+.PARAMETER Person
+    Who signs in and becomes the tenant's user: one of the predefined people (TangentAtlas.Platform's
+    Config.Production.psd1).  By default statistics@tangentatlas.com, since the Joe 10 is the forward test's: its
+    portfolios are read only by convention.  test@tangentatlas.com for a Joe 10 to try things on, in another -TenantId.
 
 .EXAMPLE
     .\tools\Set-Joe10.ps1 -SignOut
@@ -115,7 +121,8 @@ param(
     [ValidateRange(0, 60)][double]$PauseSeconds = 1,
     [switch]$NoBuild,
     [switch]$Production,
-    [switch]$SignOut
+    [switch]$SignOut,
+    [ValidateSet('statistics@tangentatlas.com', 'test@tangentatlas.com', 'demo@tangentatlas.com')][string]$Person = 'statistics@tangentatlas.com'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -223,7 +230,17 @@ function Invoke-Program {
     if ($LASTEXITCODE -ne 0) { throw "$($Program.Assembly) $($Arguments -join ' ') failed (exit code $LASTEXITCODE)." }
 }
 
-# The test person's favorites: the Joe 10 first, then the SPY Benchmark (the portfolios in the two references, in order).
+# The person access-test signed in must be -Person: its remembered sign-in may be someone else's.
+function Assert-SignedInPerson {
+    param([Parameter(Mandatory)]$Identity)
+    if (-not $Identity.signInName) {
+        Write-Warning "The sign-in gave no name: check that $($Identity.subject) is $Person."
+    } elseif ($Identity.signInName -ne $Person) {
+        throw "Signed in as $($Identity.signInName), not ${Person}: run again with -SignOut and sign in as $Person."
+    }
+}
+
+# The person's favorites: the Joe 10 first, then the SPY Benchmark (the portfolios in the two references, in order).
 function Add-Favorites {
     param([Parameter(Mandatory)]$Identity)
     $userId = Get-UserId $Identity.issuer $Identity.subject
@@ -304,9 +321,11 @@ try {
     Invoke-Program $programs.TestData $testDataArguments
 
     if ($Favorites) {
-        Write-Host "`n== The test person's favorites: the Joe 10 and the SPY Benchmark" -ForegroundColor Cyan
+        Write-Host "`n== $Person's favorites: the Joe 10 and the SPY Benchmark" -ForegroundColor Cyan
+        if ($SignOut) { Invoke-Program $programs.AccessTest @('sign-out') }
         $identity = (& dotnet $programs.AccessTest.Path whoami) -join '' | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0 -or -not $identity.subject) { throw 'access-test whoami failed.' }
+        Assert-SignedInPerson $identity
         Add-Favorites $identity
         Write-Host "`nStarred for $($identity.subject)." -ForegroundColor Green
         return
@@ -320,11 +339,12 @@ try {
         if ($LASTEXITCODE -eq 0 -and $existing.Trim()) {
             throw "Tenant $TenantId already has events: it is loaded.  Empty it first: .\tools\Reset-Tenant.ps1 -TenantId $TenantId$(if ($Production) { ' -Production' })"
         }
-        Write-Host "`n== The test person signs in; they become a user of the tenant" -ForegroundColor Cyan
+        Write-Host "`n== $Person signs in; they become a user of the tenant" -ForegroundColor Cyan
         if ($SignOut) { Invoke-Program $programs.AccessTest @('sign-out') }
         $identity = (& dotnet $programs.AccessTest.Path whoami) -join '' | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0 -or -not $identity.subject) { throw 'access-test whoami failed.' }
-        Write-Host "   Signed in: $($identity.subject) ($($identity.issuer))"
+        Write-Host "   Signed in: $($identity.signInName) $($identity.subject) ($($identity.issuer))"
+        Assert-SignedInPerson $identity
         $member = Join-Path $work 'member.json'
         @{ operations = @(@{ action = 'Insert'; table = 'User'; row = @{ userId = (Get-UserId $identity.issuer $identity.subject); identityIssuer = $identity.issuer; identitySubject = $identity.subject } }) } |
             ConvertTo-Json -Depth 5 | Set-Content -Path $member -Encoding utf8

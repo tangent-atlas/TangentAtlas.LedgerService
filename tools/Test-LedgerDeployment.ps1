@@ -7,8 +7,9 @@
     Builds the three programs (unless -NoBuild), then, against the server in ledger-client.json (or -Server):
       1. ledger-operator turns the services on (compliance, market feed) for 15 minutes.
       2. script-loader loads firm A (firm-a.json) and firm B (firm-b.json) into new tenants.
-      3. access-test whoami signs the test person in (a browser opens the first time) and reports who they are;
-         script-loader makes them a user of firm A.
+      3. access-test whoami signs the test person in (test@tangentatlas.com, or -Person; a browser opens the first
+         time) and reports who they are, stopping the step if the remembered sign-in is someone else's; script-loader
+         makes them a user of firm A.
       4. access-test run checks what the person may and may not do: their firm, 404 for firm B, 403 outside their
          permissions, 401 without signing in, the services hidden from them, and the data rules they meet.
       5. ledger-operator exports firm A; script-loader loads the export into firm C; the two match.
@@ -38,6 +39,10 @@
     Forget access-test's remembered sign-in first (access-test sign-out), so the browser opens and you can sign in
     again, for example as another person.
 
+.PARAMETER Person
+    The test person: one of the predefined people (TangentAtlas.Platform's Config.Production.psd1), by default
+    test@tangentatlas.com, whose tenants are never assumed clean.  Not checked under development sign-in.
+
 .EXAMPLE
     .\tools\Test-LedgerDeployment.ps1
 
@@ -49,7 +54,8 @@ param(
     [string]$Server,
     [ValidateRange(0, 600)][int]$MarketWaitSeconds = 0,
     [switch]$NoBuild,
-    [switch]$SignOut
+    [switch]$SignOut,
+    [ValidateSet('statistics@tangentatlas.com', 'test@tangentatlas.com', 'demo@tangentatlas.com')][string]$Person = 'test@tangentatlas.com'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -128,7 +134,11 @@ try {
     Invoke-Step 'The test person signs in; the script loader makes them a user of firm A' {
         $identity = (Invoke-Program $programs.AccessTest @('whoami')) -join '' | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0) { return }
-        Write-Host "   Signed in: $($identity.subject) ($($identity.issuer))"
+        Write-Host "   Signed in: $($identity.signInName) $($identity.subject) ($($identity.issuer))"
+        # Development sign-in gives no name; a person's sign-in must be -Person, not whoever signed in last.
+        if ($identity.signInName -and $identity.signInName -ne $Person) {
+            throw "Signed in as $($identity.signInName), not ${Person}: run again with -SignOut and sign in as $Person."
+        }
         $member = Join-Path $work 'member.json'
         @{ operations = @(@{ action = 'Insert'; table = 'User'; row = @{ userId = (Get-UserId $identity.issuer $identity.subject); identityIssuer = $identity.issuer; identitySubject = $identity.subject } }) } |
             ConvertTo-Json -Depth 5 | Set-Content -Path $member -Encoding utf8

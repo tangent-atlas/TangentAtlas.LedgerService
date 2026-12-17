@@ -23,8 +23,10 @@ namespace AtlasLedger.AccessTest
 
             Commands:
               whoami                          Sign in (a browser opens the first time) and print who you are as the
-                                              server sees you, as JSON: { "issuer": ..., "subject": ... }. A tenant's
-                                              user row with that issuer and subject makes you a user of the tenant.
+                                              server sees you, as JSON: { "issuer": ..., "subject": ...,
+                                              "signInName": ... }. A tenant's user row with that issuer and subject
+                                              makes you a user of the tenant; signInName is the name you signed in
+                                              with (your email address), or null when the sign-in gave none.
               tenants                         Sign in and list the tenants you are a user of (the ones the website shows
                                               you), one per line.
               run --member <tenant> --other <tenant>
@@ -90,7 +92,10 @@ namespace AtlasLedger.AccessTest
                         var (issuer, subject) = connection.Person is { } person
                             ? await person.GetIdentityAsync(cancellation.Token).ConfigureAwait(false)
                             : (DevelopmentCallers.Issuer, DevelopmentCallers.AdvisorSubject);
-                        Console.WriteLine(JsonSerializer.Serialize(new { issuer, subject }));
+                        var signInName = connection.Person is { } signedIn
+                            ? await signedIn.GetSignInNameAsync(cancellation.Token).ConfigureAwait(false)
+                            : null;
+                        Console.WriteLine(JsonSerializer.Serialize(new { issuer, subject, signInName }));
                         return 0;
                     case "tenants":
                         foreach (var tenant in await connection.Api.GetTenantsAsync(cancellation.Token).ConfigureAwait(false))

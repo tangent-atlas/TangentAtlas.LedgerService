@@ -118,6 +118,23 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public void TheRebalanceIsTradedByTheNewRankingFromTheStartOfItsDay()
+        {
+            // December 17: the rebalance's orders are sent before the close of December 18 and filled at it, so from midnight
+            // in New York that day they are sized by December's ranking, as the forward test trades it.
+            var september = new DateOnly(2026, 9, 11);
+            var december = new DateOnly(2026, 12, 11);
+            DateOnly[] rankings = [december, september];
+            var midnight = new DateTimeOffset(2026, 12, 18, 5, 0, 0, TimeSpan.Zero);   // 12:00 am EST
+
+            Assert.Equal(september, IndexRankings.TradedBy(rankings, day => day, midnight.AddMinutes(-1)));
+            Assert.Equal(december, IndexRankings.TradedBy(rankings, day => day, midnight));
+            Assert.Equal(december, IndexRankings.TradedBy(rankings, day => day, new DateTimeOffset(2026, 12, 18, 20, 55, 0, TimeSpan.Zero)));   // 3:55 pm
+            Assert.Equal(december, IndexRankings.TradedBy(rankings, day => day, new DateTimeOffset(2026, 12, 21, 21, 0, 0, TimeSpan.Zero)));
+            Assert.Equal(september, IndexRankings.InForce(rankings, day => day, new DateTimeOffset(2026, 12, 18, 20, 55, 0, TimeSpan.Zero)));
+        }
+
+        [Fact]
         public void IndexMembersAreHeldInTheBrokersCurrencyAsAssetsKeyedOnTheirCik()
         {
             var index = new IndexModelFact(new IndexModelDto { ModelId = Guid.NewGuid(), Companies = 2, IndexCode = "TA500", VolatilityTarget = 0.15m });

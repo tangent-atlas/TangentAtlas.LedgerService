@@ -16,7 +16,7 @@ namespace AtlasLedger.Server.Trading
     using Microsoft.Extensions.Logging;
 
     /// <summary>
-    /// The rankings in force, for every tenant's rules: the latest ranking whose rebalance has closed, each company with its
+    /// The rankings traded by, for every tenant's rules: the latest ranking whose rebalance day has begun, each company with its
     /// market value carried from the ranking's close to the rebalance's by its total return (the published rule).  Rankings
     /// and market history are public and licensed to Tangent Atlas: read once per server, shared by every tenant, never
     /// persisted by the ledger.  An index with no ranking has no companies here, and its portfolios hold no targets.
@@ -84,8 +84,9 @@ namespace AtlasLedger.Server.Trading
                 {
                     var stored = await this.rankings.ReadAsync(indexCode, cancellationToken).ConfigureAwait(false);
 
-                    // The ranking in force by the shared rule, as the website shows it (founder, December 11).
-                    var inForce = IndexRankings.InForce(stored, ranking => ranking.RankingDay, now);
+                    // The ranking traded by: from the start of its rebalance day, so the rebalance's orders, filled at that
+                    // close, are sized by it (the website shows it in force from that close; founder, December 11).
+                    var inForce = IndexRankings.TradedBy(stored, ranking => ranking.RankingDay, now);
                     var current = this.Companies.Where(company => company.IndexCode == indexCode).ToArray();
                     if (inForce is null)
                     {

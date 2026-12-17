@@ -133,7 +133,7 @@ MarketHistory__EodhdApiToken=<token> Broker__PlayMoneyOperatorKey=<key> \
 
 ### The paper account in the website, on this computer
 
-To see the Joe 10 live in TangentAtlas.Web as the statistics person (statistics@tangentatlas.com), with real sign-in
+To see the Joe 10 live in TangentAtlas.Web as the statistics person (stats@tangentatlas.com), with real sign-in
 and nothing deployed:
 
 ```
@@ -158,7 +158,7 @@ with `-StatePath`).  `-Production` loads it into the ledger in Azure instead, fo
 Three people sign in to the ledger and the website for Tangent Atlas itself (TangentAtlas.Platform's
 `Config.Production.psd1` lists them; its `Deploy-EntraApplications.ps1` creates them in the external tenant):
 
-- **statistics@tangentatlas.com** collects the forward test's statistics: the Joe 10, its benchmark, and the forward
+- **stats@tangentatlas.com** collects the forward test's statistics: the Joe 10, its benchmark, and the forward
   test's Play Money accounts.  Its portfolios are read only by convention: look, but change nothing by hand.
   `Set-Joe10.ps1` signs it in by default.
 - **test@tangentatlas.com** is for anyone's testing, Claude's included.  Nothing in it is assumed clean and nothing in it

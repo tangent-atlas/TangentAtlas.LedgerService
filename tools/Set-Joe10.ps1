@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Loads the Joe 10 paper account into a tenant of the ledger (the one on this computer, or with -Production the one in
-    Azure) and makes the statistics person (statistics@tangentatlas.com; -Person for another) a user of it, so the website
+    Azure) and makes the statistics person (stats@tangentatlas.com; -Person for another) a user of it, so the website
     shows it live when they sign in.
 
 .DESCRIPTION
@@ -86,7 +86,7 @@
 
 .PARAMETER Person
     Who signs in and becomes the tenant's user: one of the predefined people (TangentAtlas.Platform's
-    Config.Production.psd1).  By default statistics@tangentatlas.com, since the Joe 10 is the forward test's: its
+    Config.Production.psd1).  By default stats@tangentatlas.com, since the Joe 10 is the forward test's: its
     portfolios are read only by convention.  test@tangentatlas.com for a Joe 10 to try things on, in another -TenantId.
 
 .EXAMPLE
@@ -122,7 +122,7 @@ param(
     [switch]$NoBuild,
     [switch]$Production,
     [switch]$SignOut,
-    [ValidateSet('statistics@tangentatlas.com', 'test@tangentatlas.com', 'demo@tangentatlas.com')][string]$Person = 'statistics@tangentatlas.com'
+    [ValidateSet('stats@tangentatlas.com', 'test@tangentatlas.com', 'demo@tangentatlas.com')][string]$Person = 'stats@tangentatlas.com'
 )
 
 $ErrorActionPreference = 'Stop'

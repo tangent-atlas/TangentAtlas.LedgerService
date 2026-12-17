@@ -11,7 +11,7 @@
     Running it again when they are a user changes nothing and says so.
 
     The predefined people (TangentAtlas.Platform's Config.Production.psd1, which creates them in Entra):
-      statistics@tangentatlas.com  the forward test's statistics; its portfolios are read only by convention.
+      stats@tangentatlas.com       the forward test's statistics; its portfolios are read only by convention.
       test@tangentatlas.com        anyone's testing; never assumed clean, nothing in it is kept.
       demo@tangentatlas.com        demonstrating the product.
 
@@ -31,13 +31,13 @@
     Forget access-test's remembered sign-in first, so the browser opens and you can sign in as -Person.
 
 .EXAMPLE
-    .\tools\Add-TenantUser.ps1 -Production -Person statistics@tangentatlas.com -SignOut
+    .\tools\Add-TenantUser.ps1 -Production -Person stats@tangentatlas.com -SignOut
     Makes the statistics person a user of the Joe 10's tenant in Azure, beside whoever already is.
 #>
 [CmdletBinding()]
 param(
     [guid]$TenantId = '4a6f6531-3020-7061-7065-720000000001',
-    [Parameter(Mandatory)][ValidateSet('statistics@tangentatlas.com', 'test@tangentatlas.com', 'demo@tangentatlas.com')][string]$Person,
+    [Parameter(Mandatory)][ValidateSet('stats@tangentatlas.com', 'test@tangentatlas.com', 'demo@tangentatlas.com')][string]$Person,
     [switch]$NoBuild,
     [switch]$Production,
     [switch]$SignOut

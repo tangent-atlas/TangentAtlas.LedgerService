@@ -55,7 +55,7 @@ param(
     [ValidateRange(0, 600)][int]$MarketWaitSeconds = 0,
     [switch]$NoBuild,
     [switch]$SignOut,
-    [ValidateSet('statistics@tangentatlas.com', 'test@tangentatlas.com', 'demo@tangentatlas.com')][string]$Person = 'test@tangentatlas.com'
+    [ValidateSet('stats@tangentatlas.com', 'test@tangentatlas.com', 'demo@tangentatlas.com')][string]$Person = 'test@tangentatlas.com'
 )
 
 $ErrorActionPreference = 'Stop'

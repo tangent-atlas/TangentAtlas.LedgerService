@@ -48,7 +48,7 @@
 param(
     [guid]$TenantId = '6e657720-686f-7573-6568-6f6c64000001',
     [ValidateLength(1, 64)][string]$Name = 'Household',
-    [ValidateSet('statistics@tangentatlas.com', 'test@tangentatlas.com', 'demo@tangentatlas.com')][string]$Person = 'test@tangentatlas.com',
+    [ValidateSet('stats@tangentatlas.com', 'test@tangentatlas.com', 'demo@tangentatlas.com')][string]$Person = 'test@tangentatlas.com',
     [switch]$NoBuild,
     [switch]$Production,
     [switch]$SignOut

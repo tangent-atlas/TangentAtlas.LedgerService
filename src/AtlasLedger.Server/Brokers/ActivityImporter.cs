@@ -319,15 +319,20 @@ namespace AtlasLedger.Server.Brokers
                 accounts = [.. partition.Accounts.Where(account => account.Institution is { } institution && this.connections.Find(institution.Source) is not null && account.ExternalAccountId is { Length: > 0 }).Select(account => account.AccountId)];
             }
 
+            // A source's problem in this tenant is said once (then hourly while it goes on), and its end once, after a pass in
+            // which every one of the tenant's accounts there was read: one account that fails beside others that work is still
+            // a problem, not one that starts and ends on every pass.
+            var failed = new HashSet<EventSource>();
+            var read = new HashSet<EventSource>();
             foreach (var accountId in accounts)
             {
                 var source = this.TargetOf(partition, accountId)?.Route.Source;
                 try
                 {
                     await this.InTurnAsync(partition.TenantId, token => this.ImportAsync(partition, accountId, null, token), cancellationToken).ConfigureAwait(false);
-                    if (source is { } known && this.problems.Cleared($"import:{known}"))
+                    if (source is { } known)
                     {
-                        this.LogBrokerBack(known);
+                        read.Add(known);
                     }
                 }
                 catch (BrokerException exception) when (exception.Kind == BrokerFailureKind.TryLater)
@@ -340,13 +345,29 @@ namespace AtlasLedger.Server.Brokers
                 {
                     // Read again next pass: nothing is lost, since the broker keeps its records.  One outage fails every account, so
                     // it is logged once.
-                    if (this.problems.ShouldLog($"import:{source}"))
+                    if (source is { } known)
+                    {
+                        failed.Add(known);
+                    }
+
+                    if (this.problems.ShouldLog(ImportProblem(source, partition.TenantId)))
                     {
                         this.LogImportFailed(exception, source, partition.TenantId);
                     }
                 }
             }
+
+            foreach (var source in read.Except(failed))
+            {
+                if (this.problems.Cleared(ImportProblem(source, partition.TenantId)))
+                {
+                    this.LogBrokerBack(source, partition.TenantId);
+                }
+            }
         }
+
+        /// <summary>The key of a source's import problem in one tenant.</summary>
+        private static string ImportProblem(EventSource? source, Guid tenantId) => $"import:{source}:{tenantId}";
 
         private long? Record(LedgerPartition partition, Target target, IReadOnlyList<BrokerTransaction> transactions, IReadOnlyDictionary<string, Guid> requests, DateTimeOffset now)
         {
@@ -469,7 +490,7 @@ namespace AtlasLedger.Server.Brokers
                 lines.Count == 0 ? null : new Breach(BreachRules.Named(BreachRules.BrokerDisagrees, target.AccountId), target.AccountId, AlertSeverity.Error, "The broker's positions or cash differ from the ledger's.", string.Join(" ", lines)));
         }
 
-        [LoggerMessage(Level = LogLevel.Warning, Message = "Imports from {Broker} failed (tenant {TenantId}); they are read again next pass.")]
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Imports from {Broker} failed (tenant {TenantId}); they are read again next pass.  Logged again in an hour if it goes on.")]
         private partial void LogImportFailed(Exception exception, EventSource? broker, Guid tenantId);
 
         [LoggerMessage(Level = LogLevel.Error, Message = "The import pass for tenant {TenantId} failed; it is tried again next pass.")]
@@ -478,8 +499,8 @@ namespace AtlasLedger.Server.Brokers
         [LoggerMessage(Level = LogLevel.Debug, Message = "Imports from {Broker} aren't available ({Reason}); read again next pass.")]
         private partial void LogImportUnavailable(EventSource? broker, string reason);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Imports from {Broker} are working again.")]
-        private partial void LogBrokerBack(EventSource broker);
+        [LoggerMessage(Level = LogLevel.Information, Message = "Imports from {Broker} are working again (tenant {TenantId}).")]
+        private partial void LogBrokerBack(EventSource broker, Guid tenantId);
 
         private sealed record Target(Guid AccountId, IBrokerRoute Route, BrokerAccountId Number, Guid CashAssetId, string Currency);
     }

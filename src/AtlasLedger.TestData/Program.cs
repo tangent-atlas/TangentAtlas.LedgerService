@@ -47,7 +47,7 @@ namespace AtlasLedger.TestData
                                      Load the history or the trading script, not both.
               joe10-opening.json     the deposit only, for an account the rules rebalance: with the
                                      the weights, the rules allocate the Joe 10 and order it when the
-                                     trading window opens (3:45 pm New York, while the trading switch is on)
+                                     trading window opens (3:55 pm New York, while the trading switch is on)
               joe10-weights.json     the close's weights (each company's own weight, fully invested) as
                                      the Joe 10 model's weights: load it once, then each day replace them with
                                      ledger-operator weights <tenant> joe10-weights.json

@@ -25,7 +25,7 @@ namespace AtlasLedger.Server.Market
     /// (<see cref="ServiceSwitchboard.MarketFeed"/>) is on.
     /// </summary>
     /// <remarks>
-    /// The Play Money Brokerage moves its own prices (real time, or made up from the last real close, labelled as such); the
+    /// The Play Money Brokerage reads its own prices (the market's, fifteen minutes delayed, once a minute); the
     /// ledger only reads them.  An asset also held at an institution the ledger has no broker for is priced by the market's
     /// closes instead.  Prices go straight into each tenant's lock-free price store: no transaction, never persisted; a quote
     /// that hasn't changed isn't published again, so a tick costs only what changed.

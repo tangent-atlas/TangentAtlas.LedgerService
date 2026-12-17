@@ -173,10 +173,12 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
-        public async Task AnyOrderAfterTheCloseIsRefused()
+        public async Task AnyOrderOnceTheDayIsOverIsRefused()
         {
+            // A broker whose prices are delayed takes orders a little past the close.
             this.RequireDriven();
-            this.Fixture.SetTime(this.Broker.Limits.MarketClose.AddMinutes(1));
+            var limits = this.Broker.Limits;
+            this.Fixture.SetTime((limits.MarketClose > limits.MarketOnCloseCutoff ? limits.MarketClose : limits.MarketOnCloseCutoff).AddMinutes(1));
 
             var previews = await this.Broker.PreviewAsync(this.Connection, this.Account, [Buy(this.Fixture.Other, 1, BrokerOrderType.Market), Buy(this.Fixture.Other, 1)], Token);
 

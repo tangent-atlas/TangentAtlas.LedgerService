@@ -5,6 +5,7 @@
 namespace TangentAtlas.Brokers.Tests
 {
     using System;
+    using System.Linq;
     using Microsoft.Extensions.DependencyInjection;
     using TangentAtlas.PlayMoney;
     using TangentAtlas.PlayMoney.Service;
@@ -22,10 +23,26 @@ namespace TangentAtlas.Brokers.Tests
             var market = app.Services.GetRequiredService<PlayMoneyMarketOptions>();
 
             Assert.Contains(new DateOnly(2026, 12, 25), options.Holidays);
-            Assert.Equal(new TimeOnly(15, 50), options.MarketOnCloseCutoff);
-            Assert.Equal(PlayMoneyPriceMode.Simulated, market.Mode);
-            Assert.Equal(TimeSpan.FromMilliseconds(100), market.TickInterval);
-            Assert.Equal((10_000.0, 4.0, 20), (market.AverageTradeValue, market.MaximumTradesPerSecond, market.VolumeDays));
+            Assert.Contains(new DateOnly(2026, 12, 24), options.EarlyCloses);
+            Assert.Equal((new TimeOnly(9, 45), new TimeOnly(16, 5), new TimeOnly(16, 15)), (options.PricesFrom, options.MarketOnCloseCutoff, options.PricesUntil));
+            Assert.True(market.ReadDelayedPrices);
+        }
+
+        [Fact]
+        public void ADevelopmentBrokerageDoesNotSpendTheDaysCalls()
+        {
+            var app = PlayMoneyServer.Build(["--environment", "Development", "--PlayMoney:Market:Enabled=false"]);
+
+            Assert.False(app.Services.GetRequiredService<PlayMoneyMarketOptions>().ReadDelayedPrices);
+        }
+
+        [Fact]
+        public void TheBrokerageAndTheLedgerKeepTheSameMarketDays()
+        {
+            var options = PlayMoneyServer.Build(["--PlayMoney:Market:Enabled=false"]).Services.GetRequiredService<PlayMoneyOptions>();
+
+            Assert.Equal(AtlasLedger.Model.MarketCalendar.Holidays.Order(), options.Holidays.Order());
+            Assert.Equal(AtlasLedger.Model.MarketCalendar.EarlyCloses.Order(), options.EarlyCloses.Order());
         }
     }
 }

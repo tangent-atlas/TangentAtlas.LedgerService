@@ -13,6 +13,6 @@ namespace TangentAtlas.PlayMoney.Wire
     /// <param name="Bid">The bid.</param>
     /// <param name="Ask">The ask.</param>
     /// <param name="Time">When.</param>
-    /// <param name="Kind">"realTime", "delayed", "close" or "simulated".</param>
+    /// <param name="Kind">"realTime", "delayed" or "close".</param>
     public sealed record WireQuote(string SecurityId, decimal Last, decimal? Close, decimal? Bid, decimal? Ask, DateTimeOffset Time, string Kind);
 }

@@ -10,6 +10,6 @@ namespace TangentAtlas.Brokers.Tests
     public sealed class PlayMoneyConformanceKeepingOurIdTests : BrokerConformance
     {
         /// <inheritdoc/>
-        protected override BrokerFixture Open() => new PlayMoneyFixture(new PlayMoneyOptions { PageSize = 2, KeepsClientOrderId = true, PreviewsAtBroker = false });
+        protected override BrokerFixture Open() => new PlayMoneyFixture(new PlayMoneyOptions { PageSize = 2, KeepsClientOrderId = true, TakesMarketOrders = true, PreviewsAtBroker = false });
     }
 }

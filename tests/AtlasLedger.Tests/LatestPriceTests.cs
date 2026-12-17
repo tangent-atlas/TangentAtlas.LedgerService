@@ -54,12 +54,31 @@ namespace AtlasLedger.Tests
             EffectivePrice[] prices = [new(assetId, 100m, "USD", MarketCalendar.CloseTime(friday), PriceSource.Market)];
 
             Assert.Empty(PoolValueRule.WaitingOf("USD", members, positions, prices));
-            Assert.Empty(PoolValueRule.StaleOf("USD", members, positions, prices, friday));
-            Assert.Empty(PoolValueRule.StaleOf("USD", members, positions, prices, new DateOnly(2026, 12, 12)));
-            Assert.Equal([assetId], PoolValueRule.StaleOf("USD", members, positions, prices, new DateOnly(2026, 12, 14)));
+            Assert.Empty(PoolValueRule.StaleOf("USD", members, positions, prices, Closed(friday)));
+            Assert.Empty(PoolValueRule.StaleOf("USD", members, positions, prices, Closed(new DateOnly(2026, 12, 12))));
+            Assert.Equal([assetId], PoolValueRule.StaleOf("USD", members, positions, prices, Closed(new DateOnly(2026, 12, 14))));
 
             // No price at all: waiting, whatever the day.
             Assert.Equal([assetId], PoolValueRule.WaitingOf("USD", members, positions, []));
+        }
+
+        [Fact]
+        public void WhileTheWindowIsOpenAQuoteThatHasGoneStaleIsNotTradedOn()
+        {
+            // Founder, December 16: the feed stopped at noon; the run at 3:55 must not size orders from its prices.
+            var day = new DateOnly(2026, 12, 14);
+            var run = MarketCalendar.CloseTime(day).AddMinutes(-5);
+            var accountId = Guid.NewGuid();
+            var assetId = Guid.NewGuid();
+            PoolMember[] members = [new(Guid.NewGuid(), Guid.NewGuid(), accountId, IsTradable: true)];
+            PositionState[] positions = [new(accountId, assetId, AssetType.Equity, "USD", 1m, 1m, 10m, null, false, DateTimeOffset.UnixEpoch, 1)];
+            var open = new TradingWindowFact(day, run, IsOpen: true);
+
+            Assert.Equal([assetId], PoolValueRule.StaleOf("USD", members, positions, [PricedAt(MarketCalendar.CloseTime(day).AddHours(-4))], open));
+            Assert.Empty(PoolValueRule.StaleOf("USD", members, positions, [PricedAt(run.AddMinutes(-15))], open));   // delayed, as it should be
+            Assert.Empty(PoolValueRule.StaleOf("USD", members, positions, [PricedAt(MarketCalendar.CloseTime(day).AddHours(-4))], Closed(day)));
+
+            EffectivePrice PricedAt(DateTimeOffset time) => new(assetId, 100m, "USD", time, PriceSource.Market);
         }
 
         [Fact]
@@ -147,6 +166,8 @@ namespace AtlasLedger.Tests
             await tool.ApplyAsync(tenantId, Joe10Account.Weights(state), cancellationToken);
             return (server, tool, tenantId);
         }
+
+        private static TradingWindowFact Closed(DateOnly day) => new(day, At(day, 12), IsOpen: false);
 
         private static DateTimeOffset At(DateOnly day, int hour)
         {

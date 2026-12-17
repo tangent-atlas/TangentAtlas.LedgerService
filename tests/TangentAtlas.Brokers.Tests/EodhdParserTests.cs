@@ -51,13 +51,20 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
-        public void LivePricesComeAloneOrInAList()
+        public void DelayedPricesAreFromTheLatestTimeAnyOfThemCarries()
         {
-            const string One = """{"code":"AAA.US","timestamp":1765206000,"close":101.25,"previousClose":100}""";
-            const string Many = """[{"code":"AAA.US","close":101.25},{"code":"BBB.US","close":"NA"}]""";
+            // BRK-B last traded a minute before AAA: at 1765206000 it still stands at that price.
+            const string Json = """
+                [{"code":"AAA.US","timestamp":1765206000,"gmtoffset":0,"open":100,"close":101.25,"previousClose":100},
+                 {"code":"BRK-B.US","timestamp":1765205940,"close":"55.5"},
+                 {"code":"CCC.US","timestamp":"NA","close":"NA"}]
+                """;
 
-            Assert.Equal(("AAA", 101.25m), EodhdParser.ParseLive(One).Select(p => (p.Key, p.Value)).Single());
-            Assert.Equal("AAA", EodhdParser.ParseLive(Many).Single().Key);
+            var delayed = EodhdParser.ParseDelayed(Json);
+
+            Assert.Equal([("AAA", 101.25m), ("BRK-B", 55.5m)], delayed.Prices.Select(p => (p.Key, p.Value)));
+            Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1765206000), delayed.AsOf);
+            Assert.Null(EodhdParser.ParseDelayed("[]").AsOf);
         }
     }
 }

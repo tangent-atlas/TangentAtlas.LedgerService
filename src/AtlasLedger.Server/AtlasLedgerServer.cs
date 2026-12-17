@@ -160,7 +160,7 @@ namespace AtlasLedger.Server
             builder.Services.AddHostedService(services => services.GetRequiredService<Trading.RankingBook>());
             builder.Services.AddHostedService<Trading.TradingClock>();
 
-            // Market data: the brokers' quotes (the Play Money Brokerage's, real time or made up).  Its switch decides whether it runs.
+            // Market data: the brokers' quotes (the Play Money Brokerage's, delayed).  Its switch decides whether it runs.
             builder.Services.Configure<MarketFeedOptions>(configuration.GetSection(MarketFeedOptions.SectionName));
             builder.Services.AddHostedService<BrokerQuoteFeed>();
 

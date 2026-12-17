@@ -13,7 +13,7 @@ namespace AtlasLedger.Server.Trading
 
     /// <summary>
     /// A security held in a traded currency has no market price at all, so the currency has no value; or, while the trading
-    /// window is open, has no quote from the market day, so nothing in the currency trades.  Outside the window an older price
+    /// window is open, has no recent quote, so nothing in the currency trades.  Outside the window an older price
     /// (last night's close on a weekend, or before the first quote) is the latest price, and nothing is wrong.
     /// </summary>
     [Name("Breach.CurrencyWaits")]
@@ -43,10 +43,10 @@ namespace AtlasLedger.Server.Trading
         }
 
         private static IReadOnlyList<Guid> Waiting(IReadOnlyList<Guid> none, TradingWindowFact window, string currency, IEnumerable<PoolMember> members, IEnumerable<PositionState> positions, IEnumerable<EffectivePrice> prices) =>
-            none.Count > 0 ? none : window.IsOpen ? PoolValueRule.StaleOf(currency, members, positions, prices, window.TradingDay) : [];
+            none.Count > 0 ? none : window.IsOpen ? PoolValueRule.StaleOf(currency, members, positions, prices, window) : [];
 
         private static string Detail(string currency, bool unpriced, int count) => unpriced
             ? $"{count} holding(s) in {currency} have no market price; nothing in {currency} trades until they do."
-            : $"{count} holding(s) in {currency} have no quote from today; nothing in {currency} trades until they do.";
+            : $"{count} holding(s) in {currency} have no recent quote; nothing in {currency} trades until they do.";
     }
 }

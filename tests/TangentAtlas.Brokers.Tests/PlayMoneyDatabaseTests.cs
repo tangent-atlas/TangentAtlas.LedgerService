@@ -35,9 +35,11 @@ namespace TangentAtlas.Brokers.Tests
             BrokerConnection connection;
             BrokerAccountState before;
             BrokerOrder[] ordersBefore;
+            PlayMoneyBook? books = null;
 
             await using (var first = await StartAsync(database, clock, options, book =>
             {
+                books = book;
                 book.AddSecurity(new BrokerSecurity("AAA", "AAA", "Alpha", BrokerSecurityKind.Stock, "XNYS", "USD"));
                 book.SetPrice("AAA", 100m);
             }))
@@ -46,8 +48,10 @@ namespace TangentAtlas.Brokers.Tests
                 await first.Broker.OpenAccountAsync(connection, account, "Play account", Token);
                 await first.Broker.MoveCashAsync(connection, account, "opening-cash", 10_000m, Token);
                 await first.Broker.SetMarginAsync(connection, account, isMargin: true, marginLimit: 2_000m, Token);
-                var previews = await first.Broker.PreviewAsync(connection, account, [new BrokerOrderRequest("ours-1", "AAA", BrokerSide.Buy, 10, BrokerOrderType.Market)], Token);
+                var previews = await first.Broker.PreviewAsync(connection, account, [new BrokerOrderRequest("ours-1", "AAA", BrokerSide.Buy, 10, BrokerOrderType.MarketOnClose)], Token);
                 await first.Broker.PlaceAsync(connection, account, previews, Token);
+                books!.CloseTheDay();
+                await first.SaveAsync();
                 before = await first.Broker.GetAccountStateAsync(connection, account, Token);
                 ordersBefore = [.. (await first.Broker.GetOrdersAsync(connection, account, BrokerDateRange.Of(Day), null, Token)).Items];
             }
@@ -66,32 +70,6 @@ namespace TangentAtlas.Brokers.Tests
             var described = Assert.Single(await second.Broker.GetAccountsAsync(connection, Token));
             Assert.True(described.IsMargin);
             Assert.Equal(2_000m, described.MarginLimit);
-        }
-
-        [Fact]
-        public async Task VolumesAreKeptWithTheClosesAndAveragedInDollars()
-        {
-            // Founder, December 11: the made-up prices trade as often as each security does, from its dollar volume.
-            await using var database = await PlayMoneyTestDatabase.CreateAsync(Token);
-            await using (await StartAsync(database, new ManualClock(Day, new TimeOnly(10, 0)), new PlayMoneyOptions(), null))
-            {
-                // Started once, so its migrations are applied.
-            }
-
-            var store = new TangentAtlas.PlayMoney.Service.Storage.SqlPlayMoneyStore(database.ConnectionString);
-            await store.SaveClosesAsync(
-                [
-                    new("AAA", Day.AddDays(-1), 100m, 1_000),
-                    new("AAA", Day, 110m),
-                    new("BBB", Day, 50m),
-                ],
-                Token);
-            await store.SaveClosesAsync([new("AAA", Day, 110m, 3_000)], Token);   // the volume read again later
-
-            var volumes = await store.GetDollarVolumesAsync(Day.AddDays(-5), Token);
-
-            Assert.Equal((100_000.0 + 330_000.0) / 2, volumes["AAA"]);
-            Assert.False(volumes.ContainsKey("BBB"));
         }
 
         private static async Task<Running> StartAsync(PlayMoneyTestDatabase database, ManualClock clock, PlayMoneyOptions options, Action<PlayMoneyBook>? seed)
@@ -115,6 +93,8 @@ namespace TangentAtlas.Brokers.Tests
         private sealed class Running(WebApplication app, HttpClient http, PlayMoneyHttpBroker broker) : IAsyncDisposable
         {
             public PlayMoneyHttpBroker Broker { get; } = broker;
+
+            public Task SaveAsync() => app.Services.GetRequiredService<TangentAtlas.PlayMoney.Service.Storage.PlayMoneyPersistence>().FlushAsync(Token);
 
             public async ValueTask DisposeAsync()
             {

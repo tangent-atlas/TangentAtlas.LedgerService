@@ -15,8 +15,5 @@ namespace TangentAtlas.Brokers
 
         /// <summary>The last close.</summary>
         Close = 2,
-
-        /// <summary>A made-up price from a simulated broker: for show, not the market's.</summary>
-        Simulated = 3,
     }
 }

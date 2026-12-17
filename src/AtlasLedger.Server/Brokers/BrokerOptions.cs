@@ -48,8 +48,9 @@ namespace AtlasLedger.Server.Brokers
 
         /// <summary>
         /// Gets the run time and cutoff of each broker, by its source's name (Simulator, Schwab); a broker not named uses the
-        /// default (<see cref="BrokerSchedule"/>: 15 minutes before the close to the close).  Both brokers run at 3:40 pm, before
-        /// the exchanges' 3:50 pm cutoff: <c>"Simulator": { "Run": "-00:20:00", "Cutoff": "-00:10:00" }</c>.  Changing either is a
+        /// default (<see cref="BrokerSchedule"/>: 15 minutes before the close to the close).  A real broker
+        /// runs at 3:40 pm, before the exchanges' 3:50 pm cutoff: <c>"Schwab": { "Run": "-00:20:00", "Cutoff": "-00:10:00" }</c>.
+        /// Play Money's prices are fifteen minutes behind, so its run and cutoff are fifteen minutes later: 3:55 and 4:05.  Changing either is a
         /// setting, not code, and the run time is tuned from each run's timings (founder, December 10, 2026).
         /// </summary>
         public Dictionary<string, BrokerSchedule> Schedules { get; } = new(StringComparer.OrdinalIgnoreCase);

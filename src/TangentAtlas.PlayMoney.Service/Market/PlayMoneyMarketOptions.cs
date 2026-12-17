@@ -30,7 +30,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
         public TimeOnly LoadTime { get; init; } = new(8, 0);
 
         /// <summary>Gets the exchanges whose securities the Brokerage lists, as EODHD names them.</summary>
-        public IReadOnlyList<string> Exchanges { get; init; } = ["NYSE", "NASDAQ"];
+        public IReadOnlyList<string> Exchanges { get; init; } = ["NYSE", "NASDAQ", "NYSE ARCA"];
 
         /// <summary>Gets a value indicating whether exchange-traded funds are listed, as well as common stock.</summary>
         public bool IncludeFunds { get; init; } = true;

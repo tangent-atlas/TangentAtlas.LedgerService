@@ -247,6 +247,34 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
+        public async Task ASecurityListedSinceTheLastLoadGetsTheLastClose()
+        {
+            // December 17: NYSE Arca was added after the morning load, and the Brokerage restarted.  Every day's closes were
+            // already read, so its funds had no price, and no order could be sized for them until the first delayed price.
+            var fixture = new PlayMoneyFixture();
+            fixture.SetTime(new TimeOnly(8, 0));
+            var yesterday = fixture.Today.AddDays(-1);
+            while (!fixture.Book.IsTradingDay(yesterday))
+            {
+                yesterday = yesterday.AddDays(-1);
+            }
+
+            var history = new MemoryHistory();
+            history.Closes.Add(new DailyCloseRow("PM-AAA", yesterday, 120.5m));
+            var eodhd = new MadeUpEodhd(fixture.Today) { ListsFund = true };
+            var market = new PlayMoneyMarketOptions { HistoryDays = 7 };
+            var loader = new PlayMoneyMarketLoader(fixture.Book, Feed(eodhd), history, market, NullLogger<PlayMoneyMarketLoader>.Instance);
+
+            await Engine(fixture, loader, history, market).TickAsync(Token);
+            var quote = (await fixture.Broker.GetQuotesAsync(fixture.Connection, ["PM-ETF"], Token)).Single();
+
+            Assert.Equal((40.5m, BrokerQuoteKind.Close), (quote.Last, quote.Kind));
+            Assert.Equal(1, eodhd.CloseRequests);
+            Assert.Contains(history.Closes, close => close.SecurityId == "PM-ETF" && close.Day == yesterday);
+            Assert.DoesNotContain(history.Closes, close => close.SecurityId == "PM-BBB" && close.Day == yesterday);   // priced already: not read for it
+        }
+
+        [Fact]
         public async Task AMorningLoadThatCantReachEodhdIsTriedAgainAndAppliesItsDividendOnce()
         {
             // Founder, December 11: nothing waits on another service to start.  The dividend's request fails first; nothing is
@@ -333,6 +361,9 @@ namespace TangentAtlas.Brokers.Tests
             /// <summary>Gets or sets a value indicating whether price requests are refused (the day's calls are used up).</summary>
             public bool FailPrices { get; set; }
 
+            /// <summary>Gets or sets a value indicating whether a fund on NYSE Arca, PM-ETF, is listed and has closes.</summary>
+            public bool ListsFund { get; set; }
+
             /// <summary>Gets or sets a security whose close is never published.</summary>
             public string? Missing { get; set; }
 
@@ -374,7 +405,7 @@ namespace TangentAtlas.Brokers.Tests
                 }
                 else if (url.Contains("type=etf", StringComparison.Ordinal))
                 {
-                    json = "[]";
+                    json = this.ListsFund ? """[{"Code":"PM-ETF","Name":"Fund","Exchange":"NYSE ARCA","Currency":"USD","Type":"ETF"}]""" : "[]";
                 }
                 else if (url.Contains("type=splits", StringComparison.Ordinal))
                 {
@@ -389,6 +420,7 @@ namespace TangentAtlas.Brokers.Tests
                     this.CloseRequests++;
                     day = this.ClosesPublished ? day : DateOnly.Parse(day!, System.Globalization.CultureInfo.InvariantCulture).AddDays(-1).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
                     json = $$"""[{"code":"PM-AAA","date":"{{day}}","close":120.5,"volume":5000000},{"code":"PM-BBB","date":"{{day}}","close":"55.25"},{"code":"ZZZ","date":"{{day}}","close":1}]""";
+                    json = this.ListsFund ? json.Replace("]", $$""",{"code":"PM-ETF","date":"{{day}}","close":40.5}]""", StringComparison.Ordinal) : json;
                     json = this.Missing is { } missing ? json.Replace(missing, "NONE", StringComparison.Ordinal) : json;
                 }
 

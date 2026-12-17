@@ -66,6 +66,21 @@ namespace TangentAtlas.PlayMoney.Service.Market
                 }
             }
 
+            // A security listed since the last load (an exchange added, a new fund) has no price, and the days above are only
+            // those not read before: its close comes from the last day read, or nobody can size an order for it before the
+            // day's first delayed price.  One request, and only when there is such a security.
+            var priced = book.LastPrices().Select(p => p.Key).Concat(latest.Keys).ToHashSet(StringComparer.Ordinal);
+            var unpriced = listed.Where(code => !priced.Contains(code)).ToHashSet(StringComparer.Ordinal);
+            if (unpriced.Count > 0 && await history.GetLastDayAsync(cancellationToken) is { } lastRead)
+            {
+                var closes = (await feed.GetClosesAsync(lastRead, cancellationToken)).Where(c => c.Day == lastRead && unpriced.Contains(c.Code)).ToList();
+                await history.SaveClosesAsync(closes.Select(c => new DailyCloseRow(c.Code, c.Day, c.Close, c.Volume)), cancellationToken);
+                foreach (var close in closes)
+                {
+                    latest[close.Code] = (close.Close, close.Day);
+                }
+            }
+
             // Everything is read: now it is applied, with nothing left to fail part way.
             foreach (var listing in listings)
             {

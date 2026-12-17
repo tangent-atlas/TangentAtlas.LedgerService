@@ -10,19 +10,27 @@
     stopped (it holds every tenant in memory; it would go on serving what is deleted).  Other tenants are not touched.
     Afterwards the tenants don't exist: load them again (.\tools\Set-Joe10.ps1) and watch the dashboard.
 
+    The tenants' customers at the Play Money Brokerage go too (unless -KeepPlayMoney): each customer the ledger opened for
+    a tenant (its key is the tenant's ID), with its accounts, positions, orders, executions and transactions.  With -All,
+    every customer.  The Brokerage's securities, prices and closes stay.  Like the ledger, the Brokerage holds its book in
+    memory, so it is stopped too.
+
     With -Production, against the ledger in Azure:
       1. finds the ledger's App Service and its database (from the app's connection string), and lets this computer's
          address through the SQL server's firewall (as TangentAtlas.Platform's scripts do);
-      2. asks you to confirm, then stops the App Service and waits until the ledger no longer answers;
-      3. deletes the tenants, signed in as you (Authentication=Active Directory Default: you are the server's Entra
-         administrator; run Connect-AzAccount first if Azure asks);
-      4. starts the App Service again, always (even if step 3 failed), and waits until the ledger answers.  It loads
+         The Brokerage's App Service and database are found the same way (from the ledger's Broker__PlayMoneyAddress
+         and the Brokerage's ConnectionStrings__PlayMoney);
+      2. asks you to confirm, then stops the App Services (the ledger first) and waits until neither answers;
+      3. deletes the tenants, then their Play Money customers, signed in as you (Authentication=Active Directory Default:
+         you are the server's Entra administrator; run Connect-AzAccount first if Azure asks);
+      4. starts the App Services again (the Brokerage first), always (even if step 3 failed), and waits until they answer.  The ledger loads
          every tenant before it takes traffic, so this takes a few minutes.  The service switches go back to their
          start-up settings (the penny feed is off: Set-MarketFeed.ps1 -On -Production).
     Pages open on the website lose the ledger while it is stopped: reload them after.
 
     Without -Production, against the database Start-LocalLedger.ps1 uses: stop the local ledger first (Ctrl+C in its
-    window); this refuses while it answers.  Start it again after.
+    window); this refuses while it answers.  Start it again after.  The local Brokerage (Start-LocalPlayMoney.ps1) keeps
+    its book in memory only: restart it to empty it.
 
 .PARAMETER TenantId
     The tenants to empty (default: the Joe 10's, 4a6f6531-3020-7061-7065-720000000001).
@@ -31,6 +39,9 @@
     Empty every tenant in the database: every artifact of every test (load-test tenants, the health test's firms, the
     Joe 10).  The schema stays.  Then load the Joe 10 again: Set-Joe10.ps1 -Account, then -Holdings.  While there are no
     customers this is safe; it must be removed or locked down before the first real account data.
+
+.PARAMETER KeepPlayMoney
+    Leave the tenants' customers at the Play Money Brokerage (production only; the ledger alone is stopped).
 
 .PARAMETER DryRun
     Count what would be deleted, table by table; delete nothing, stop nothing.
@@ -58,6 +69,7 @@ param(
     [guid[]]$TenantId = @('4a6f6531-3020-7061-7065-720000000001'),
     [switch]$All,
     [switch]$DryRun,
+    [switch]$KeepPlayMoney,
     [string]$Connection = 'Server=localhost;Database=AtlasLedger;Trusted_Connection=True;TrustServerCertificate=True',
     [switch]$NoBuild,
     [switch]$Production
@@ -84,6 +96,16 @@ function Invoke-Delete {
     $exitCode = $LASTEXITCODE
     $said | ForEach-Object { Write-Host "   $_" }
     if ($exitCode -ne 0) { throw "Deleting the tenants failed (exit code $exitCode): nothing was deleted.  It said: $($said -join ' ')" }
+}
+
+function Invoke-PlayMoneyDelete {
+    param([switch]$Count)
+    $arguments = @('clear-playmoney', '--connection', $playMoney.Connection, '--server', $playMoney.Server) + $tenantArguments
+    if ($DryRun -or $Count) { $arguments += '--dry-run' }
+    $said = @(& dotnet $tool @arguments 2>&1 | ForEach-Object { "$_" })
+    $exitCode = $LASTEXITCODE
+    $said | ForEach-Object { Write-Host "   $_" }
+    if ($exitCode -ne 0) { throw "Deleting the Play Money customers failed (exit code $exitCode): none was deleted.  It said: $($said -join ' ')" }
 }
 
 if (-not $Production) {
@@ -121,6 +143,36 @@ $sqlServerName = ($sqlAddress -replace '^tcp:', '' -replace ',\d+$', '').Split('
 if (-not $sqlServerName -or -not $databaseName) { throw "Couldn't read the SQL server and database from $appName's ConnectionStrings__Ledger setting." }
 Write-Host "The ledger: $server (App Service $appName in $($app.ResourceGroup)); database $databaseName on $sqlServerName" -ForegroundColor Cyan
 
+# The Play Money Brokerage: its App Service from the ledger's Broker__PlayMoneyAddress, its database from its own setting.
+$playMoney = $null
+if (-not $KeepPlayMoney) {
+    $address = ($app.SiteConfig.AppSettings | Where-Object { $_.Name -eq 'Broker__PlayMoneyAddress' } | Select-Object -First 1).Value
+    if (-not $address) { throw "$appName has no Broker__PlayMoneyAddress setting: run with -KeepPlayMoney to empty the ledger's tenants only." }
+    $playMoneyName = ([Uri]$address).Host.Split('.')[0]
+    $playMoneyApp = Get-AzWebApp | Where-Object { $_.Name -eq $playMoneyName } | Select-Object -First 1
+    if (-not $playMoneyApp) { throw "No App Service named '$playMoneyName' (from $address) in this Azure subscription." }
+    $playMoneyApp = Get-AzWebApp -ResourceGroupName $playMoneyApp.ResourceGroup -Name $playMoneyApp.Name
+    $playMoneySetting = $playMoneyApp.SiteConfig.AppSettings | Where-Object { $_.Name -eq 'ConnectionStrings__PlayMoney' } | Select-Object -First 1
+    if (-not $playMoneySetting) { throw "$playMoneyName has no ConnectionStrings__PlayMoney setting." }
+    $pmParts = [ordered]@{}
+    foreach ($pair in $playMoneySetting.Value -split ';') {
+        if ($pair -match '^\s*([^=]+?)\s*=\s*(.*?)\s*$') { $pmParts[$Matches[1]] = $Matches[2] }
+    }
+    foreach ($key in 'Authentication', 'User ID', 'UserID', 'UID') { $pmParts.Remove($key) }
+    $pmParts['Authentication'] = 'Active Directory Default'
+    $pmParts['Connect Timeout'] = '120'
+    $pmAddress = if ($pmParts.Contains('Server')) { $pmParts['Server'] } elseif ($pmParts.Contains('Data Source')) { $pmParts['Data Source'] } else { '' }
+    if (($pmAddress -replace '^tcp:', '' -replace ',\d+$', '').Split('.')[0] -ne $sqlServerName) {
+        throw "The Brokerage's database is on '$pmAddress', not the ledger's SQL server '$sqlServerName': this script lets only that one through its firewall."
+    }
+    $playMoney = @{
+        App = $playMoneyApp
+        Server = $address.TrimEnd('/')
+        Connection = ($pmParts.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ';'
+    }
+    Write-Host "The Brokerage: $($playMoney.Server) (App Service $playMoneyName in $($playMoneyApp.ResourceGroup))" -ForegroundColor Cyan
+}
+
 # This computer's address through the SQL server's firewall, as TangentAtlas.Platform's Set-SqlClientFirewallRule does.
 $sqlServer = Get-AzSqlServer | Where-Object { $_.ServerName -eq $sqlServerName } | Select-Object -First 1
 if (-not $sqlServer) { throw "No SQL server named '$sqlServerName' in this subscription." }
@@ -140,6 +192,7 @@ if (-not $rule -or $rule.StartIpAddress -ne $myIp) {
 # Count first, with the ledger still running: it shows what will go, and wakes a paused database before the ledger stops.
 Write-Host "`n== What would be deleted (the ledger is still running)" -ForegroundColor Cyan
 Invoke-Delete -ConnectionString $databaseConnection -Count
+if ($playMoney) { Invoke-PlayMoneyDelete -Count }
 if ($DryRun) {
     return
 }
@@ -163,7 +216,21 @@ function Wait-Ledger {
     }
 }
 
-$what = "Stop the production ledger ($appName), delete $which from $databaseName, and start it again"
+function Wait-PlayMoney {
+    param([Parameter(Mandatory)][bool]$Answering, [Parameter(Mandatory)][int]$Seconds)
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    $needed = if ($Answering) { 1 } else { 3 }
+    $inARow = 0
+    while ($true) {
+        $answers = try { (Invoke-WebRequest -Uri "$($playMoney.Server)/version" -TimeoutSec 10 -UseBasicParsing).StatusCode -eq 200 } catch { $false }
+        $inARow = if ($answers -eq $Answering) { $inARow + 1 } else { 0 }
+        if ($inARow -ge $needed) { return $true }
+        if ((Get-Date) -gt $deadline) { return $false }
+        Start-Sleep -Seconds 5
+    }
+}
+
+$what = "Stop the production ledger ($appName)$(if ($playMoney) { " and the Play Money Brokerage ($($playMoney.App.Name))" }), delete $which$(if ($playMoney) { ' and their Play Money customers' }), and start them again"
 if (-not $PSCmdlet.ShouldContinue("$what?  It is down for a few minutes.", 'Reset tenants in production')) {
     Write-Host 'Nothing done.'
     return
@@ -172,7 +239,12 @@ if (-not $PSCmdlet.ShouldContinue("$what?  It is down for a few minutes.", 'Rese
 Write-Host "`n== Stopping the ledger" -ForegroundColor Cyan
 Stop-AzWebApp -ResourceGroupName $app.ResourceGroup -Name $app.Name | Out-Null
 try {
+    if ($playMoney) {
+        Write-Host "`n== Stopping the Play Money Brokerage" -ForegroundColor Cyan
+        Stop-AzWebApp -ResourceGroupName $playMoney.App.ResourceGroup -Name $playMoney.App.Name | Out-Null
+    }
     if (-not (Wait-Ledger -Answering $false -Seconds 180)) { throw 'The ledger still answers three minutes after stopping: nothing was deleted.' }
+    if ($playMoney -and -not (Wait-PlayMoney -Answering $false -Seconds 180)) { throw 'The Brokerage still answers three minutes after stopping: nothing was deleted.' }
     Write-Host "`n== Deleting the tenants" -ForegroundColor Cyan
     for ($attempt = 1; ; $attempt++) {
         try {
@@ -185,7 +257,17 @@ try {
             Start-Sleep -Seconds 15
         }
     }
+    if ($playMoney) {
+        Write-Host "`n== Deleting their Play Money customers" -ForegroundColor Cyan
+        Invoke-PlayMoneyDelete
+    }
 } finally {
+    if ($playMoney) {
+        Write-Host "`n== Starting the Play Money Brokerage" -ForegroundColor Cyan
+        Start-AzWebApp -ResourceGroupName $playMoney.App.ResourceGroup -Name $playMoney.App.Name | Out-Null
+        if (Wait-PlayMoney -Answering $true -Seconds 600) { Write-Host '   The Brokerage answers again.' -ForegroundColor Green }
+        else { Write-Warning "The Brokerage hasn't answered within ten minutes: check its App Service's log stream in the portal." }
+    }
     Write-Host "`n== Starting the ledger (it loads every tenant first: a few minutes)" -ForegroundColor Cyan
     Start-AzWebApp -ResourceGroupName $app.ResourceGroup -Name $app.Name | Out-Null
     if (Wait-Ledger -Answering $true -Seconds 600) {

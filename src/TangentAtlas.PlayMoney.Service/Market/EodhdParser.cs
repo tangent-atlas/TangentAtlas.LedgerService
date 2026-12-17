@@ -100,24 +100,26 @@ namespace TangentAtlas.PlayMoney.Service.Market
             return rows;
         }
 
-        /// <summary>Reads live prices: one object for one security, or a list.  "NA" is no price.</summary>
+        /// <summary>Reads a whole exchange's delayed prices.  "NA" is no price.</summary>
         /// <param name="json">The answer.</param>
-        /// <returns>The last prices, by code without the exchange suffix.</returns>
-        public static IReadOnlyList<KeyValuePair<string, decimal>> ParseLive(string json)
+        /// <returns>The prices, by code without the exchange suffix, and the latest time any of them carries.</returns>
+        public static EodhdDelayedPrices ParseDelayed(string json)
         {
             var rows = new List<KeyValuePair<string, decimal>>();
+            DateTimeOffset? asOf = null;
             using var document = JsonDocument.Parse(json);
-            IEnumerable<JsonElement> items = document.RootElement.ValueKind == JsonValueKind.Object ? [document.RootElement] : Array(document.RootElement);
-            foreach (var row in items)
+            foreach (var row in Array(document.RootElement))
             {
-                if (Text(row, "code") is { } code && Number(row, "close") is { } last && last > 0)
+                if (Text(row, "code") is { } code && Number(row, "close") is { } last && last > 0 && Number(row, "timestamp") is { } seconds && seconds is > 0 and < 100_000_000_000)
                 {
                     var dot = code.LastIndexOf('.');
                     rows.Add(new KeyValuePair<string, decimal>(dot > 0 ? code[..dot] : code, last));
+                    var time = DateTimeOffset.FromUnixTimeSeconds((long)seconds);
+                    asOf = asOf > time ? asOf : time;
                 }
             }
 
-            return rows;
+            return new EodhdDelayedPrices(rows, asOf);
         }
 
         private static List<JsonElement> Array(JsonElement root) =>

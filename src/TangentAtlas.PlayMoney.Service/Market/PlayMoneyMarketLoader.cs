@@ -15,8 +15,8 @@ namespace TangentAtlas.PlayMoney.Service.Market
     using TangentAtlas.PlayMoney.Service.Storage;
 
     /// <summary>
-    /// The morning load, before prices move: the list of securities, the closes since the last load (a year of them the first
-    /// time), and the day's splits and dividends, which are applied to every account.  Each security's last price becomes its real
+    /// The morning load, before prices move: the list of securities, the closes since the last load (a week of them the first
+    /// time), and the day's splits and dividends, which are applied to every account.  Each security's last price becomes its official
     /// close.
     /// </summary>
     /// <param name="book">The books.</param>
@@ -30,7 +30,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
         /// The closes read and saved but not yet set in the books: kept across a failed load, so a retry (which reads only the
         /// days not saved yet) still sets them.
         /// </summary>
-        private readonly Dictionary<string, decimal> latest = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (decimal Close, DateOnly Day)> latest = new(StringComparer.Ordinal);
 
         /// <summary>
         /// Runs the load for the Brokerage's day.  Everything is read before anything is applied, so a load that fails part way
@@ -48,7 +48,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
             var splits = (await feed.GetSplitsAsync(today, cancellationToken)).Where(s => s.Day == today && listed.Contains(s.Code)).ToList();
             var dividends = (await feed.GetDividendsAsync(today, cancellationToken)).Where(d => d.Day == today && listed.Contains(d.Code)).ToList();
 
-            // Closes are saved a day at a time as they are read (a year of them the first time); saving one again only rewrites it.
+            // Closes are saved a day at a time as they are read; saving one again only rewrites it.
             var latest = this.latest;
             var last = await history.GetLastDayAsync(cancellationToken);
             for (var day = last?.AddDays(1) ?? today.AddDays(-options.HistoryDays); day < today; day = day.AddDays(1))
@@ -62,16 +62,8 @@ namespace TangentAtlas.PlayMoney.Service.Market
                 await history.SaveClosesAsync(closes.Select(c => new DailyCloseRow(c.Code, c.Day, c.Close, c.Volume)), cancellationToken);
                 foreach (var close in closes)
                 {
-                    latest[close.Code] = close.Close;
+                    latest[close.Code] = (close.Close, close.Day);
                 }
-            }
-
-            // Closes kept before volumes were (December 11) have none: the last trading day is read again once, for its volumes,
-            // so the made-up prices trade as often as each security does from the first day.  One request.
-            if ((await history.GetDollarVolumesAsync(today.AddDays(-14), cancellationToken)).Count == 0 && await history.GetLastDayAsync(cancellationToken) is { } kept)
-            {
-                var closes = (await feed.GetClosesAsync(kept, cancellationToken)).Where(c => c.Day == kept && listed.Contains(c.Code) && c.Volume is not null).ToList();
-                await history.SaveClosesAsync(closes.Select(c => new DailyCloseRow(c.Code, c.Day, c.Close, c.Volume)), cancellationToken);
             }
 
             // Everything is read: now it is applied, with nothing left to fail part way.
@@ -80,9 +72,9 @@ namespace TangentAtlas.PlayMoney.Service.Market
                 book.AddSecurity(new BrokerSecurity(listing.Code, listing.Code, listing.Name, listing.IsFund ? BrokerSecurityKind.ExchangeTradedFund : BrokerSecurityKind.Stock, listing.Exchange, listing.Currency));
             }
 
-            foreach (var (code, close) in latest)
+            foreach (var (code, (close, day)) in latest)
             {
-                book.SetClose(code, close);
+                book.SetClose(code, close, day);
             }
 
             foreach (var split in splits)

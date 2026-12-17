@@ -145,14 +145,56 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
-        public async Task PricesAreMarkedAsSimulated()
+        public async Task ADelayedPriceCarriesTheMarketsTimeAndAnOlderOneNeverReplacesIt()
         {
             var fixture = new PlayMoneyFixture();
+            fixture.SetTime(new System.TimeOnly(11, 0));
+            var asOf = fixture.Clock.GetUtcNow().AddMinutes(-15);
 
-            var quotes = await fixture.Book.GetQuotesAsync(fixture.Connection, [fixture.Held.Id], Token);
+            fixture.Book.SetPrices([new(fixture.Held.Id, 101m)], asOf);
+            fixture.Book.SetPrices([new(fixture.Held.Id, 99m)], asOf.AddMinutes(-1));
+            var quote = Assert.Single(await fixture.Book.GetQuotesAsync(fixture.Connection, [fixture.Held.Id], Token));
 
-            Assert.Equal(BrokerQuoteKind.Simulated, Assert.Single(quotes).Kind);
+            Assert.Equal((101m, asOf, BrokerQuoteKind.Delayed), (quote.Last, quote.Time, quote.Kind));
         }
+
+        [Fact]
+        public async Task OrdersAreTakenUntilFiveMinutesPastTheCloseAndOnlyAtTheClose()
+        {
+            // Founder, December 16: the window slides with the prices' delay, and every order fills at the official close.
+            var fixture = new PlayMoneyFixture();
+            fixture.SetTime(new System.TimeOnly(16, 4, 59));
+            var last = await PreviewAsync(fixture, BrokerOrderType.MarketOnClose);
+            var market = await PreviewAsync(fixture, BrokerOrderType.Market);
+            fixture.SetTime(new System.TimeOnly(16, 5));
+            var late = await PreviewAsync(fixture, BrokerOrderType.MarketOnClose);
+
+            Assert.True(last.IsAccepted, string.Join(" ", last.Refusals));
+            Assert.False(market.IsAccepted);
+            Assert.Contains("until 4:05 PM", Assert.Single(late.Refusals), System.StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task OnAnEarlyCloseTheWholeDayEndsThreeHoursEarlier()
+        {
+            var fixture = new PlayMoneyFixture(new PlayMoneyOptions { EarlyCloses = [new System.DateOnly(2026, 12, 8)] });
+            fixture.SetTime(new System.TimeOnly(13, 4));
+            var last = await PreviewAsync(fixture, BrokerOrderType.MarketOnClose);
+            fixture.SetTime(new System.TimeOnly(13, 5));
+            var late = await PreviewAsync(fixture, BrokerOrderType.MarketOnClose);
+            fixture.SetTime(new System.TimeOnly(13, 15, 59));
+            var lastMinute = (fixture.Book.PricesMove, fixture.Book.HasEnded(fixture.Today));
+            fixture.SetTime(new System.TimeOnly(13, 16));
+            var over = (fixture.Book.PricesMove, fixture.Book.HasEnded(fixture.Today));
+
+            Assert.True(last.IsAccepted, string.Join(" ", last.Refusals));
+            Assert.Contains("until 1:05 PM", Assert.Single(late.Refusals), System.StringComparison.Ordinal);
+            Assert.Equal((true, false), lastMinute);
+            Assert.Equal((false, true), over);
+        }
+
+        private static async Task<BrokerPreview> PreviewAsync(PlayMoneyFixture fixture, BrokerOrderType type) =>
+            (await fixture.Book.PreviewAsync(fixture.Connection, fixture.Account, [new BrokerOrderRequest("buy", fixture.Other.Id, BrokerSide.Buy, 1m, type)], Token)).Single();
 
         private static async Task<BrokerOrder> BuyAtTheCloseAsync(PlayMoneyFixture fixture, decimal quantity, decimal closingPrice)
         {

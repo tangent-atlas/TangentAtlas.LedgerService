@@ -14,6 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\TangentAtlas\TangentAtlas.csproj" />
     <ProjectReference Include="..\..\src\TangentAtlas.Brokers\TangentAtlas.Brokers.csproj" />
     <ProjectReference Include="..\..\src\TangentAtlas.PlayMoney\TangentAtlas.PlayMoney.csproj" />
     <ProjectReference Include="..\..\src\TangentAtlas.PlayMoney.Service\TangentAtlas.PlayMoney.Service.csproj" />

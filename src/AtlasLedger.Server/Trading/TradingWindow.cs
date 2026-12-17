@@ -36,15 +36,18 @@ namespace AtlasLedger.Server.Trading
         }
 
         /// <summary>
-        /// Whether a rebalance day is due: it is today, and its close hasn't passed (December 14: after the close the run is
-        /// over, and measuring every holding to the share at the evening's prices showed holdings out of sync that the next run,
-        /// a day later and at the band, would not trade).
+        /// Whether a rebalance day is due: it is today, and its run isn't over (December 14: measuring every holding to the share
+        /// at the evening's prices showed holdings out of sync that the next run, a day later and at the band, would not trade).
+        /// A broker whose prices are delayed runs past the close, so an open window keeps the day due.
         /// </summary>
         /// <param name="rebalanceDay">The rebalance day, if any.</param>
-        /// <param name="now">The time.</param>
-        /// <returns>True from midnight to the close on that day, in New York.</returns>
-        public static bool IsRebalanceDue(DateOnly? rebalanceDay, DateTimeOffset now) =>
-            rebalanceDay is { } day && day == DayOf(now) && now < MarketCalendar.CloseTime(day);
+        /// <param name="window">The trading window.</param>
+        /// <returns>True from midnight to the close on that day, in New York, and while the window is open.</returns>
+        public static bool IsRebalanceDue(DateOnly? rebalanceDay, TradingWindowFact window)
+        {
+            ArgumentNullException.ThrowIfNull(window);
+            return rebalanceDay is { } day && day == window.TradingDay && (window.IsOpen || window.Now < MarketCalendar.CloseTime(day));
+        }
 
         /// <summary>Whether the window is open at a time.</summary>
         /// <param name="now">The time.</param>

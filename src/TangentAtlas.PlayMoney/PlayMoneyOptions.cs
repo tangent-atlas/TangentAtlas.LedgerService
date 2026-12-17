@@ -10,14 +10,30 @@ namespace TangentAtlas.PlayMoney
     /// <summary>How the Play Money Brokerage behaves.  Every default is a real broker's behaviour, chosen to be the harder path.</summary>
     public sealed record PlayMoneyOptions
     {
-        /// <summary>Gets the time of day the simulated day starts: prices move from here, and market orders fill from here.</summary>
-        public TimeOnly SimulatedOpen { get; init; } = new(9, 0);
+        /// <summary>
+        /// Gets the time of day prices start to move: fifteen minutes after the market opens, when its delayed prices are the
+        /// day's own (founder, December 16).
+        /// </summary>
+        public TimeOnly PricesFrom { get; init; } = new(9, 45);
 
-        /// <summary>Gets the time of day the market closes; every order after it is rejected.</summary>
+        /// <summary>Gets the time of day prices stop moving: the last minute they are read, fifteen minutes after the close.</summary>
+        public TimeOnly PricesUntil { get; init; } = new(16, 15);
+
+        /// <summary>Gets the time of day the market closes.</summary>
         public TimeOnly MarketClose { get; init; } = new(16, 0);
 
-        /// <summary>Gets the last time of day a market-on-close order is taken (or cancelled).</summary>
-        public TimeOnly MarketOnCloseCutoff { get; init; } = new(15, 50);
+        /// <summary>
+        /// Gets the time of day from which no order is taken (or cancelled).  It is past the close because the prices are fifteen
+        /// minutes behind: at 4:05 they are 3:50's, the exchanges' own cutoff (founder, December 16).  The day's official close
+        /// is neither read nor shown until prices have stopped, so nobody trades on it.
+        /// </summary>
+        public TimeOnly MarketOnCloseCutoff { get; init; } = new(16, 5);
+
+        /// <summary>Gets the days the market closes early.  The cutoff and the end of prices move as much earlier as the close does.</summary>
+        public IReadOnlyList<DateOnly> EarlyCloses { get; init; } = [];
+
+        /// <summary>Gets the time of day the market closes on those days.</summary>
+        public TimeOnly EarlyClose { get; init; } = new(13, 0);
 
         /// <summary>Gets the time zone of the market day (an IANA name).</summary>
         public string MarketTimeZone { get; init; } = "America/New_York";
@@ -30,6 +46,12 @@ namespace TangentAtlas.PlayMoney
 
         /// <summary>Gets a value indicating whether the Brokerage keeps our order ID.  Off by default, as at Schwab, so the ledger finds orders without it.</summary>
         public bool KeepsClientOrderId { get; init; }
+
+        /// <summary>
+        /// Gets a value indicating whether market orders are taken too, and filled at once at the last price, as a real broker
+        /// does.  Off by default: the day's prices are delayed, and nothing fills at them (founder, December 16).
+        /// </summary>
+        public bool TakesMarketOrders { get; init; }
 
         /// <summary>Gets a value indicating whether orders must be previewed at the Brokerage before they are placed (as at E*Trade and Enfusion).</summary>
         public bool PreviewsAtBroker { get; init; } = true;

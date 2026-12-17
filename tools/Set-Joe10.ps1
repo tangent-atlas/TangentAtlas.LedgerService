@@ -44,7 +44,7 @@
 
 .PARAMETER Generic
     Load the generic Joe 10 instead: $1,000,000 of Play Money in cash, as is the SPY Benchmark's; their models buy at the
-    first trading window (3:45 pm New York, while the trading switch is on), at real prices.
+    first trading window (3:55 pm New York, while the trading switch is on), at real prices.
 
 .PARAMETER Account
     Only create the household, the Joe 10 portfolio and its account (with the model, assets, jobs and weights), empty.

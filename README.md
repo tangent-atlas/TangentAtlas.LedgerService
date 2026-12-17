@@ -70,7 +70,8 @@ has its own, and a node whose place in the tree is wrong carries a `PortfolioTre
 Trading is a state machine (`state-machine-design.md`): the rules derive, continuously, each portfolio's pool, its targets
 (from its weights, or for a personal index from the ranking in force and the thermostat), and an allocation for every asset
 away from its target, each a balanced pair with the broker's settlement asset.  A model trades through its primary broker;
-other accounts are counted, never traded.  When the trading window opens (3:45 pm New York on a market day) and the
+other accounts are counted, never traded.  When its broker's trading window opens (`Broker:Schedules`:
+3:55 pm New York on a market day for Play Money, whose prices are fifteen minutes behind; 3:40 for a real broker) and the
 `trading` switch is on, the rules write the allocations not yet placed as market-on-close orders in the cycle's
 transaction; nothing needs to be scheduled.  Each breach (a currency waiting for prices, no primary broker, a target the
 trading account can't reach, a restricted holding) is a derived fact, reconciled each cycle into one alert.  The `broker`
@@ -96,8 +97,10 @@ dotnet run --project src/AtlasLedger.Operator -- services off              # all
 
 The market feed is the brokers' quotes: in a tenant with an account at a broker the ledger reaches, each second
 (`MarketFeed:TickInterval`) it asks that broker for the prices of the listings in its settlement currency, and the
-website shows each move as it happens.  The Play Money Brokerage's prices are real time from EODHD (labelled delayed) or
-made up from the last real close (labelled simulated).  Nothing held at an institution the ledger has no broker for is
+website shows each move as it happens.  The Play Money Brokerage reads every US price from EODHD once a minute,
+from 9:45 am to 4:15 pm New York on a market day, about fifteen minutes behind the market (labelled delayed); it takes orders
+until 4:05 and fills them at EODHD's official close, never at a delayed price.  On a 1:00 pm close all of it but the start is
+three hours earlier.  Nothing held at an institution the ledger has no broker for is
 priced by it: those take the market history's closes.  For a demonstration, `tools/Set-MarketFeed.ps1 -On -Production`
 starts it for four hours (`-Hours` for more or less) and `-Off` stops it.
 

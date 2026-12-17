@@ -13,74 +13,164 @@ namespace TangentAtlas.Brokers.Tests
     using System.Threading.Tasks;
     using Microsoft.Extensions.Hosting;
     using Microsoft.Extensions.Logging.Abstractions;
-    using TangentAtlas.PlayMoney;
     using TangentAtlas.PlayMoney.Service.Market;
     using TangentAtlas.PlayMoney.Service.Storage;
     using Xunit;
 
-    /// <summary>The Brokerage's day: the morning load, prices moving only in the day, and the close settled at four.</summary>
+    /// <summary>The Brokerage's day: the morning load, prices read only in the day, and the close settled once they stop.</summary>
     public sealed class PlayMoneyDayTests
     {
         private static CancellationToken Token => TestContext.Current.CancellationToken;
 
         [Fact]
-        public async Task PricesMoveOnlyFromNineToFour()
+        public async Task TheMarketsPricesAreReadOnceAMinuteFromNineFortyFiveToFourFifteen()
         {
+            // Founder, December 16: 391 requests a day, 100 calls each.
             var fixture = new PlayMoneyFixture();
-            var engine = Engine(fixture, null, null);
+            var eodhd = new MadeUpEodhd(fixture.Today) { Clock = fixture.Clock };
+            var engine = Engine(fixture, null, null, feed: Feed(eodhd));
+            for (var time = new TimeOnly(9, 0); time < new TimeOnly(17, 0); time = time.Add(TimeSpan.FromSeconds(20)))
+            {
+                fixture.SetTime(time);
+                await engine.TickAsync(Token);
+            }
 
-            fixture.SetTime(new TimeOnly(8, 30));
-            await engine.TickAsync(Token);
-            var early = fixture.Book.LastPrices().ToDictionary();
-            fixture.SetTime(new TimeOnly(10, 0));
-            await engine.TickAsync(Token);
-            var inTheDay = fixture.Book.LastPrices().ToDictionary();
-
-            Assert.Equal(100m, early["PM-AAA"]);
-            Assert.NotEqual(early, inTheDay);
-            Assert.All(inTheDay.Values, p => Assert.InRange(p, 40m, 110m));
+            Assert.Equal(391, eodhd.PriceRequests.Count);
+            Assert.Equal((new TimeOnly(9, 45), new TimeOnly(16, 15)), (eodhd.PriceRequests[0], eodhd.PriceRequests[^1]));
         }
 
         [Fact]
-        public async Task AtFourTheMarketOnCloseOrdersFill()
+        public async Task ADelayedPriceIsShownWithTheMarketsOwnTime()
+        {
+            var fixture = new PlayMoneyFixture();
+            fixture.SetTime(new TimeOnly(15, 0));
+            await Engine(fixture, null, null, feed: Feed(new MadeUpEodhd(fixture.Today) { Clock = fixture.Clock })).TickAsync(Token);
+
+            var quote = (await fixture.Broker.GetQuotesAsync(fixture.Connection, ["PM-BBB"], Token)).Single();
+
+            Assert.Equal((57.5m, BrokerQuoteKind.Delayed, fixture.Clock.GetUtcNow().AddMinutes(-15)), (quote.Last, quote.Kind, quote.Time));
+        }
+
+        [Fact]
+        public async Task NothingIsReadOnAWeekendOrWhenItIsSwitchedOff()
+        {
+            var fixture = new PlayMoneyFixture();
+            var eodhd = new MadeUpEodhd(fixture.Today) { Clock = fixture.Clock };
+            await Engine(fixture, null, null, new PlayMoneyMarketOptions { ReadDelayedPrices = false }, Feed(eodhd)).TickAsync(Token);
+            fixture.MoveToTheWeekend();
+            await Engine(fixture, null, null, feed: Feed(eodhd)).TickAsync(Token);
+
+            Assert.Empty(eodhd.PriceRequests);
+        }
+
+        [Fact]
+        public async Task AFailedReadingIsNotTriedAgainUntilTheNextMinute()
+        {
+            var fixture = new PlayMoneyFixture();
+            var eodhd = new MadeUpEodhd(fixture.Today) { Clock = fixture.Clock, FailPrices = true };
+            var engine = Engine(fixture, null, null, feed: Feed(eodhd));
+            fixture.SetTime(new TimeOnly(11, 0));
+            await Assert.ThrowsAsync<HttpRequestException>(() => engine.TickAsync(Token));
+            fixture.SetTime(new TimeOnly(11, 0, 30));
+            await engine.TickAsync(Token);
+            eodhd.FailPrices = false;
+            fixture.SetTime(new TimeOnly(11, 1));
+            await engine.TickAsync(Token);
+
+            Assert.Equal(2, eodhd.PriceRequests.Count);
+            Assert.Equal(57.5m, fixture.Book.LastPrices().ToDictionary()["PM-BBB"]);
+        }
+
+        [Fact]
+        public async Task WithNoFeedOrdersFillAtTheLastPriceOnceTheDayIsOver()
         {
             var fixture = new PlayMoneyFixture();
             var engine = Engine(fixture, null, null);
             fixture.SetTime(new TimeOnly(15, 0));
-            var previews = await fixture.Broker.PreviewAsync(fixture.Connection, fixture.Account, [new BrokerOrderRequest("moc-1", "PM-BBB", BrokerSide.Buy, 10, BrokerOrderType.MarketOnClose)], Token);
-            var placed = (await fixture.Broker.PlaceAsync(fixture.Connection, fixture.Account, previews, Token)).Single();
+            var placed = await BuyAtTheCloseAsync(fixture, "PM-BBB", 10);
 
+            fixture.SetTime(new TimeOnly(16, 15));
             await engine.TickAsync(Token);
-            var working = (await fixture.Broker.GetOrdersAsync(fixture.Connection, fixture.Account, BrokerDateRange.Of(fixture.Today), null, Token)).Items.Single(o => o.OrderId == placed.OrderId);
-            fixture.SetTime(new TimeOnly(16, 0));
+            var working = await OrderAsync(fixture, placed);
+            fixture.SetTime(new TimeOnly(16, 16));
             await engine.TickAsync(Token);
-            var filled = (await fixture.Broker.GetOrdersAsync(fixture.Connection, fixture.Account, BrokerDateRange.Of(fixture.Today), null, Token)).Items.Single(o => o.OrderId == placed.OrderId);
+            var filled = await OrderAsync(fixture, placed);
 
-            Assert.Equal(BrokerOrderStatus.Working, working.Status);
-            Assert.Equal(BrokerOrderStatus.Filled, filled.Status);
+            Assert.Equal((BrokerOrderStatus.Working, BrokerOrderStatus.Filled), (working.Status, filled.Status));
+        }
+
+        [Fact]
+        public async Task TheOfficialCloseIsNotAskedForWhileOrdersAreStillTaken()
+        {
+            // Founder, December 16: EODHD can publish the close minutes after four, before orders end at 4:05.
+            var fixture = new PlayMoneyFixture();
+            var eodhd = new MadeUpEodhd(fixture.Today) { Clock = fixture.Clock };
+            var history = new MemoryHistory();
+            history.Closes.Add(new DailyCloseRow("PM-BBB", fixture.Today.AddDays(-1), 50m));
+            var engine = Engine(fixture, null, history, feed: Feed(eodhd));
+            fixture.SetTime(new TimeOnly(16, 4));
+            var placed = await BuyAtTheCloseAsync(fixture, "PM-BBB", 10);
+            foreach (var time in new[] { new TimeOnly(16, 4), new TimeOnly(16, 5), new TimeOnly(16, 15) })
+            {
+                fixture.SetTime(time);
+                await engine.TickAsync(Token);
+            }
+
+            var asked = eodhd.CloseRequests;
+            var shown = fixture.Book.LastPrices().ToDictionary()["PM-BBB"];
+            fixture.SetTime(new TimeOnly(16, 16));
+            await engine.TickAsync(Token);
+
+            Assert.Equal((0, 57.5m), (asked, shown));
+            Assert.Equal(55.25m, (await OrderAsync(fixture, placed)).Executions.Single().Price);
+        }
+
+        [Fact]
+        public async Task AnOrderWhoseCloseIsMissingWaitsForItAndExpiresOnceTheDayIsPast()
+        {
+            var fixture = new PlayMoneyFixture();
+            var day = fixture.Today;
+            var eodhd = new MadeUpEodhd(day) { Missing = "PM-BBB" };
+            var engine = Engine(fixture, null, null, feed: Feed(eodhd));
+            fixture.SetTime(new TimeOnly(15, 0));
+            var placed = await BuyAtTheCloseAsync(fixture, "PM-BBB", 10);
+
+            fixture.SetTime(new TimeOnly(16, 16));
+            await engine.TickAsync(Token);
+            fixture.SetTime(new TimeOnly(16, 21, 1));
+            await engine.TickAsync(Token);
+            var waiting = await OrderAsync(fixture, placed);
+            var asked = eodhd.CloseRequests;
+            fixture.MoveToTheWeekend();
+            await engine.TickAsync(Token);
+            var expired = await OrderAsync(fixture, placed, day);
+
+            Assert.Equal((BrokerOrderStatus.Working, 2), (waiting.Status, asked));
+            Assert.Equal(BrokerOrderStatus.Expired, expired.Status);
+            Assert.Contains("no official close", expired.Reason, StringComparison.Ordinal);
         }
 
         [Fact]
         public async Task AMarketOnCloseOrderFillsAtTheDaysRealCloseOnceItIsPublished()
         {
-            // Founder, December 12: never at a made-up price.  At four the day's close isn't out yet: the order waits, and the
-            // close is asked for again five minutes on.
+            // Founder, December 12: never at a price read in the day.  At 4:16 the day's close isn't out yet: the order waits, and
+            // the close is asked for again five minutes on.
             var fixture = new PlayMoneyFixture();
             var eodhd = new MadeUpEodhd(fixture.Today) { ClosesPublished = false };
             var history = new MemoryHistory();
             var engine = Engine(fixture, null, history, feed: Feed(eodhd));
             fixture.SetTime(new TimeOnly(15, 0));
             var placed = await BuyAtTheCloseAsync(fixture, "PM-BBB", 10);
-            fixture.SetPrice("PM-BBB", 61m);   // the made-up price at the close
+            fixture.SetPrice("PM-BBB", 61m);   // the last delayed price
 
-            fixture.SetTime(new TimeOnly(16, 0));
+            fixture.SetTime(new TimeOnly(16, 16));
             await engine.TickAsync(Token);
             var waiting = await OrderAsync(fixture, placed);
             eodhd.ClosesPublished = true;
-            fixture.SetTime(new TimeOnly(16, 3));
+            fixture.SetTime(new TimeOnly(16, 19));
             await engine.TickAsync(Token);   // too soon to ask again
             var stillWaiting = await OrderAsync(fixture, placed);
-            fixture.SetTime(new TimeOnly(16, 5, 1));
+            fixture.SetTime(new TimeOnly(16, 21, 1));
             await engine.TickAsync(Token);
             var filled = await OrderAsync(fixture, placed);
             var quote = (await fixture.Broker.GetQuotesAsync(fixture.Connection, ["PM-BBB"], Token)).Single();
@@ -132,33 +222,6 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
-        public async Task LivePricesAreAskedForOnlyInTheOrderWindowAndOnceAMinute()
-        {
-            // Founder, December 16: each security asked for is a call of EODHD's daily allowance.  Before 3:30 the close
-            // stands; from 3:30 the watched securities are asked for once a minute, not on every tick.
-            var fixture = new PlayMoneyFixture();
-            var eodhd = new MadeUpEodhd(fixture.Today);
-            var market = new PlayMoneyMarketOptions { Mode = PlayMoneyPriceMode.Live, Seed = 1 };
-            var engine = Engine(fixture, null, null, market, Feed(eodhd));
-            fixture.SetTime(new TimeOnly(15, 0));
-            await BuyAtTheCloseAsync(fixture, "PM-BBB", 10);
-
-            await engine.TickAsync(Token);
-            var beforeTheWindow = eodhd.LiveRequests;
-            fixture.SetTime(new TimeOnly(15, 30));
-            await engine.TickAsync(Token);
-            fixture.SetTime(new TimeOnly(15, 30, 30));
-            await engine.TickAsync(Token);   // too soon
-            var price = fixture.Book.LastPrices().ToDictionary()["PM-BBB"];
-            fixture.SetTime(new TimeOnly(15, 31, 1));
-            await engine.TickAsync(Token);
-
-            Assert.Equal(0, beforeTheWindow);
-            Assert.Equal(2, eodhd.LiveRequests);
-            Assert.Equal(57.5m, price);
-        }
-
-        [Fact]
         public async Task TheMorningLoadSeedsClosesAndAppliesSplitsAndDividends()
         {
             var fixture = new PlayMoneyFixture();
@@ -166,7 +229,7 @@ namespace TangentAtlas.Brokers.Tests
             var history = new MemoryHistory();
             var http = new HttpClient(new MadeUpEodhd(fixture.Today)) { BaseAddress = new Uri("https://eodhd.example/") };
             var feed = new EodhdFeed(http, "not-a-token");
-            var market = new PlayMoneyMarketOptions { HistoryDays = 7, Seed = 1 };
+            var market = new PlayMoneyMarketOptions { HistoryDays = 7 };
             var loader = new PlayMoneyMarketLoader(fixture.Book, feed, history, market, NullLogger<PlayMoneyMarketLoader>.Instance);
             var before = await fixture.Broker.GetAccountStateAsync(fixture.Connection, fixture.Account, Token);
 
@@ -193,7 +256,7 @@ namespace TangentAtlas.Brokers.Tests
             var history = new MemoryHistory();
             var eodhd = new MadeUpEodhd(fixture.Today) { FailDividends = 1 };
             var feed = new EodhdFeed(new HttpClient(eodhd) { BaseAddress = new Uri("https://eodhd.example/") }, "not-a-token");
-            var market = new PlayMoneyMarketOptions { HistoryDays = 7, Seed = 1 };
+            var market = new PlayMoneyMarketOptions { HistoryDays = 7 };
             var engine = Engine(fixture, new PlayMoneyMarketLoader(fixture.Book, feed, history, market, NullLogger<PlayMoneyMarketLoader>.Instance), history, market);
             var before = await fixture.Broker.GetAccountStateAsync(fixture.Connection, fixture.Account, Token);
 
@@ -214,7 +277,7 @@ namespace TangentAtlas.Brokers.Tests
         private static PlayMoneyPriceEngine Engine(PlayMoneyFixture fixture, PlayMoneyMarketLoader? loader, IPlayMoneyHistory? history, PlayMoneyMarketOptions? market = null, EodhdFeed? feed = null)
         {
             var persistence = new PlayMoneyPersistence(fixture.Book, null, new Lifetime(), NullLogger<PlayMoneyPersistence>.Instance);
-            return new PlayMoneyPriceEngine(fixture.Book, persistence, fixture.Clock, market ?? new PlayMoneyMarketOptions { Seed = 1 }, new PlayMoneyOptions(), loader, feed, history, NullLogger<PlayMoneyPriceEngine>.Instance);
+            return new PlayMoneyPriceEngine(fixture.Book, persistence, fixture.Clock, market ?? new PlayMoneyMarketOptions(), loader, feed, history, NullLogger<PlayMoneyPriceEngine>.Instance);
         }
 
         private static EodhdFeed Feed(MadeUpEodhd eodhd) => new(new HttpClient(eodhd) { BaseAddress = new Uri("https://eodhd.example/") }, "not-a-token");
@@ -253,15 +316,6 @@ namespace TangentAtlas.Brokers.Tests
                 this.Closes.AddRange(closes);
                 return Task.CompletedTask;
             }
-
-            public Task<IReadOnlyDictionary<string, double>> GetDailyVolatilitiesAsync(DateOnly since, CancellationToken cancellationToken) =>
-                Task.FromResult<IReadOnlyDictionary<string, double>>(new Dictionary<string, double>());
-
-            public Task<IReadOnlyDictionary<string, double>> GetDollarVolumesAsync(DateOnly since, CancellationToken cancellationToken) =>
-                Task.FromResult<IReadOnlyDictionary<string, double>>(this.Closes
-                    .Where(c => c.Day >= since && c.Volume is not null)
-                    .GroupBy(c => c.SecurityId)
-                    .ToDictionary(g => g.Key, g => g.Average(c => (double)c.Close * c.Volume!.Value)));
         }
 
         /// <summary>Answers like EODHD, with made-up securities and prices.</summary>
@@ -273,8 +327,20 @@ namespace TangentAtlas.Brokers.Tests
             /// <summary>Gets or sets a value indicating whether a day's closes are out: until they are, EODHD answers with the day before's.</summary>
             public bool ClosesPublished { get; set; } = true;
 
-            /// <summary>Gets how many live price requests were made.</summary>
-            public int LiveRequests { get; private set; }
+            /// <summary>Gets or sets the clock its delayed prices are fifteen minutes behind.</summary>
+            public TimeProvider? Clock { get; set; }
+
+            /// <summary>Gets or sets a value indicating whether price requests are refused (the day's calls are used up).</summary>
+            public bool FailPrices { get; set; }
+
+            /// <summary>Gets or sets a security whose close is never published.</summary>
+            public string? Missing { get; set; }
+
+            /// <summary>Gets when each request for the market's prices was made, in New York.</summary>
+            public List<TimeOnly> PriceRequests { get; } = [];
+
+            /// <summary>Gets how many requests for a day's closes were made.</summary>
+            public int CloseRequests { get; private set; }
 
             /// <summary>Gets how many dividend requests were made.</summary>
             public int DividendRequests { get; private set; }
@@ -291,8 +357,16 @@ namespace TangentAtlas.Brokers.Tests
                 string json;
                 if (url.Contains("real-time/", StringComparison.Ordinal))
                 {
-                    this.LiveRequests++;
-                    json = """[{"code":"PM-AAA.US","close":101},{"code":"PM-BBB.US","close":57.5}]""";
+                    Assert.Contains("ex=US", url, StringComparison.Ordinal);
+                    var now = (this.Clock ?? TimeProvider.System).GetUtcNow();
+                    this.PriceRequests.Add(TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, TimeZoneInfo.FindSystemTimeZoneById("America/New_York")).DateTime));
+                    if (this.FailPrices)
+                    {
+                        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PaymentRequired));
+                    }
+
+                    var asOf = now.AddMinutes(-15).ToUnixTimeSeconds();
+                    json = $$"""[{"code":"PM-AAA.US","timestamp":{{asOf}},"close":101},{"code":"PM-BBB.US","timestamp":{{asOf - 60}},"close":57.5},{"code":"ZZZ.US","timestamp":"NA","close":"NA"}]""";
                 }
                 else if (url.Contains("type=common_stock", StringComparison.Ordinal))
                 {
@@ -312,8 +386,10 @@ namespace TangentAtlas.Brokers.Tests
                 }
                 else
                 {
+                    this.CloseRequests++;
                     day = this.ClosesPublished ? day : DateOnly.Parse(day!, System.Globalization.CultureInfo.InvariantCulture).AddDays(-1).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
                     json = $$"""[{"code":"PM-AAA","date":"{{day}}","close":120.5,"volume":5000000},{"code":"PM-BBB","date":"{{day}}","close":"55.25"},{"code":"ZZZ","date":"{{day}}","close":1}]""";
+                    json = this.Missing is { } missing ? json.Replace(missing, "NONE", StringComparison.Ordinal) : json;
                 }
 
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });

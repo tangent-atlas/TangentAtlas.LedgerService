@@ -24,7 +24,7 @@ namespace TangentAtlas.PlayMoney
     /// One lock guards everything; every operation is short and does no I/O.  Prices and the close come from outside (the price
     /// engine, or a test): <see cref="SetPrice"/> moves a price, and
     /// <see cref="CloseTheDay(DateOnly, IReadOnlyDictionary{string, decimal})"/> settles a day's market-on-close orders at its
-    /// real closes.
+    /// official closes.
     /// </remarks>
     public sealed class PlayMoneyBook : IBroker, IPlayMoneyAccounts
     {
@@ -42,7 +42,6 @@ namespace TangentAtlas.PlayMoney
         private readonly Dictionary<string, Customer> customersById = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Account> accounts = new(StringComparer.Ordinal);
         private readonly Dictionary<string, StoredPreview> previews = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, DateTimeOffset> quoted = new(StringComparer.Ordinal);
         private readonly HashSet<string> changedSecurities = new(StringComparer.Ordinal);
         private readonly HashSet<string> changedPrices = new(StringComparer.Ordinal);
         private readonly HashSet<string> changedCustomers = new(StringComparer.Ordinal);
@@ -63,7 +62,7 @@ namespace TangentAtlas.PlayMoney
             this.zone = TimeZoneInfo.FindSystemTimeZoneById(options.MarketTimeZone);
             this.Limits = new BrokerLimits
             {
-                OrderTypes = new HashSet<BrokerOrderType> { BrokerOrderType.Market, BrokerOrderType.MarketOnClose },
+                OrderTypes = options.TakesMarketOrders ? new HashSet<BrokerOrderType> { BrokerOrderType.Market, BrokerOrderType.MarketOnClose } : new HashSet<BrokerOrderType> { BrokerOrderType.MarketOnClose },
                 Durations = new HashSet<BrokerDuration> { BrokerDuration.Day },
                 MaximumOrdersPerRequest = options.MaximumOrdersPerRequest,
                 MaximumQuotesPerRequest = options.MaximumQuotesPerRequest,
@@ -87,13 +86,13 @@ namespace TangentAtlas.PlayMoney
         /// <summary>Gets the time of day in the market's time zone.</summary>
         public TimeOnly TimeOfDay => this.LocalTime(this.clock.GetUtcNow());
 
-        /// <summary>Gets a value indicating whether prices move now: a trading day, from the simulated open to the close.</summary>
+        /// <summary>Gets a value indicating whether prices move now: a trading day, from the first minute they are read to the last.</summary>
         public bool PricesMove
         {
             get
             {
                 var now = this.clock.GetUtcNow();
-                return this.IsTradingTime(now) && this.LocalTime(now) >= this.options.SimulatedOpen;
+                return this.IsTradingDay(now) && this.LocalTime(now) >= this.options.PricesFrom && !this.HasEnded(this.LocalDate(now));
             }
         }
 
@@ -118,30 +117,40 @@ namespace TangentAtlas.PlayMoney
         /// </summary>
         /// <param name="securityId">The security.</param>
         /// <param name="close">The close.</param>
-        public void SetClose(string securityId, decimal close)
+        /// <param name="day">The day it is from.</param>
+        public void SetClose(string securityId, decimal close, DateOnly day)
         {
             lock (this.gate)
             {
                 if (this.securities.ContainsKey(securityId))
                 {
-                    this.prices[securityId] = new Price(close, close, this.clock.GetUtcNow(), BrokerQuoteKind.Close);
+                    this.prices[securityId] = new Price(close, close, this.CloseTime(day), BrokerQuoteKind.Close);
                     this.changedPrices.Add(securityId);
                 }
             }
         }
 
         /// <summary>
-        /// Moves many prices at once (the price engine's tick).  Prices of securities the Brokerage doesn't list are ignored.  The
-        /// day's prices are not kept in the database: after a restart they start again from the close.
+        /// Moves many prices at once (the price engine's reading).  They are for show and for sizing orders; no market-on-close
+        /// order fills at them.  Prices of securities the Brokerage doesn't list are ignored.  The day's prices are not kept in the database:
+        /// after a restart they start again from the close.  Prices older than the one a security has are ignored: before the
+        /// day's first delayed prices, the feed still answers with the day before's.
         /// </summary>
         /// <param name="lasts">The prices, by security.</param>
-        /// <param name="kind">Where they came from.</param>
-        public void SetPrices(IEnumerable<KeyValuePair<string, decimal>> lasts, BrokerQuoteKind kind)
+        /// <param name="asOf">When they were the market's: a delayed price's own time, not when it was read.</param>
+        public void SetPrices(IEnumerable<KeyValuePair<string, decimal>> lasts, DateTimeOffset asOf)
         {
             ArgumentNullException.ThrowIfNull(lasts);
             lock (this.gate)
             {
-                this.MovePrices(lasts, kind);
+                foreach (var (securityId, last) in lasts)
+                {
+                    var previous = this.prices.GetValueOrDefault(securityId);
+                    if (this.securities.ContainsKey(securityId) && !(previous?.Time > asOf))
+                    {
+                        this.prices[securityId] = new Price(last, previous?.Close, asOf, BrokerQuoteKind.Delayed);
+                    }
+                }
             }
         }
 
@@ -155,36 +164,22 @@ namespace TangentAtlas.PlayMoney
             }
         }
 
-        /// <summary>
-        /// Gets the securities someone cares about now: those held, those in open orders, and those quoted lately.  A real-time
-        /// feed asks only for these.
-        /// </summary>
-        /// <param name="quotedSince">How recently a quote must have been asked for.</param>
-        /// <returns>The securities.</returns>
-        public IReadOnlySet<string> WatchedSecurities(DateTimeOffset quotedSince)
-        {
-            lock (this.gate)
-            {
-                var watched = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var account in this.accounts.Values)
-                {
-                    watched.UnionWith(account.Positions.Keys);
-                    watched.UnionWith(account.Orders.Where(o => o.IsOpen).Select(o => o.SecurityId));
-                }
-
-                watched.UnionWith(this.quoted.Where(q => q.Value >= quotedSince).Select(q => q.Key));
-                return watched;
-            }
-        }
-
         /// <summary>Says whether a day is a trading day (not a weekend or a holiday).</summary>
         /// <param name="day">The day.</param>
         /// <returns>True if it is.</returns>
         public bool IsTradingDay(DateOnly day) => day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) && !this.options.Holidays.Contains(day);
 
-        /// <summary>
-        /// Moves a security's price, now.  Inside the trading day, market orders waiting for a price fill at it.
-        /// </summary>
+        /// <summary>Says whether a day is over: its prices have stopped, so its official close may be read.</summary>
+        /// <param name="day">The day.</param>
+        /// <returns>True once the last minute of its prices has passed.</returns>
+        public bool HasEnded(DateOnly day)
+        {
+            var now = this.clock.GetUtcNow();
+            var today = this.LocalDate(now);
+            return day < today || (day == today && this.LocalTime(now) >= this.On(day, this.options.PricesUntil).AddMinutes(1));
+        }
+
+        /// <summary>Moves a security's price, now.</summary>
         /// <param name="securityId">The security.</param>
         /// <param name="last">The price.</param>
         public void SetPrice(string securityId, decimal last)
@@ -196,13 +191,12 @@ namespace TangentAtlas.PlayMoney
                     throw new ArgumentException($"There is no security {securityId}.", nameof(securityId));
                 }
 
-                this.MovePrices([new KeyValuePair<string, decimal>(securityId, last)], BrokerQuoteKind.Simulated);
+                this.prices[securityId] = new Price(last, this.prices.GetValueOrDefault(securityId)?.Close, this.clock.GetUtcNow(), BrokerQuoteKind.Delayed);
             }
         }
 
         /// <summary>
-        /// Settles the day: each working market-on-close order fills at its security's last price, which becomes the close; every
-        /// other day order still open expires.  Without the real closes (no feed), the made-up last price is the close.
+        /// Settles the day with no feed to give the official closes: each security's last price is its close.
         /// </summary>
         public void CloseTheDay()
         {
@@ -214,24 +208,23 @@ namespace TangentAtlas.PlayMoney
                     this.changedPrices.Add(securityId);
                 }
 
-                this.Settle(this.Today);
+                this.Settle(this.Today, _ => true);
             }
         }
 
         /// <summary>
-        /// Settles a day at its real closes (founder, December 12: market-on-close orders fill at the real close, never at a made-up
-        /// price): each security with a close is priced at it, stamped at the day's close, and the day's orders are settled at
-        /// those prices.  A security with no close that day keeps its last price.
+        /// Settles a day at its official closes (founder, December 12 and 16: orders fill at the official close, never at a price
+        /// read during the day): each security with a close is priced at it, stamped at the day's close, and its orders are
+        /// settled there.  An order whose security has no close yet waits for it until the day itself is past, then expires.
         /// </summary>
         /// <param name="day">The day, in the market's time zone.</param>
-        /// <param name="closes">The day's real closes, by security.</param>
+        /// <param name="closes">The day's official closes, by security.</param>
         public void CloseTheDay(DateOnly day, IReadOnlyDictionary<string, decimal> closes)
         {
             ArgumentNullException.ThrowIfNull(closes);
             lock (this.gate)
             {
-                var local = day.ToDateTime(this.options.MarketClose);
-                var at = new DateTimeOffset(local, this.zone.GetUtcOffset(local));
+                var at = this.CloseTime(day);
                 foreach (var (securityId, close) in closes)
                 {
                     if (close > 0m && this.securities.ContainsKey(securityId))
@@ -241,27 +234,24 @@ namespace TangentAtlas.PlayMoney
                     }
                 }
 
-                this.Settle(day);
+                this.Settle(day, closes.ContainsKey);
             }
         }
 
         /// <summary>
-        /// The earliest day whose close has passed with orders entered on it still open: the day to settle.  A Brokerage that wasn't
-        /// running at the close, or restarted since, settles that day when it next runs, however late, at that day's real closes.
+        /// The earliest day that is over with orders entered on it still open: the day to settle.  A Brokerage that wasn't
+        /// running at the close, or restarted since, settles that day when it next runs, however late, at that day's official closes.
         /// </summary>
         /// <returns>The day, or null when every past day is settled.</returns>
         public DateOnly? UnsettledDay()
         {
             lock (this.gate)
             {
-                var now = this.clock.GetUtcNow();
-                var today = this.LocalDate(now);
-                var afterTheClose = this.LocalTime(now) >= this.options.MarketClose;
                 return this.accounts.Values
                     .SelectMany(account => account.Orders)
-                    .Where(order => order.IsOpen && (order.Type == BrokerOrderType.MarketOnClose || order.Duration == BrokerDuration.Day))
+                    .Where(order => order.IsOpen)
                     .Select(order => this.LocalDate(order.EnteredAt))
-                    .Where(day => day < today || (day == today && afterTheClose))
+                    .Where(this.HasEnded)
                     .Order()
                     .Cast<DateOnly?>()
                     .FirstOrDefault();
@@ -706,9 +696,9 @@ namespace TangentAtlas.PlayMoney
                 {
                     answer = new BrokerCancellation(order.OrderId, order.Status, $"The order is already {order.Status}.");
                 }
-                else if (order.Type == BrokerOrderType.MarketOnClose && this.IsTradingDay(now) && this.LocalTime(now) >= this.options.MarketOnCloseCutoff)
+                else if (this.IsTradingDay(now) && this.LocalTime(now) >= this.On(this.LocalDate(now), this.options.MarketOnCloseCutoff))
                 {
-                    answer = new BrokerCancellation(order.OrderId, order.Status, Invariant($"Market-on-close orders can't be cancelled after {this.options.MarketOnCloseCutoff:h:mm tt}."));
+                    answer = new BrokerCancellation(order.OrderId, order.Status, Invariant($"Market-on-close orders can't be cancelled after {this.On(this.LocalDate(now), this.options.MarketOnCloseCutoff):h:mm tt}."));
                 }
                 else
                 {
@@ -755,15 +745,6 @@ namespace TangentAtlas.PlayMoney
                 if (securityIds.Count > this.options.MaximumQuotesPerRequest)
                 {
                     throw Refused(Invariant($"At most {this.options.MaximumQuotesPerRequest} securities a request."));
-                }
-
-                var now = this.clock.GetUtcNow();
-                foreach (var id in securityIds)
-                {
-                    if (this.securities.ContainsKey(id))
-                    {
-                        this.quoted[id] = now;
-                    }
                 }
 
                 IReadOnlyList<BrokerQuote> found = securityIds
@@ -884,9 +865,9 @@ namespace TangentAtlas.PlayMoney
                 order.FillPartly = true;
             }
 
-            if (order.IsOpen && order.Type == BrokerOrderType.Market && this.LocalTime(now) >= this.options.SimulatedOpen && this.prices.TryGetValue(order.SecurityId, out var price))
+            if (order.IsOpen && order.Type == BrokerOrderType.Market)
             {
-                this.Fill(account, order, order.FillPartly ? Math.Floor(order.Quantity / 2) : order.Quantity, price.Last, now);
+                this.Fill(account, order, order.FillPartly ? Math.Floor(order.Quantity / 2) : order.Quantity, this.prices[order.SecurityId].Last, now);
                 if (order.IsOpen)
                 {
                     order.Status = BrokerOrderStatus.Expired;
@@ -931,13 +912,9 @@ namespace TangentAtlas.PlayMoney
             {
                 refusals.Add("The market is closed today.");
             }
-            else if (this.LocalTime(now) >= this.options.MarketClose)
+            else if (this.LocalTime(now) >= this.On(this.LocalDate(now), this.options.MarketOnCloseCutoff))
             {
-                refusals.Add(Invariant($"The market closed at {this.options.MarketClose:h:mm tt}."));
-            }
-            else if (request.Type == BrokerOrderType.MarketOnClose && this.LocalTime(now) >= this.options.MarketOnCloseCutoff)
-            {
-                refusals.Add(Invariant($"Market-on-close orders are taken until {this.options.MarketOnCloseCutoff:h:mm tt}."));
+                refusals.Add(Invariant($"Market-on-close orders are taken until {this.On(this.LocalDate(now), this.options.MarketOnCloseCutoff):h:mm tt}."));
             }
 
             if (!this.prices.TryGetValue(request.SecurityId, out var price))
@@ -972,9 +949,10 @@ namespace TangentAtlas.PlayMoney
             return refusals;
         }
 
-        private void Settle(DateOnly day)
+        private void Settle(DateOnly day, Func<string, bool> hasClose)
         {
             var now = this.clock.GetUtcNow();
+            var isPast = day < this.LocalDate(now);
             foreach (var account in this.accounts.Values)
             {
                 // Sales first, so their proceeds can pay for the purchases (unless the strict setting says not); a purchase
@@ -983,25 +961,34 @@ namespace TangentAtlas.PlayMoney
                 var proceeds = 0m;
                 foreach (var order in account.Orders.Where(o => o.IsOpen && this.LocalDate(o.EnteredAt) <= day).OrderBy(o => o.Side == BrokerSide.Buy ? 1 : 0).ToList())
                 {
-                    if (order.Type == BrokerOrderType.MarketOnClose && this.prices.TryGetValue(order.SecurityId, out var price))
+                    if (!hasClose(order.SecurityId) || !this.prices.TryGetValue(order.SecurityId, out var price))
                     {
-                        var quantity = order.FillPartly ? Math.Floor(order.Quantity / 2) : order.Quantity;
-                        var available = account.Cash + account.MarginLimit - (this.options.SpendSameDayProceeds ? 0m : proceeds);
-                        if (order.Side == BrokerSide.Buy && quantity * price.Last > available)
+                        if (isPast)
                         {
-                            order.Status = BrokerOrderStatus.Rejected;
-                            order.Reason = Invariant($"Buying {quantity} {this.Symbol(order.SecurityId)} at the close costs {quantity * price.Last:0.00}, but {available:0.00} is available{(account.IsMargin ? ", with the margin limit" : string.Empty)}.");
+                            order.Status = BrokerOrderStatus.Expired;
+                            order.Reason = $"There was no official close for {this.Symbol(order.SecurityId)} on {day:yyyy-MM-dd}.";
                             this.changedOrders.Add(order);
                         }
-                        else if (quantity > 0)
-                        {
-                            var before = account.Cash;
-                            this.Fill(account, order, quantity, price.Last, now);
-                            proceeds += Math.Max(0m, account.Cash - before);
-                        }
+
+                        continue;
                     }
 
-                    if (order.IsOpen && order.Duration == BrokerDuration.Day)
+                    var quantity = order.FillPartly ? Math.Floor(order.Quantity / 2) : order.Quantity;
+                    var available = account.Cash + account.MarginLimit - (this.options.SpendSameDayProceeds ? 0m : proceeds);
+                    if (order.Side == BrokerSide.Buy && quantity * price.Last > available)
+                    {
+                        order.Status = BrokerOrderStatus.Rejected;
+                        order.Reason = Invariant($"Buying {quantity} {this.Symbol(order.SecurityId)} at the close costs {quantity * price.Last:0.00}, but {available:0.00} is available{(account.IsMargin ? ", with the margin limit" : string.Empty)}.");
+                        this.changedOrders.Add(order);
+                    }
+                    else if (quantity > 0)
+                    {
+                        var before = account.Cash;
+                        this.Fill(account, order, quantity, price.Last, now);
+                        proceeds += Math.Max(0m, account.Cash - before);
+                    }
+
+                    if (order.IsOpen)
                     {
                         order.Status = BrokerOrderStatus.Expired;
                         this.changedOrders.Add(order);
@@ -1124,32 +1111,6 @@ namespace TangentAtlas.PlayMoney
             return new BrokerQuote(securityId, price.Last, price.Close, null, null, price.Time, price.Kind);
         }
 
-        private void MovePrices(IEnumerable<KeyValuePair<string, decimal>> lasts, BrokerQuoteKind kind)
-        {
-            var now = this.clock.GetUtcNow();
-            var moved = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var (securityId, last) in lasts)
-            {
-                if (this.securities.ContainsKey(securityId))
-                {
-                    this.prices.TryGetValue(securityId, out var previous);
-                    this.prices[securityId] = new Price(last, previous?.Close, now, kind);
-                    moved.Add(securityId);
-                }
-            }
-
-            if (moved.Count > 0 && this.IsTradingTime(now) && this.LocalTime(now) >= this.options.SimulatedOpen)
-            {
-                foreach (var account in this.accounts.Values)
-                {
-                    foreach (var order in account.Orders.Where(o => o.IsOpen && o.Type == BrokerOrderType.Market && moved.Contains(o.SecurityId)).ToList())
-                    {
-                        this.Fill(account, order, order.Quantity, this.prices[order.SecurityId].Last, now);
-                    }
-                }
-            }
-        }
-
         private string Symbol(string securityId) => this.securities.TryGetValue(securityId, out var security) ? security.Symbol : securityId;
 
         private string NextId(string prefix) => Invariant($"{prefix}-{++this.sequence:D6}");
@@ -1164,9 +1125,17 @@ namespace TangentAtlas.PlayMoney
             return day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) && !this.options.Holidays.Contains(day);
         }
 
-        private bool IsTradingTime(DateTimeOffset time) => this.IsTradingDay(time) && this.LocalTime(time) < this.options.MarketClose;
+        private DateTimeOffset CloseTime(DateOnly day)
+        {
+            var local = day.ToDateTime(this.On(day, this.options.MarketClose));
+            return new DateTimeOffset(local, this.zone.GetUtcOffset(local));
+        }
 
-        private sealed record Price(decimal Last, decimal? Close, DateTimeOffset Time, BrokerQuoteKind Kind = BrokerQuoteKind.Simulated);
+        /// <summary>A time of day near the close, on a day: as much earlier as that day's close is.</summary>
+        private TimeOnly On(DateOnly day, TimeOnly time) =>
+            this.options.EarlyCloses.Contains(day) ? time.Add(this.options.EarlyClose - this.options.MarketClose) : time;
+
+        private sealed record Price(decimal Last, decimal? Close, DateTimeOffset Time, BrokerQuoteKind Kind);
 
         private sealed class Customer(string id, string key)
         {

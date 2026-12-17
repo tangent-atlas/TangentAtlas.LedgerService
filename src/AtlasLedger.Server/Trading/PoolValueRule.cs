@@ -16,7 +16,7 @@ namespace AtlasLedger.Server.Trading
     /// Values a pool in one of its traded currencies: everything its accounts hold in that currency, at the latest market
     /// prices, whatever their time: on a weekend, or after a restart, last night's close (founder, December 12).  Only while a
     /// security held in a tradable account has no market price at all does the currency wait, with no value.  A value from
-    /// prices older than the current market day is marked not current, and nothing in the currency trades on it.
+    /// prices older than the current market day, or stale while the window is open, is marked not current, and nothing in the currency trades on it.
     /// </summary>
     [Name("Trading.PoolValue")]
     public sealed class PoolValueRule : Rule
@@ -31,17 +31,20 @@ namespace AtlasLedger.Server.Trading
             Held(currency, members, positions, prices, DateTimeOffset.MinValue);
 
         /// <summary>
-        /// The securities held in a pool's tradable accounts in a currency whose market price isn't from the current market day
-        /// (none at all included): on a market day before its first quote, last night's close.
+        /// The securities held in a pool's tradable accounts in a currency whose market price is too old to trade on (none at all
+        /// included): on a market day before its first quote, last night's close.
         /// </summary>
         /// <param name="currency">The currency.</param>
         /// <param name="members">The pool's accounts.</param>
         /// <param name="positions">The holdings in the currency.</param>
         /// <param name="prices">The prices in the currency.</param>
-        /// <param name="tradingDay">The day, in New York: the current market day is it, or the last before it.</param>
-        /// <returns>The assets without a quote from the current market day.</returns>
-        public static IReadOnlyList<Guid> StaleOf(string currency, IEnumerable<PoolMember> members, IEnumerable<PositionState> positions, IEnumerable<EffectivePrice> prices, DateOnly tradingDay) =>
-            Held(currency, members, positions, prices, TradingWindow.StartOf(TradingWindow.MarketDayOf(tradingDay)));
+        /// <param name="window">The trading window.</param>
+        /// <returns>The assets without a quote recent enough.</returns>
+        public static IReadOnlyList<Guid> StaleOf(string currency, IEnumerable<PoolMember> members, IEnumerable<PositionState> positions, IEnumerable<EffectivePrice> prices, TradingWindowFact window)
+        {
+            ArgumentNullException.ThrowIfNull(window);
+            return Held(currency, members, positions, prices, window.QuotesSince);
+        }
 
         /// <inheritdoc/>
         public override void Define()
@@ -65,7 +68,7 @@ namespace AtlasLedger.Server.Trading
                 .Having(() => waiting.Count == 0);
 
             this.Then()
-                .Yield(_ => new PoolValue(trading.PortfolioId, trading.Currency, values.Where(value => members.Any(member => member.AccountId == value.AccountId)).Sum(value => value.Value), StaleOf(trading.Currency, members, positions, prices, window.TradingDay).Count == 0));
+                .Yield(_ => new PoolValue(trading.PortfolioId, trading.Currency, values.Where(value => members.Any(member => member.AccountId == value.AccountId)).Sum(value => value.Value), StaleOf(trading.Currency, members, positions, prices, window).Count == 0));
         }
 
         private static Guid[] Held(string currency, IEnumerable<PoolMember> members, IEnumerable<PositionState> positions, IEnumerable<EffectivePrice> prices, DateTimeOffset since)

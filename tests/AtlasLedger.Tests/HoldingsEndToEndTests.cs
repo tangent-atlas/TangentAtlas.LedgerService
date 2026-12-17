@@ -212,13 +212,13 @@ namespace AtlasLedger.Tests
             var cancellationToken = TestContext.Current.CancellationToken;
             var tool = new LedgerApiClient(this.server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
-            var start = new DateOnly(2026, 12, 31);
+            var start = new DateOnly(2026, 12, 1);     // a past day, since holdings count only what has settled by now
             await tool.SetServiceAsync("rules", isOn: true, cancellationToken: cancellationToken);
             await tool.ApplyAsync(tenantId, ForwardTestHousehold.Reference(start), cancellationToken);
             await tool.ApplyAsync(tenantId, ForwardTestHousehold.Weights(), cancellationToken);
             await tool.CommitTransactionsAsync(tenantId, ForwardTestHousehold.Deposits(start, 1_000_000m), cancellationToken);
 
-            var holdings = await WaitForAsync(tool, tenantId, found => found.Accounts.Count == 3, cancellationToken);
+            var holdings = await WaitForAsync(tool, tenantId, found => found.Accounts.Count == 3 && found.Holdings.Count(holding => holding.AssetId == Joe10Account.CashIdOf(CurrencyCode.PlayMoney)) == 3, cancellationToken);
             var playMoney = Joe10Account.CashIdOf(CurrencyCode.PlayMoney);
             foreach (var member in ForwardTestHousehold.Members)
             {

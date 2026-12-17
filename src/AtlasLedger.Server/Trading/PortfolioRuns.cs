@@ -1,4 +1,4 @@
-// <copyright file="PortfolioRuns.cs" company="Tangent Atlas">
+﻿// <copyright file="PortfolioRuns.cs" company="Tangent Atlas">
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
@@ -153,7 +153,16 @@ namespace AtlasLedger.Server.Trading
 
                 run.Outcome = PortfolioRunOutcome.Decided;
                 recorded.Add((run, last?.RowVersion));
-                foreach (var group in due.GroupBy(allocation => new OrderKey(allocation.AccountId, allocation.AssetId, allocation.Side)).OrderBy(group => group.Key.AccountId).ThenBy(group => group.Key.AssetId).ThenBy(group => group.Key.Side))
+
+                // Sent in this order, and a broker fills purchases in the order they arrive: sales first, whose proceeds pay for the
+                // purchases; then purchases from the largest to the smallest in money, so if the market moves more than the band and
+                // the cash runs short, only the smallest are refused, and the band takes them up later (founder, December 17).
+                var groups = due.GroupBy(allocation => new OrderKey(allocation.AccountId, allocation.AssetId, allocation.Side))
+                    .OrderBy(group => group.Key.AccountId)
+                    .ThenBy(group => group.Key.Side == OrderSide.Sell ? 0 : 1)
+                    .ThenByDescending(group => group.Sum(allocation => allocation.Unplaced) * group.First().Unit)
+                    .ThenBy(group => group.Key.AssetId);
+                foreach (var group in groups)
                 {
                     var orderId = group.Key.OrderIdOn(day);
                     if (orders.ContainsKey(orderId))

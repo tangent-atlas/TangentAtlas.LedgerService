@@ -79,6 +79,31 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
+        public async Task PurchasesFillInTheOrderTheyArriveAndOnlyThoseTheCashCantCoverAreRejected()
+        {
+            // The ledger sends its purchases largest first (founder, December 17).  10,000 in cash: 120 BBB at 50 (6,000) and
+            // then 38 AAA at 100 (3,800) fit when sent; BBB closes at 52, so the first costs 6,240 and the second no longer fits.
+            var fixture = new PlayMoneyFixture();
+            var larger = new BrokerOrderRequest("larger", fixture.Other.Id, BrokerSide.Buy, 120m, BrokerOrderType.MarketOnClose);
+            var smaller = new BrokerOrderRequest("smaller", fixture.Held.Id, BrokerSide.Buy, 38m, BrokerOrderType.MarketOnClose);
+            var placed = new System.Collections.Generic.List<string>();
+            foreach (var request in new[] { larger, smaller })
+            {
+                var previews = await fixture.Book.PreviewAsync(fixture.Connection, fixture.Account, [request], Token);
+                Assert.True(previews.Single().IsAccepted, string.Join(" ", previews.Single().Refusals));
+                placed.Add((await fixture.Book.PlaceAsync(fixture.Connection, fixture.Account, previews, Token)).Single().OrderId!);
+            }
+
+            fixture.Book.SetPrice(fixture.Other.Id, 52m);
+            fixture.Book.CloseTheDay();
+            var orders = (await fixture.Book.GetOrdersAsync(fixture.Connection, fixture.Account, BrokerDateRange.Of(fixture.Today), null, Token)).Items;
+
+            Assert.Equal(BrokerOrderStatus.Filled, orders.Single(o => o.OrderId == placed[0]).Status);
+            Assert.Equal(BrokerOrderStatus.Rejected, orders.Single(o => o.OrderId == placed[1]).Status);
+            Assert.Equal(fixture.StartingCash - 6_240m, (await fixture.Book.GetAccountStateAsync(fixture.Connection, fixture.Account, Token)).Cash);
+        }
+
+        [Fact]
         public async Task AMarginAccountBorrowsUpToItsLimitAndNoFurther()
         {
             var fixture = new PlayMoneyFixture();

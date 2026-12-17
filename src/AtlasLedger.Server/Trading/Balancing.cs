@@ -42,8 +42,8 @@ namespace AtlasLedger.Server.Trading
             var positionList = positions.Where(position => position.AssetId == target.AssetId).ToArray();
             var held = positionList.Sum(position => position.Quantity);
             var tradingHeld = positionList.Where(position => position.AccountId == trading.AccountId).Sum(position => position.Quantity);
-            var targetShares = WholeShares.Round(target.Fraction * poolValue / unit);
-            var quantity = targetShares - held;
+            var quantity = WholeShares.Trade((target.Fraction * poolValue / unit) - held, held, target.Band);
+            var targetShares = held + quantity;
             var unreachable = 0m;
             if (quantity < 0m && -quantity > Math.Max(0m, tradingHeld))
             {

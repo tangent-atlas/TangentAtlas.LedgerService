@@ -277,18 +277,7 @@ namespace AtlasLedger.Server
                     throw new InvalidOperationException($"{IdentityProviderOptions.SectionName}:Authority is set but {IdentityProviderOptions.SectionName}:Audiences is empty: name the Ledger API registration's client ID.");
                 }
 
-                // On a developer's computer the website needn't sign anyone in (founder, December 15): its requests, and only
-                // those without a token from this computer, act as the ledger's one person.  Development only.
-                var authentication = builder.Services.AddAuthentication(builder.Environment.IsDevelopment() ? LocalPersonAuthentication.SelectorName : JwtBearerDefaults.AuthenticationScheme);
-                if (builder.Environment.IsDevelopment())
-                {
-                    authentication
-                        .AddScheme<AuthenticationSchemeOptions, LocalPersonAuthentication>(LocalPersonAuthentication.SchemeName, null)
-                        .AddPolicyScheme(LocalPersonAuthentication.SelectorName, null, options => options.ForwardDefaultSelector = context =>
-                            LocalPersonAuthentication.IsAsked(context.Request) ? LocalPersonAuthentication.SchemeName : JwtBearerDefaults.AuthenticationScheme);
-                }
-
-                authentication
+                builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                     .AddJwtBearer(options =>
                     {
                         options.Authority = identityProvider.Authority;

@@ -230,6 +230,15 @@ namespace AtlasLedger.Server
                 builder.Services.AddHostedService<Market.Archive.ArchiveService>();
             }
 
+            // The forward test's record (founder, December 17, 2026): its accounts written after each close to a blob container
+            // its GitHub job reads.  Off until ForwardTest:ContainerUri is set (TangentAtlas.Platform's Deploy-ForwardTestStorage.ps1).
+            builder.Services.Configure<ForwardTest.ForwardTestOptions>(configuration.GetSection(ForwardTest.ForwardTestOptions.SectionName));
+            if (configuration.GetSection(ForwardTest.ForwardTestOptions.SectionName).Get<ForwardTest.ForwardTestOptions>()?.ContainerUri is { } forwardTestContainer)
+            {
+                builder.Services.AddSingleton<ForwardTest.IForwardTestSink>(new ForwardTest.BlobForwardTestSink(forwardTestContainer));
+                builder.Services.AddHostedService<ForwardTest.ForwardTestRecorder>();
+            }
+
             builder.Services.AddHostedService<SecurityListService>();
 
             // Brokers: the order router sends broker orders and records the brokers' answers, while its switch is on.  Each

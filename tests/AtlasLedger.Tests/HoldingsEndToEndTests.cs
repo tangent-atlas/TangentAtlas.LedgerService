@@ -5,6 +5,7 @@
 namespace AtlasLedger.Tests
 {
     extern alias client;
+    extern alias server;
 
     using System;
     using System.Collections.Generic;
@@ -229,6 +230,51 @@ namespace AtlasLedger.Tests
             Assert.Equal([("TA500", 20, 0.18m), ("TA500Q", 100, 0.18m)], indexes.OrderBy(index => index.Companies).Select(index => (index.IndexCode, index.Companies, index.VolatilityTarget)));
             var alerts = await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken);
             Assert.DoesNotContain(alerts, alert => alert.Rule.StartsWith("PortfolioTree", StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// The forward test's record (founder, December 17, 2026): a tenant's published snapshot is written as the day's file
+        /// and latest.json, once per snapshot, and reads back as JSON naming its accounts.
+        /// </summary>
+        [Fact]
+        public async Task TheForwardTestRecorderWritesEachNewSnapshotOnce()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var tool = new LedgerApiClient(this.server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            var state = ReadState();
+            await tool.SetServiceAsync("rules", isOn: true, cancellationToken: cancellationToken);
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
+            await tool.CommitTransactionsAsync(tenantId, Joe10Account.History(state, 1_000_000m), cancellationToken);
+            await WaitForAsync(tool, tenantId, found => found.Accounts.Count == 1, cancellationToken);
+
+            var sink = new MemorySink();
+            var options = Microsoft.Extensions.Options.Options.Create(new server::AtlasLedger.Server.ForwardTest.ForwardTestOptions { TenantIds = [tenantId] });
+            var store = (server::AtlasLedger.Server.Holdings.HoldingsStore)this.server.Services.GetService(typeof(server::AtlasLedger.Server.Holdings.HoldingsStore))!;
+            var recorder = new server::AtlasLedger.Server.ForwardTest.ForwardTestRecorder(store, sink, options, TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<server::AtlasLedger.Server.ForwardTest.ForwardTestRecorder>.Instance);
+
+            var first = await recorder.WriteAsync(cancellationToken);
+            var files = sink.Files.Keys.Order(StringComparer.Ordinal).ToArray();
+
+            Assert.Equal(1, first);
+            Assert.Equal(2, files.Length);
+            Assert.Contains($"{tenantId}/latest.json", files);
+            using var record = System.Text.Json.JsonDocument.Parse(sink.Files[$"{tenantId}/latest.json"]);
+            Assert.Equal(tenantId, record.RootElement.GetProperty("tenantId").GetGuid());
+            Assert.Contains(record.RootElement.GetProperty("accounts").EnumerateArray(), account => account.GetRawText().Contains(Joe10Account.AccountId.ToString(), StringComparison.OrdinalIgnoreCase));
+            if (store.Find(tenantId)!.AsOf == record.RootElement.GetProperty("asOf").GetDateTimeOffset())
+            {
+                Assert.Equal(0, await recorder.WriteAsync(cancellationToken));   // nothing newer: nothing written
+            }
+        }
+
+        [Fact]
+        public void TheForwardTestRecordIsNamedForTheMarketDayItCloses()
+        {
+            // 11:00 pm and 1:00 am the next morning in New York both belong to December 31; 10:00 am is January 4's.
+            Assert.Equal(new DateOnly(2026, 12, 31), server::AtlasLedger.Server.ForwardTest.ForwardTestRecorder.DayOf(new DateTimeOffset(2027, 1, 1, 4, 0, 0, TimeSpan.Zero)));
+            Assert.Equal(new DateOnly(2026, 12, 31), server::AtlasLedger.Server.ForwardTest.ForwardTestRecorder.DayOf(new DateTimeOffset(2027, 1, 1, 6, 0, 0, TimeSpan.Zero)));
+            Assert.Equal(new DateOnly(2027, 1, 4), server::AtlasLedger.Server.ForwardTest.ForwardTestRecorder.DayOf(new DateTimeOffset(2027, 1, 4, 15, 0, 0, TimeSpan.Zero)));
         }
 
         [Fact]
@@ -611,6 +657,17 @@ namespace AtlasLedger.Tests
                 }
 
                 await Task.Delay(100, cancellationToken);
+            }
+        }
+
+        private sealed class MemorySink : server::AtlasLedger.Server.ForwardTest.IForwardTestSink
+        {
+            public Dictionary<string, string> Files { get; } = [];
+
+            public Task WriteAsync(string name, string json, CancellationToken cancellationToken)
+            {
+                this.Files[name] = json;
+                return Task.CompletedTask;
             }
         }
     }

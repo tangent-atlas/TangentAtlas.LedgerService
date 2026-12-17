@@ -166,5 +166,16 @@ namespace AtlasLedger.Server.Market.Archive
         /// <param name="cancellationToken">Cancels the read.</param>
         /// <returns>The days.</returns>
         Task<IReadOnlySet<DateOnly>> ReadAnsweredDaysAsync(string endpoint, DateOnly from, DateOnly through, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// When an endpoint's bulk file for a day was last answered: the archive read as of then gives that day's rows as the
+        /// file gave them, whatever a listing's history fetched later says of the same day (the vendor restates past volume for
+        /// later splits).
+        /// </summary>
+        /// <param name="endpoint">The endpoint and its kind ("eod-bulk-last-day").</param>
+        /// <param name="day">The market day.</param>
+        /// <param name="cancellationToken">Cancels the read.</param>
+        /// <returns>The time, or null if none was answered.</returns>
+        Task<DateTimeOffset?> ReadAnsweredAtAsync(string endpoint, DateOnly day, CancellationToken cancellationToken);
     }
 }

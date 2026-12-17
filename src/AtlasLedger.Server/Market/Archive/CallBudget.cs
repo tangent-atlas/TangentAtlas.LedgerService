@@ -5,6 +5,7 @@
 namespace AtlasLedger.Server.Market.Archive
 {
     using System;
+    using System.Threading;
 
     /// <summary>
     /// The API calls a run may spend (EODHD's plan allows a number a day).  The writer asks before each request and stops,
@@ -12,6 +13,8 @@ namespace AtlasLedger.Server.Market.Archive
     /// </summary>
     public sealed class CallBudget
     {
+        private int spent;
+
         /// <summary>
         /// Initializes a new instance of the <see cref="CallBudget"/> class.
         /// </summary>
@@ -26,7 +29,7 @@ namespace AtlasLedger.Server.Market.Archive
         public int Limit { get; }
 
         /// <summary>Gets the calls spent so far.</summary>
-        public int Spent { get; private set; }
+        public int Spent => Volatile.Read(ref this.spent);
 
         /// <summary>Gets the calls left.</summary>
         public int Remaining => this.Limit - this.Spent;
@@ -38,6 +41,6 @@ namespace AtlasLedger.Server.Market.Archive
 
         /// <summary>Counts calls spent.</summary>
         /// <param name="calls">The calls the vendor counted.</param>
-        public void Spend(int calls) => this.Spent += calls;
+        public void Spend(int calls) => Interlocked.Add(ref this.spent, calls);
     }
 }

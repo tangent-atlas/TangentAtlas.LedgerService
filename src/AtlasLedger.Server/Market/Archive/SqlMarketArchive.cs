@@ -281,6 +281,24 @@ namespace AtlasLedger.Server.Market.Archive
                 this.RetryDelay,
                 cancellationToken);
 
+        /// <inheritdoc/>
+        public Task<DateTimeOffset?> ReadAnsweredAtAsync(string endpoint, DateOnly day, CancellationToken cancellationToken) =>
+            SqlRankingStore.WithRetriesAsync(
+                async () =>
+                {
+                    await using var connection = await this.OpenAsync(cancellationToken).ConfigureAwait(false);
+                    await using var command = new SqlCommand(
+                        "SELECT MAX(FetchedAt) FROM eodhd.[Fetch] WHERE Endpoint = @endpoint AND Outcome = @answered AND [Day] = @from;",
+                        connection);
+                    command.Parameters.Add("@endpoint", SqlDbType.NVarChar, 48).Value = endpoint;
+                    command.Parameters.Add("@answered", SqlDbType.Int).Value = (int)ArchiveFetchOutcome.Answered;
+                    Range(command.Parameters, day, null);
+                    await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) && !reader.IsDBNull(0) ? Instant(reader, 0) : (DateTimeOffset?)null;
+                },
+                this.RetryDelay,
+                cancellationToken);
+
         private static object Date(DateOnly? day) => day is { } value ? value.ToDateTime(TimeOnly.MinValue) : DBNull.Value;
 
         private static DateOnly Day(SqlDataReader reader, int ordinal) => DateOnly.FromDateTime(reader.GetDateTime(ordinal));

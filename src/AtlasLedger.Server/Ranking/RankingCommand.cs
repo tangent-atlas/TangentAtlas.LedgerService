@@ -11,12 +11,16 @@ namespace AtlasLedger.Server.Ranking
     using System.Net.Http;
     using System.Threading;
     using System.Threading.Tasks;
+    using AtlasLedger.Model;
     using AtlasLedger.Server.Market;
+    using AtlasLedger.Server.Market.Archive;
     using Microsoft.Extensions.Configuration;
 
     /// <summary>
-    /// The <c>rank</c> command: builds rankings from the vendor and prints them, to check the method against what is known
-    /// (the forward test's rankings), and keeps them when asked.
+    /// The <c>rank</c> command: builds rankings and prints them, to check the method against what is known (the forward
+    /// test's rankings), and keeps them when asked.  Every input is read from the market archive
+    /// (<see cref="ArchiveRankingSource"/>); what it lacks is fetched into it first, within <c>--budget</c> (default
+    /// 60,000 calls), so a ranking run again reads exactly what it read the first time.
     /// <list type="bullet">
     /// <item><c>rank</c>: the latest ranking day's top 25.</item>
     /// <item><c>rank --date 2026-09-11 --top 100</c>: one day's ranking (any day; the ranking days are the second Fridays).</item>
@@ -30,10 +34,12 @@ namespace AtlasLedger.Server.Ranking
     /// <item><c>--quality true</c> with either: also rank each day's 200 largest by profitability (TA500Q,
     /// <see cref="QualityRules"/>) from the SEC's company facts, kept with EODHD's answers (source SEC); with
     /// <c>--store true</c> its top 150 are kept too, under TA500Q.</item>
-    /// <item><c>--offline true</c>: read only EODHD's answers kept, whatever their age, and never ask EODHD (a request not kept
-    /// stops the run): a past day ranked again at no cost in API calls.  No token is needed.  The SEC, which is free, is
+    /// <item><c>--offline true</c>: read only what the archive keeps and never ask EODHD (an input not kept stops the run and
+    /// is named): a past day ranked again at no cost in API calls.  No token is needed.  The SEC, which is free, is
     /// still asked for company facts not kept; <c>--sec-offline true</c> reads only kept ones too.</item>
-    /// <item><c>--answers FOLDER</c> and <c>--sec-answers FOLDER</c>: read (and keep) the answers in folders in the forward
+    /// <item><c>--source vendor</c>: ask EODHD directly instead, its answers kept in <c>market.VendorAnswer</c> (the way
+    /// rankings were built before the archive; <c>--fresh true</c> asks again for answers kept).</item>
+    /// <item><c>--answers FOLDER</c> (the vendor asked directly, as <c>--source vendor</c>) and <c>--sec-answers FOLDER</c>: read (and keep) the answers in folders in the forward
     /// test's format (<see cref="FolderVendorAnswerStore"/>) instead of the database: the forward test's own answers for a
     /// day, for the parity check.</item>
     /// </list>
@@ -47,6 +53,12 @@ namespace AtlasLedger.Server.Ranking
 
         /// <summary>The companies kept of each ranking: enough for the dial's 100 with restrictions and the next to fill.</summary>
         public const int Keep = 150;
+
+        /// <summary>The EODHD calls a run may spend fetching what the archive lacks, unless <c>--budget</c> says otherwise.</summary>
+        public const int DefaultBudget = 60_000;
+
+        /// <summary>The first day of each company's bars the archive is filled from (the market archive's own default).</summary>
+        public static readonly DateOnly HistoryFrom = new(2019, 1, 1);
 
         /// <summary>A ranking as kept: its leading companies.</summary>
         /// <param name="ranking">The ranking.</param>
@@ -117,16 +129,53 @@ namespace AtlasLedger.Server.Ranking
                 EodhdApiToken = configuration["MarketHistory:EodhdApiToken"] is { Length: > 0 } token ? token : configuration["EODHD_API_TOKEN"],
             };
             var top = int.Parse(configuration["top"] ?? "25", CultureInfo.InvariantCulture);
-            using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
+            using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(180) };
             httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("TangentAtlas-Ledger/1.0");
-            var database = configuration.GetConnectionString("Ledger") is { Length: > 0 } connection ? new SqlVendorAnswerStore(connection) : null;
+            var connectionString = configuration.GetConnectionString("Ledger");
+            var database = connectionString is { Length: > 0 } connection ? new SqlVendorAnswerStore(connection) : null;
             var offline = IsOn(configuration, "offline");
-            var source = new EodhdRankingSource(httpClient, options)
+            var useVendor = string.Equals(configuration["source"], "vendor", StringComparison.OrdinalIgnoreCase) || configuration["answers"] is { Length: > 0 };
+            EodhdRankingSource? vendor = null;
+            ArchiveWriter? writer = null;
+            IRankingSource source;
+            if (useVendor)
             {
-                Answers = configuration["answers"] is { Length: > 0 } folder ? new FolderVendorAnswerStore(folder, EodhdRankingSource.StoreSource) : database,
-                Fresh = IsOn(configuration, "fresh"),
-                Offline = offline,
-            };
+                // The vendor asked directly, its answers kept in market.VendorAnswer or a folder: the forward test's parity
+                // check reads its own answers this way.
+                vendor = new EodhdRankingSource(httpClient, options)
+                {
+                    Answers = configuration["answers"] is { Length: > 0 } folder ? new FolderVendorAnswerStore(folder, EodhdRankingSource.StoreSource) : database,
+                    Fresh = IsOn(configuration, "fresh"),
+                    Offline = offline,
+                };
+                source = vendor;
+            }
+            else
+            {
+                // The market archive: every input read from it, what it lacks fetched into it first (none offline).
+                if (connectionString is not { Length: > 0 })
+                {
+                    throw new InvalidOperationException("The ranking reads the market archive in the ledger's database: pass --ConnectionStrings:Ledger (tools\\Show-Ranking.ps1 does), or --source vendor.");
+                }
+
+                var archive = new SqlMarketArchive(connectionString);
+                if (!offline)
+                {
+                    if (string.IsNullOrEmpty(options.EodhdApiToken))
+                    {
+                        throw new InvalidOperationException("No EODHD token to fetch what the archive lacks: set EODHD_API_TOKEN (tools\\Show-Ranking.ps1 does), or rank with --offline true from what it keeps.");
+                    }
+
+                    var budget = new CallBudget(int.Parse(configuration["budget"] ?? DefaultBudget.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture));
+                    writer = new ArchiveWriter(archive, new EodhdArchiveFeed(httpClient, options), budget);
+                }
+
+                var days = RankingDaysOf(configuration, DateOnly.FromDateTime(DateTime.Today));
+                var latest = MarketCalendar.LatestClosedDay(DateTimeOffset.UtcNow, new MarketHistoryOptions().ClosesPublishedAfter);
+                var historyFrom = RankingRules.SeasoningDate(days[0]) < HistoryFrom ? RankingRules.SeasoningDate(days[0]) : HistoryFrom;
+                source = new ArchiveRankingSource(archive, writer, historyFrom, days[^1], latest);
+            }
+
             using var secClient = EdgarSharesSource.CreateHttpClient();
             var quality = IsOn(configuration, "quality")
                 ? new SecCompanyFactsSource(secClient)
@@ -147,14 +196,43 @@ namespace AtlasLedger.Server.Ranking
             }
             finally
             {
-                var usage = source.Usage();
                 Console.WriteLine();
-                Console.WriteLine($"EODHD: {usage.Sum(row => row.Requests):N0} requests, {usage.Sum(row => row.Calls):N0} API calls ({string.Join(", ", usage.Select(row => $"{row.Endpoint} {row.Requests:N0}×{row.Calls / Math.Max(row.Requests, 1)}"))}); {source.FromStore:N0} answers from the store{(source.Answers is null ? " (none: no database given)" : string.Empty)}.");
+                if (vendor is not null)
+                {
+                    var usage = vendor.Usage();
+                    Console.WriteLine($"EODHD: {usage.Sum(row => row.Requests):N0} requests, {usage.Sum(row => row.Calls):N0} API calls ({string.Join(", ", usage.Select(row => $"{row.Endpoint} {row.Requests:N0}×{row.Calls / Math.Max(row.Requests, 1)}"))}); {vendor.FromStore:N0} answers from the store{(vendor.Answers is null ? " (none: no database given)" : string.Empty)}.");
+                }
+                else if (writer is not null)
+                {
+                    var usage = writer.Usage();
+                    Console.WriteLine($"Read from the market archive.  Fetched into it from EODHD: {usage.Sum(row => row.Requests):N0} requests, {usage.Sum(row => row.Calls):N0} API calls of a budget of {writer.Budget.Limit:N0}{(usage.Count > 0 ? $" ({string.Join(", ", usage.Select(row => $"{row.Endpoint} {row.Requests:N0}"))})" : string.Empty)}.");
+                }
+                else
+                {
+                    Console.WriteLine("Read from the market archive only (--offline): no EODHD calls.");
+                }
+
                 if (quality is not null)
                 {
                     Console.WriteLine($"SEC: {quality.Requests:N0} requests; {quality.FromStore:N0} answers from the store.");
                 }
             }
+        }
+
+        /// <summary>The ranking days a run covers: every one since <c>--since</c>, or the one day asked for (the latest by default).</summary>
+        private static List<DateOnly> RankingDaysOf(IConfiguration configuration, DateOnly today)
+        {
+            if (configuration["since"] is { Length: > 0 } since)
+            {
+                var from = since.Length == 4 ? new DateOnly(int.Parse(since, CultureInfo.InvariantCulture), 1, 1) : DateOnly.Parse(since, CultureInfo.InvariantCulture);
+                var days = RankingRules.RankingDays(from, today).ToList();
+                if (days.Count > 0)
+                {
+                    return days;
+                }
+            }
+
+            return [configuration["date"] is { Length: > 0 } text ? DateOnly.Parse(text, CultureInfo.InvariantCulture) : RankingRules.LatestRankingDay(today)];
         }
 
         private static bool IsOn(IConfiguration configuration, string name) => string.Equals(configuration[name], "true", StringComparison.OrdinalIgnoreCase);
@@ -171,7 +249,7 @@ namespace AtlasLedger.Server.Ranking
                 : throw new InvalidOperationException("--store true needs the ledger's database: pass --ConnectionStrings:Ledger (tools\\Show-Ranking.ps1 -Store does).");
         }
 
-        private static async Task PrintRankingsAsync(IConfiguration configuration, EodhdRankingSource source, RankingBuilder builder, SecCompanyFactsSource? quality, int top, CancellationToken cancellationToken)
+        private static async Task PrintRankingsAsync(IConfiguration configuration, IRankingSource source, RankingBuilder builder, SecCompanyFactsSource? quality, int top, CancellationToken cancellationToken)
         {
             var today = DateOnly.FromDateTime(DateTime.Today);
             var store = StoreFor(configuration);
@@ -285,7 +363,7 @@ namespace AtlasLedger.Server.Ranking
         /// The corporate-action audit of every company that reached the top places in any ranking printed: each split
         /// checked against the closes and the value, each unexplained jump in the share count named.
         /// </summary>
-        private static async Task PrintAuditAsync(RankingBuilder builder, EodhdRankingSource source, HashSet<string> ranked, DateOnly from, DateOnly to, CancellationToken cancellationToken)
+        private static async Task PrintAuditAsync(RankingBuilder builder, IRankingSource source, HashSet<string> ranked, DateOnly from, DateOnly to, CancellationToken cancellationToken)
         {
             var companies = builder.Companies.Where(company => ranked.Contains(company.Code)).OrderBy(company => company.Code, StringComparer.Ordinal).ToList();
             var splits = companies.SelectMany(company => company.Splits.Where(split => split.Date >= from)).ToList();

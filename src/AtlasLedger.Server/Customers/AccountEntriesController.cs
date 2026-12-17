@@ -49,6 +49,44 @@ namespace AtlasLedger.Server.Customers
             this.list = list;
         }
 
+        /// <summary>
+        /// Opens a Play Money brokerage account at the Play Money Brokerage, with nothing in it: 200 with its number there
+        /// (opening it again changes nothing), 404 for an account the tenant doesn't have, 422 for one that isn't held there,
+        /// 503 when the Brokerage doesn't answer.  What the person puts in is then added as its cash (holdings).
+        /// </summary>
+        /// <param name="tenantId">The tenant.</param>
+        /// <param name="accountId">The account.</param>
+        /// <param name="cancellationToken">Cancels the request.</param>
+        /// <returns>The account's number and name at the broker.</returns>
+        [HttpPost("open")]
+        [Authorize(Policy = LedgerAccessPolicies.AccountWrite)]
+        public async Task<IActionResult> OpenAtBrokerAsync(Guid tenantId, Guid accountId, CancellationToken cancellationToken)
+        {
+            if (this.ledger.FindPartition(tenantId) is not { } partition || AccountEntries.OpenAtBroker(partition, accountId, this.entries.Has) is not { } decision)
+            {
+                return this.NotFound();
+            }
+
+            if (decision.Problem is { } problem)
+            {
+                return this.UnprocessableEntity(new { problems = new[] { problem } });
+            }
+
+            try
+            {
+                var account = await this.entries.OpenAsync(partition, accountId, decision.Number, decision.Name, cancellationToken).ConfigureAwait(false);
+                return this.Ok(new { accountNumber = account.Id.Number, name = account.Name });
+            }
+            catch (TangentAtlas.Brokers.BrokerException exception) when (exception.Kind == TangentAtlas.Brokers.BrokerFailureKind.Refused)
+            {
+                return this.UnprocessableEntity(new { problems = new[] { exception.Message } });
+            }
+            catch (TangentAtlas.Brokers.BrokerException exception)
+            {
+                return this.StatusCode(StatusCodes.Status503ServiceUnavailable, new { problems = new[] { $"The broker didn't answer: {exception.Message} Send it again." } });
+            }
+        }
+
         /// <summary>Enters a new account's opening balance.</summary>
         /// <param name="tenantId">The tenant.</param>
         /// <param name="accountId">The account.</param>

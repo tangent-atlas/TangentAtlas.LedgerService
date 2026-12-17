@@ -190,6 +190,18 @@ namespace AtlasLedger.Client.Api
             ?? throw new InvalidOperationException("The server returned no user.")).UserId;
 
         /// <summary>
+        /// Opens a Play Money brokerage account at the Play Money Brokerage, with nothing in it; opening it again changes
+        /// nothing.  What goes in it is then entered as its cash (<see cref="EnterHoldingsAsync"/>).
+        /// </summary>
+        /// <param name="tenantId">The tenant.</param>
+        /// <param name="accountId">The account.</param>
+        /// <param name="cancellationToken">Cancels the request.</param>
+        /// <returns>Its number and name at the broker.  The server answers 422 for an account that isn't held there.</returns>
+        public async Task<BrokerAccountOpened> OpenBrokerAccountAsync(Guid tenantId, Guid accountId, CancellationToken cancellationToken = default) =>
+            await this.SendAsync<BrokerAccountOpened>(HttpMethod.Post, $"v1/tenants/{tenantId}/accounts/{accountId}/open", null, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The server returned no account.");
+
+        /// <summary>
         /// Enters a new Play Money account's opening balance.
         /// </summary>
         /// <param name="tenantId">The tenant.</param>

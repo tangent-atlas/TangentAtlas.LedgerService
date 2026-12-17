@@ -453,6 +453,53 @@ namespace AtlasLedger.Tests
         }
 
         /// <summary>
+        /// A Play Money brokerage account is opened at the Brokerage first, with nothing in it (founder, December 17), and
+        /// gets its number there; then what was put in is added as its cash, which comes back as the Brokerage's record.
+        /// Opening it again changes nothing.
+        /// </summary>
+        /// <returns>A task.</returns>
+        [Fact]
+        public async Task AnAccountIsOpenedAtTheBrokerageEmptyAndThenGivenItsCash()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var brokerage = new TestBrokerage(new MarketHoursClock(), ("AAA", 100m));
+            await using var server = ServerFixture.With(["--Services:StartOn=rules,broker"], services => brokerage.AddTo(services));
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var (tenantId, householdId, institutionId, accountId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+            var cashId = CurrencyAssets.PlayMoneyId;
+            await tool.ApplyAsync(
+                tenantId,
+                new LedgerScript()
+                    .Insert("Node", new NodeDto { NodeId = cashId, DisplayName = CurrencyCode.PlayMoney, FullName = "Play Money Dollar", NodeStatus = NodeStatus.Active, NodeType = NodeType.Asset })
+                    .Insert("Asset", new AssetDto { AssetId = cashId, AssetType = AssetType.Cash, QuoteCurrency = CurrencyCode.PlayMoney, QuantityFactor = 1m, PriceFactor = 1m })
+                    .Insert("Cash", new CashDto { AssetId = cashId, CashType = CashType.Currency, CurrencyCode = CurrencyCode.PlayMoney })
+                    .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Currency, Code = CurrencyCode.PlayMoney, Currency = CurrencyCode.PlayMoney, NodeId = cashId })
+                    .Insert("Institution", new InstitutionDto { InstitutionId = institutionId, Name = "Play Money Brokerage", Source = EventSource.Simulator, SettlementAssetId = cashId })
+                    .Insert("Node", new NodeDto { NodeId = householdId, DisplayName = "Household", FullName = "Household", NodeStatus = NodeStatus.Active, NodeType = NodeType.Household })
+                    .Insert("Node", new NodeDto { NodeId = accountId, DisplayName = "Brokerage", FullName = "Brokerage", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
+                    .Insert("Account", new AccountDto { AccountId = accountId, AccountType = AccountType.Brokerage, InstitutionId = institutionId, ExternalAccountId = "PAPER-100030" })
+                    .Insert("Edge", new EdgeDto { ChildNodeId = accountId, ParentNodeId = householdId, Position = 0, Since = new DateOnly(2026, 12, 1) }),
+                cancellationToken);
+            var number = new TangentAtlas.Brokers.BrokerAccountId("PAPER-100030");
+
+            // Each sign-in at the Brokerage replaces the one before, so the test signs in each time it looks.
+            var opened = await tool.OpenBrokerAccountAsync(tenantId, accountId, cancellationToken);
+            var again = await tool.OpenBrokerAccountAsync(tenantId, accountId, cancellationToken);
+            var empty = (await brokerage.Book.GetAccountStateAsync(await brokerage.Book.OpenCustomerAsync(tenantId.ToString("N"), cancellationToken), number, cancellationToken)).Cash;
+            var cash = new HoldingsChangeRequest(Guid.NewGuid(), [], 1_000_000m);
+            var funded = await tool.EnterHoldingsAsync(tenantId, accountId, cash, cancellationToken);
+            var resent = await tool.EnterHoldingsAsync(tenantId, accountId, cash, cancellationToken);
+
+            Assert.Equal("PAPER-100030", opened.AccountNumber);
+            Assert.Equal(opened, again);
+            Assert.Equal(0m, empty);
+            Assert.Equal(TransactionStatus.Committed, funded.Status);
+            Assert.Equal(TransactionStatus.AlreadyCommitted, resent.Status);
+            Assert.Equal(1_000_000m, (await brokerage.Book.GetAccountStateAsync(await brokerage.Book.OpenCustomerAsync(tenantId.ToString("N"), cancellationToken), number, cancellationToken)).Cash);
+        }
+
+        /// <summary>
         /// The website's sync, as the person it signs in: the tables its pages read (TangentAtlas.Web's LiveLedgers.Tables)
         /// in a tenant where the person is a user, with Ledger.Read; and a 404 for a tenant where they are not.
         /// </summary>

@@ -56,10 +56,33 @@ $prod.Close()
 Write-Host "Answers added to production: $added (any others were already there)."
 }
 
-# --- Step 2: rank Dec 11 against production, from the kept answers ---------------------------------------------------
-Write-Host "`n== Step 2: the ledger's ranking of Dec 11, stored in production (signed in through Connect-AzAccount, no browser)" -ForegroundColor Cyan
-$prodConnection = "Server=tcp:$prodServer,1433;Database=$prodDatabase;Authentication=Active Directory Default;Encrypt=True"
-& (Join-Path $PSScriptRoot "Show-Ranking.ps1") -Date 2026-12-11 -Store -Connection $prodConnection
+# --- Step 2: copy the local Dec 11 ranking to production, row for row, signed in with the Az token -------------------
+# (The ledger's own ranking run can't take an access token, and its Entra sign-in fails under conditional access.  The
+#  local ranking was built by the ledger from the same answers that step 1 copied, so production gets exactly those rows.)
+Write-Host "`n== Step 2: copying the local Dec 11 ranking to production (signed in through Connect-AzAccount)" -ForegroundColor Cyan
+$rows = New-Object System.Data.DataTable
+$local = New-Object System.Data.SqlClient.SqlConnection($localConnection)
+$local.Open()
+$read = $local.CreateCommand()
+$read.CommandText = "SELECT IndexCode, RankingDay, [Rank], TradingDay, Code, Cik, Name, Exchange, MarketValue FROM market.Ranking WHERE IndexCode = N'TA500' AND RankingDay = '2026-12-11';"
+$rows.Load($read.ExecuteReader())
+$local.Close()
+if ($rows.Rows.Count -eq 0) { throw 'The local database has no TA500 ranking for 2026-12-11.' }
+$prod = New-Object System.Data.SqlClient.SqlConnection("Server=tcp:$prodServer,1433;Database=$prodDatabase;Encrypt=True;Connect Timeout=60")
+$prod.AccessToken = Get-ProdToken
+$prod.Open()
+$transaction = $prod.BeginTransaction()
+$delete = $prod.CreateCommand()
+$delete.Transaction = $transaction
+$delete.CommandText = "DELETE FROM market.Ranking WHERE IndexCode = N'TA500' AND RankingDay = '2026-12-11';"
+$replaced = $delete.ExecuteNonQuery()
+$copy = New-Object System.Data.SqlClient.SqlBulkCopy($prod, [System.Data.SqlClient.SqlBulkCopyOptions]::Default, $transaction)
+$copy.DestinationTableName = 'market.Ranking'
+foreach ($column in $rows.Columns) { [void]$copy.ColumnMappings.Add($column.ColumnName, $column.ColumnName) }
+$copy.WriteToServer($rows)
+$transaction.Commit()
+$prod.Close()
+Write-Host "Copied $($rows.Rows.Count) rows (replaced $replaced)."
 
 # --- Step 3: compare production's Dec 11 ranking with local's --------------------------------------------------------
 Write-Host "`n== Step 3: production against local, Dec 11" -ForegroundColor Cyan

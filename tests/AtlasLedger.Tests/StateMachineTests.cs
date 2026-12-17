@@ -215,17 +215,45 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public void TheGapIsTheTargetInWholeSharesLessWhatThePoolHolds()
+        public void TheGapIsTheTargetLessWhatThePoolHoldsBoughtAsIfThePriceRoseHalfAPercent()
         {
             // $1,000,000 pool, AAA at $100 with a 30% target: 3,000 shares; 1,000 held in the trading account, 500 in another.
+            // The 1,500 to buy are $150,000 at $100.50 (the price and the 0.5% band): 1,492.5, rounded down.
             var target = new TargetWeight(PortfolioId, Aaa, "USD", 0.3m, 0.005m, false);
             var balance = Balancing.Of(target, Trading, 1_000_000m, 100m, [Position(AccountId, Aaa, 1_000m), Position(OtherAccountId, Aaa, 500m)], [])!;
-            Assert.Equal((3_000m, 1_500m, 1_500m, 0m), (balance.TargetShares, balance.Held, balance.Quantity, balance.Unreachable));
+            Assert.Equal((2_992m, 1_500m, 1_492m, 0m), (balance.TargetShares, balance.Held, balance.Quantity, balance.Unreachable));
             var allocation = Balancing.AllocationOf(balance)!;
-            Assert.Equal((OrderSide.Buy, 1_500m, 0m, 150_000m, -150_000m), (allocation.Side, allocation.Quantity, allocation.Placed, allocation.Value, allocation.SettlementValue));
+            Assert.Equal((OrderSide.Buy, 1_492m, 0m, 149_200m, -149_200m), (allocation.Side, allocation.Quantity, allocation.Placed, allocation.Value, allocation.SettlementValue));
 
-            // 29.95 shares' worth rounds to the nearest: 2,995.5 → 2,996.
-            Assert.Equal(2_996m, Balancing.Of(target with { Fraction = 0.29955m }, Trading, 1_000_000m, 100m, [], [])!.TargetShares);
+            // Sold down to 500 shares: the 2,500 sold raise $250,000 even at $99.50 (2,512.6, to the nearest share).
+            Assert.Equal(-2_513m, Balancing.Of(target with { Fraction = 0.05m }, Trading, 1_000_000m, 100m, [Position(AccountId, Aaa, 3_000m)], [])!.Quantity);
+
+            // A 2% band is a 2% cushion: 1,500 at $102, 1,470.6, rounded down.
+            Assert.Equal(1_470m, Balancing.Of(target with { Band = 0.02m }, Trading, 1_000_000m, 100m, [Position(AccountId, Aaa, 1_500m)], [])!.Quantity);
+        }
+
+        [Fact]
+        public void AFullyInvestedPurchaseIsPaidForAtTheCloseAfterARiseAndItsDividendsAreInvested()
+        {
+            // Founder, December 17: SPY Fully Invested's first purchase, 1,439 shares rounded to the nearest at $695.13, cost
+            // $292 more than its $1,000,000, and a broker refuses it at the close.  Sized for a rise of its band, 0.5%, and
+            // rounded down, it is paid for even then.
+            var target = new TargetWeight(PortfolioId, Aaa, "USD", 1m, 0.005m, false);
+            var first = Balancing.Of(target, Trading, 1_000_000m, 695.13m, [], [])!;
+            Assert.Equal(1_431m, first.Quantity);
+            Assert.True(first.Quantity * 695.13m * 1.005m <= 1_000_000m);
+            var cash = 1_000_000m - (first.Quantity * 695.13m);
+
+            // The next day, at the same price, what is left ($5,269, 0.53%) buys 7 shares ($4,866): inside the band, left alone.
+            var same = Balancing.Of(target, Trading, 1_000_000m, 695.13m, [Position(AccountId, Aaa, first.Quantity)], [])!;
+            Assert.Null(Balancing.AllocationOf(same));
+
+            // A quarter's dividend, $3,000, brings the cash to $8,269: 11 shares ($7,646) pass the band and are bought, cushioned
+            // too, so they are paid for at the close.
+            cash += 3_000m;
+            var topUp = Balancing.AllocationOf(Balancing.Of(target, Trading, 1_003_000m, 695.13m, [Position(AccountId, Aaa, first.Quantity)], [])!)!;
+            Assert.Equal((OrderSide.Buy, 11m), (topUp.Side, topUp.Quantity));
+            Assert.True(topUp.Quantity * 695.13m * 1.005m <= cash);
         }
 
         [Fact]
@@ -248,7 +276,7 @@ namespace AtlasLedger.Tests
             // With 1,000 shares of a buy still open, the allocation carries what is placed, and nothing more is ordered.
             var placed = Balancing.Of(target, Trading, 1_000_000m, 100m, [Position(AccountId, Aaa, 1_960m)], [WorkingBuy(Aaa, AccountId, 1_000m)])!;
             var allocation = Balancing.AllocationOf(placed)!;
-            Assert.Equal((1_040m, 1_000m, 1_000m, 0m), (placed.Quantity, placed.Placed, allocation.Quantity, allocation.Unplaced));
+            Assert.Equal((1_034m, 1_000m, 1_000m, 0m), (placed.Quantity, placed.Placed, allocation.Quantity, allocation.Unplaced));   // 1,040 at $100.50
         }
 
         [Fact]

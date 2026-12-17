@@ -15,7 +15,7 @@ namespace AtlasLedger.Server.Trading
     /// <param name="Currency">Its currency.</param>
     /// <param name="SettlementAssetId">The settlement asset.</param>
     /// <param name="Unit">One share's value: price × quantity factor × price factor.</param>
-    /// <param name="TargetShares">The target in whole shares.</param>
+    /// <param name="TargetShares">The whole shares held once the trade is made (&lt;see cref="WholeShares.Trade"/&gt;).</param>
     /// <param name="Held">What the pool holds.</param>
     /// <param name="Quantity">The change the trading account makes: positive buys, negative sells.</param>
     /// <param name="Placed">What open orders will still buy (positive) or sell (negative).</param>

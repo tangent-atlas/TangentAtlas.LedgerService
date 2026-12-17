@@ -99,6 +99,18 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public void SalesAreSentFirstThenPurchasesFromTheLargest()
+        {
+            // Founder, December 17: a broker fills purchases in the order they arrive, so if the cash runs short only the smallest
+            // are refused.  All at $100: buy 5 AAA ($500), buy 30 BBB ($3,000); then sell 4 BBB, buy 10 AAA.
+            var bought = PortfolioRuns.Of(Close.AddMinutes(-10), true, Schedule(), Facts(allocations: [Buy(Aaa, 5m), Buy(Bbb, 30m)]));
+            Assert.Equal([Bbb, Aaa], bought.Inserted.Select(item => item.Allocation.AssetId));
+
+            var both = PortfolioRuns.Of(Close.AddMinutes(-10), true, Schedule(), Facts(allocations: [Buy(Aaa, 10m), Sell(Bbb, 4m)]));
+            Assert.Equal([OrderSide.Sell, OrderSide.Buy], both.Inserted.Select(item => item.Allocation.Side));
+        }
+
+        [Fact]
         public void APortfolioAtItsTargetsDecidesNothingToTradeAndStillDecides()
         {
             var changes = PortfolioRuns.Of(Close.AddMinutes(-10), true, Schedule(), Facts(allocations: []));

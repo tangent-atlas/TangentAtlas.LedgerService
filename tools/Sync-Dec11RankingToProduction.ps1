@@ -5,6 +5,7 @@
 #  2. runs the ledger's own ranking against production with -Store: it reads those answers first, so it should ask EODHD
 #     for little or nothing (if it stops with a 402, the day's EODHD allowance is used up: run step 2 again after 7 PM);
 #  3. compares production's Dec 11 ranking with local's, row by row (rank, code, CIK, market value).
+param([switch]$SkipCopy)   # -SkipCopy: steps 2 and 3 only
 $ErrorActionPreference = 'Stop'
 Import-Module SqlServer, Az.Accounts
 
@@ -18,6 +19,7 @@ function Get-ProdToken {
     $t
 }
 
+if (-not $SkipCopy) {
 # --- Step 1: copy the answers ----------------------------------------------------------------------------------------
 Write-Host "`n== Step 1: copying the Dec 15 evening run's EODHD answers to production" -ForegroundColor Cyan
 $local = New-Object System.Data.SqlClient.SqlConnection($localConnection)
@@ -52,10 +54,11 @@ WHERE NOT EXISTS (SELECT 1 FROM market.VendorAnswer AS v WHERE v.Source = i.Sour
 $added = $insert.ExecuteNonQuery()
 $prod.Close()
 Write-Host "Answers added to production: $added (any others were already there)."
+}
 
 # --- Step 2: rank Dec 11 against production, from the kept answers ---------------------------------------------------
-Write-Host "`n== Step 2: the ledger's ranking of Dec 11, stored in production (a browser sign-in may open)" -ForegroundColor Cyan
-$prodConnection = "Server=tcp:$prodServer,1433;Database=$prodDatabase;Authentication=Active Directory Interactive;Encrypt=True"
+Write-Host "`n== Step 2: the ledger's ranking of Dec 11, stored in production (signed in through Connect-AzAccount, no browser)" -ForegroundColor Cyan
+$prodConnection = "Server=tcp:$prodServer,1433;Database=$prodDatabase;Authentication=Active Directory Default;Encrypt=True"
 & (Join-Path $PSScriptRoot "Show-Ranking.ps1") -Date 2026-12-11 -Store -Connection $prodConnection
 
 # --- Step 3: compare production's Dec 11 ranking with local's --------------------------------------------------------
@@ -64,7 +67,9 @@ $query = "SELECT [Rank], Code, Cik, CONVERT(varchar(40), MarketValue) AS MarketV
 $l = Invoke-Sqlcmd -ServerInstance 'localhost' -Database 'AtlasLedger' -TrustServerCertificate -Query $query
 $p = Invoke-Sqlcmd -ServerInstance $prodServer -Database $prodDatabase -AccessToken (Get-ProdToken) -Query $query
 $key = { "$($_.Rank)|$($_.Code)|$($_.Cik)|$($_.MarketValue)" }
-$diff = Compare-Object ($l | ForEach-Object $key) ($p | ForEach-Object $key)
 Write-Host "Local rows: $(@($l).Count). Production rows: $(@($p).Count)."
+if (@($p).Count -eq 0) { Write-Host "Production has no Dec 11 ranking: step 2 did not store it (see its output above)." -ForegroundColor Red; return }
+if (@($l).Count -eq 0) { Write-Host "Local has no Dec 11 ranking." -ForegroundColor Red; return }
+$diff = Compare-Object @($l | ForEach-Object $key) @($p | ForEach-Object $key)
 if ($diff) { Write-Host "DIFFERENT ($(@($diff).Count) lines):" -ForegroundColor Red; $diff | Select-Object -First 20 | Format-Table -AutoSize }
 else { Write-Host "IDENTICAL: rank, code, CIK and market value match on every row." -ForegroundColor Green }

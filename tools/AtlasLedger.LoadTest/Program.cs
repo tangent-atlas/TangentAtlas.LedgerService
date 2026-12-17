@@ -30,8 +30,10 @@ switch (command)
         return await MeasureAsync();
     case "clear-database":
         return await ClearDatabaseAsync();
+    case "clear-playmoney":
+        return await ClearPlayMoneyAsync();
     default:
-        Console.Error.WriteLine("ledger-load vendor [--port 5199] | clear-database [--connection CS] [--server URL] [--tenant ID]... [--all] [--dry-run] | load --server URL --from I --to J [--years 3] [--trades-per-week 3] | measure --server URL --tenants N [--clients 1] [--seconds 60] [--pid P] [--label L] [--out FILE]");
+        Console.Error.WriteLine("ledger-load vendor [--port 5199] | clear-database [--connection CS] [--server URL] [--tenant ID]... [--all] [--dry-run] | clear-playmoney --connection CS --server URL [--tenant ID]... [--all] [--dry-run] | load --server URL --from I --to J [--years 3] [--trades-per-week 3] | measure --server URL --tenants N [--clients 1] [--seconds 60] [--pid P] [--label L] [--out FILE]");
         return 2;
 }
 
@@ -81,6 +83,38 @@ async Task<int> ClearDatabaseAsync()
     catch (Exception exception) when (exception is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or FormatException)
     {
         Console.Error.WriteLine($"Clearing the database failed (nothing was deleted): {exception.Message}");
+        return 1;
+    }
+}
+
+// Deletes the Play Money Brokerage's customers that tenants opened (--tenant, any number; --all, every customer) from a
+// stopped Brokerage's database: their accounts, positions, orders, executions and transactions.
+async Task<int> ClearPlayMoneyAsync()
+{
+    var connection = Option("connection", string.Empty);
+    var server = Option("server", string.Empty);
+    var dryRun = args.Contains("--dry-run");
+    if (connection.Length == 0 || (!dryRun && server.Length == 0))
+    {
+        Console.Error.WriteLine("clear-playmoney needs --connection (the Brokerage's database) and, to delete, --server (the Brokerage, which must not answer).");
+        return 2;
+    }
+
+    if (!dryRun && await LoadTestDatabase.IsServerRunningAsync(server))
+    {
+        Console.Error.WriteLine($"The Brokerage answers at {server}: stop it first (it holds its book in memory, and would go on serving what is deleted).");
+        return 1;
+    }
+
+    try
+    {
+        var named = args.Select((value, index) => (value, index)).Where(item => item.value == "--tenant" && item.index + 1 < args.Length).Select(item => Guid.Parse(args[item.index + 1])).ToHashSet();
+        await PlayMoneyDatabase.ClearCustomersAsync(connection, named, args.Contains("--all"), dryRun, Console.Out);
+        return 0;
+    }
+    catch (Exception exception) when (exception is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or FormatException)
+    {
+        Console.Error.WriteLine($"Clearing the Brokerage's customers failed (nothing was deleted): {exception.Message}");
         return 1;
     }
 }

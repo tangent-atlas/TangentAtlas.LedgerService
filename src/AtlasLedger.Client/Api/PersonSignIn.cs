@@ -123,6 +123,19 @@ namespace AtlasLedger.Client.Api
         }
 
         /// <summary>
+        /// Gets the name the person signed in with (for an email sign-in, their email address), as the remembered sign-in
+        /// holds it, so a script can check that the person it meant signed in.  Signs in first when nobody is.
+        /// </summary>
+        /// <param name="cancellationToken">Cancels the sign-in.</param>
+        /// <returns>The sign-in name, or null when the sign-in gave none.</returns>
+        public async Task<string?> GetSignInNameAsync(CancellationToken cancellationToken)
+        {
+            await this.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
+            var name = (await this.application.GetAccountsAsync().ConfigureAwait(false)).FirstOrDefault()?.Username;
+            return string.IsNullOrEmpty(name) ? null : name;
+        }
+
+        /// <summary>
         /// Forgets the remembered sign-in completely: every account and its tokens, and then the cache file itself, so the
         /// next run opens the browser.
         /// </summary>

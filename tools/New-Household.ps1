@@ -1,13 +1,14 @@
 <#
 .SYNOPSIS
-    Makes an empty household for the test person, as a new customer starts: no portfolios, no accounts.
+    Makes an empty household for a person (by default test@tangentatlas.com), as a new customer starts: no portfolios,
+    no accounts.
 
 .DESCRIPTION
     Against the ledger Start-LocalLedger.ps1 runs (its settings, %APPDATA%\TangentAtlas\ledger-client.local.json), or with
     -Production the one in Azure (%APPDATA%\TangentAtlas\ledger-client.json):
-      1. access-test whoami signs the test person in (a browser opens the first time: sign in as the test person,
-         ledger-tester@tangentatlas.com).
-      2. script-loader writes the tenant's household and makes the test person its user.
+      1. access-test whoami signs the person in (a browser opens the first time: sign in as -Person); it stops if the
+         remembered sign-in is someone else's.
+      2. script-loader writes the tenant's household and makes the person its user.
     Nothing else: in the website, the person adds their portfolios and accounts by hand.  The first Play Money account
     brings the Play Money Brokerage and its cash with it; a brokerage account's opening balance and holdings go to the
     Brokerage (Start-LocalPlayMoney.ps1 must be running) and come back as its records.
@@ -22,6 +23,11 @@
 .PARAMETER Name
     The household's name (default "Household").
 
+.PARAMETER Person
+    Who signs in and becomes the household's user: one of the predefined people (TangentAtlas.Platform's
+    Config.Production.psd1), by default test@tangentatlas.com.  For a household to show, demo@tangentatlas.com with its
+    own -TenantId.
+
 .PARAMETER NoBuild
     Use the programs as last built.
 
@@ -29,15 +35,20 @@
     The ledger in Azure instead of the one on this computer.
 
 .PARAMETER SignOut
-    Forget access-test's remembered sign-in first, so the browser opens and you can sign in as the test person.
+    Forget access-test's remembered sign-in first, so the browser opens and you can sign in as -Person.
 
 .EXAMPLE
     .\tools\New-Household.ps1
+
+.EXAMPLE
+    .\tools\New-Household.ps1 -Production -Person demo@tangentatlas.com -TenantId 6e657720-686f-7573-6568-6f6c64000002 -SignOut
+    An empty household for the demo, in its own tenant.
 #>
 [CmdletBinding()]
 param(
     [guid]$TenantId = '6e657720-686f-7573-6568-6f6c64000001',
     [ValidateLength(1, 64)][string]$Name = 'Household',
+    [ValidateSet('stats@tangentatlas.com', 'test@tangentatlas.com', 'demo@tangentatlas.com')][string]$Person = 'test@tangentatlas.com',
     [switch]$NoBuild,
     [switch]$Production,
     [switch]$SignOut
@@ -80,17 +91,28 @@ function Get-DerivedKey {
     [guid]"$($hex.Substring(0, 8))-$($hex.Substring(8, 4))-$($hex.Substring(12, 4))-$($hex.Substring(16, 4))-$($hex.Substring(20, 12))"
 }
 
+# The person access-test signed in must be -Person: its remembered sign-in may be someone else's.
+function Assert-SignedInPerson {
+    param([Parameter(Mandatory)]$Identity)
+    if (-not $Identity.signInName) {
+        Write-Warning "The sign-in gave no name: check that $($Identity.subject) is $Person."
+    } elseif ($Identity.signInName -ne $Person) {
+        throw "Signed in as $($Identity.signInName), not ${Person}: run again with -SignOut and sign in as $Person."
+    }
+}
+
 $work = Join-Path ([IO.Path]::GetTempPath()) "household-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
-    Write-Host "`n== The test person signs in" -ForegroundColor Cyan
+    Write-Host "`n== $Person signs in" -ForegroundColor Cyan
     if ($SignOut) {
         & dotnet $programs.AccessTest.Path sign-out
         if ($LASTEXITCODE -ne 0) { throw 'access-test sign-out failed.' }
     }
     $identity = (& dotnet $programs.AccessTest.Path whoami) -join '' | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or -not $identity.subject) { throw 'access-test whoami failed.' }
-    Write-Host "   Signed in: $($identity.subject) ($($identity.issuer))"
+    Write-Host "   Signed in: $($identity.signInName) $($identity.subject) ($($identity.issuer))"
+    Assert-SignedInPerson $identity
 
     # A tenant that already holds this household and this person, and nothing else, is done: running again changes nothing.
     Write-Host "`n== Tenant $TenantId" -ForegroundColor Cyan
@@ -102,14 +124,14 @@ try {
             @($rows | Where-Object { $_.table -eq 'Node' -and $_.row.nodeType -eq 'Household' }).Count -eq 1 -and
             @($rows | Where-Object { $_.table -eq 'User' -and $_.row.identitySubject -eq $identity.subject }).Count -eq 1
         if ($isOurs) {
-            Write-Host "`nThe empty household is already there in tenant $TenantId, and $($identity.subject) is its user.  Sign in to the website as the test person and add an account." -ForegroundColor Green
+            Write-Host "`nThe empty household is already there in tenant $TenantId, and $($identity.subject) is its user.  Sign in to the website as $Person and add an account." -ForegroundColor Green
             return
         }
 
         throw "Tenant $TenantId already has portfolios or accounts.  To start empty again: stop the ledger, then .\tools\Reset-Tenant.ps1 -TenantId $TenantId$(if ($Production) { ' -Production' })"
     }
 
-    Write-Host "`n== The household, with the test person as its user" -ForegroundColor Cyan
+    Write-Host "`n== The household, with $Person as its user" -ForegroundColor Cyan
     $householdId = Get-DerivedKey "tangent-atlas/household/$TenantId"
     $userId = Get-DerivedKey "tangent-atlas/user/$($identity.issuer)/$($identity.subject)"
     $script = Join-Path $work 'household.json'
@@ -120,7 +142,7 @@ try {
     & dotnet $programs.Loader.Path "$TenantId" $script
     if ($LASTEXITCODE -ne 0) { throw "script-loader failed (exit code $LASTEXITCODE)." }
 
-    Write-Host "`nAn empty household in tenant $TenantId; $($identity.subject) is its user.  Sign in to the website as the test person and add an account." -ForegroundColor Green
+    Write-Host "`nAn empty household in tenant $TenantId; $($identity.subject) is its user.  Sign in to the website as $Person and add an account." -ForegroundColor Green
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }

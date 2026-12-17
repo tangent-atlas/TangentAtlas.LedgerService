@@ -28,6 +28,52 @@ namespace AtlasLedger.Server.Customers
         /// <returns>Whether it does.</returns>
         public bool Has(EventSource source) => connections.Find(source) is not null;
 
+        /// <summary>
+        /// Opens a Play Money brokerage account at its broker, with nothing in it, in the household's turn; opening it again
+        /// changes nothing.
+        /// </summary>
+        /// <param name="partition">The household.</param>
+        /// <param name="accountId">The account.</param>
+        /// <param name="number">Its number at the broker.</param>
+        /// <param name="name">Its name there.</param>
+        /// <param name="cancellationToken">Cancels the request.</param>
+        /// <returns>The account as the broker has it.</returns>
+        public Task<BrokerAccount> OpenAsync(LedgerPartition partition, Guid accountId, string number, string name, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(partition);
+            EventSource source;
+            lock (partition.SyncRoot)
+            {
+                source = partition.FindAccount(accountId)!.Institution!.Source;
+            }
+
+            var route = connections.Find(source)!;
+            return importer.InTurnAsync(
+                partition.TenantId,
+                async token =>
+                {
+                    // Signed out (the broker restarted, or another sign-in replaced this one): sign in again, once.
+                    for (var attempt = 1; ; attempt++)
+                    {
+                        var (broker, connection) = await connections.ConnectAsync(route, partition.TenantId, token).ConfigureAwait(false);
+                        try
+                        {
+                            if (broker is not IPlayMoneyAccounts accounts)
+                            {
+                                throw new BrokerException(new BrokerFailure(BrokerFailureKind.Refused, "This broker's accounts are its customers' own: they aren't opened from here."));
+                            }
+
+                            return await accounts.OpenAccountAsync(connection, new BrokerAccountId(number), name, token).ConfigureAwait(false);
+                        }
+                        catch (BrokerException exception) when (exception.Kind == BrokerFailureKind.NeedsSignIn && attempt == 1)
+                        {
+                            connections.Forget(route.Source, partition.TenantId, connection);
+                        }
+                    }
+                },
+                cancellationToken);
+        }
+
         /// <summary>Runs an entry in the household's turn, so no import or other entry runs alongside it.</summary>
         /// <param name="partition">The household.</param>
         /// <param name="accountId">The account.</param>

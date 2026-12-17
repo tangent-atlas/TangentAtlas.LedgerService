@@ -34,6 +34,13 @@ namespace AtlasLedger.AccessTest
                                               firm-a.json, with you as a user), a firm you do not belong to (--other),
                                               401 without signing in, 403 outside your permissions, the services hidden
                                               from you, and the data rules you meet.
+              open-account <tenant> <account> Open a Play Money brokerage account at the Play Money Brokerage, with
+                                              nothing in it, and print its number there as JSON: { "accountNumber":
+                                              ..., "name": ... }. Opening it again changes nothing.
+              set-cash <tenant> <account> <amount> [--transaction <guid>]
+                                              Make the account's cash <amount> Play Money: what goes into a new
+                                              account, once it is open. Sent again with the same --transaction, it
+                                              changes nothing.
               sign-out                        Forget the remembered sign-in: the accounts, their tokens, and the
                                               cache file (%LOCALAPPDATA%\TangentAtlas\access-test.cache). The next
                                               run opens the browser. The browser itself may still remember you;
@@ -55,6 +62,7 @@ namespace AtlasLedger.AccessTest
             string? server = null;
             Guid? member = null;
             Guid? other = null;
+            Guid? transaction = null;
             var positional = new List<string>();
             try
             {
@@ -65,6 +73,7 @@ namespace AtlasLedger.AccessTest
                         case "--server" when index + 1 < args.Length: server = args[++index]; break;
                         case "--member" when index + 1 < args.Length: member = Guid.Parse(args[++index]); break;
                         case "--other" when index + 1 < args.Length: other = Guid.Parse(args[++index]); break;
+                        case "--transaction" when index + 1 < args.Length: transaction = Guid.Parse(args[++index]); break;
                         case "--help" or "-h" or "-?": Console.WriteLine(Usage); return 0;
                         default: positional.Add(args[index]); break;
                     }
@@ -72,7 +81,7 @@ namespace AtlasLedger.AccessTest
             }
             catch (FormatException)
             {
-                Console.Error.WriteLine($"Tenants are GUIDs, for example {Guid.Empty}.");
+                Console.Error.WriteLine($"Tenants, accounts and transactions are GUIDs, for example {Guid.Empty}.");
                 return 2;
             }
 
@@ -88,6 +97,20 @@ namespace AtlasLedger.AccessTest
                 using var connection = ClientConnection.Open(ClientProgram.AccessTest, server);
                 switch (positional.Count == 1 ? positional[0] : null)
                 {
+                    case null when positional is ["open-account", var openTenant, var openAccount]:
+                        var opened = await connection.Api.OpenBrokerAccountAsync(Guid.Parse(openTenant), Guid.Parse(openAccount), cancellation.Token).ConfigureAwait(false);
+                        Console.WriteLine(JsonSerializer.Serialize(new { accountNumber = opened.AccountNumber, name = opened.Name }));
+                        return 0;
+                    case null when positional is ["set-cash", var cashTenant, var cashAccount, var amountText]:
+                        if (!decimal.TryParse(amountText, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var amount))
+                        {
+                            Console.Error.WriteLine($"{amountText} isn't an amount: write it as 1000000 or 1000000.00.");
+                            return 2;
+                        }
+
+                        var result = await connection.Api.EnterHoldingsAsync(Guid.Parse(cashTenant), Guid.Parse(cashAccount), new AtlasLedger.Model.HoldingsChangeRequest(transaction ?? Guid.NewGuid(), [], amount), cancellation.Token).ConfigureAwait(false);
+                        Console.WriteLine(JsonSerializer.Serialize(new { status = result.Status.ToString(), problems = result.Problems }));
+                        return result.Status == AtlasLedger.Model.TransactionStatus.Refused ? 1 : 0;
                     case "whoami":
                         var (issuer, subject) = connection.Person is { } person
                             ? await person.GetIdentityAsync(cancellation.Token).ConfigureAwait(false)
@@ -121,6 +144,11 @@ namespace AtlasLedger.AccessTest
                         Console.Error.WriteLine(Usage);
                         return 2;
                 }
+            }
+            catch (FormatException)
+            {
+                Console.Error.WriteLine($"Tenants and accounts are GUIDs, for example {Guid.Empty}.");
+                return 2;
             }
             catch (MsalException exception)
             {

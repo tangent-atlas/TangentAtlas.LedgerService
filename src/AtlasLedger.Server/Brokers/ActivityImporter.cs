@@ -364,10 +364,10 @@ namespace AtlasLedger.Server.Brokers
                     this.LogBrokerBack(source, partition.TenantId);
                 }
             }
-        }
 
-        /// <summary>The key of a source's import problem in one tenant.</summary>
-        private static string ImportProblem(EventSource? source, Guid tenantId) => $"import:{source}:{tenantId}";
+            // The key of a source's import problem in one tenant.
+            static string ImportProblem(EventSource? source, Guid tenantId) => $"import:{source}:{tenantId}";
+        }
 
         private long? Record(LedgerPartition partition, Target target, IReadOnlyList<BrokerTransaction> transactions, IReadOnlyDictionary<string, Guid> requests, DateTimeOffset now)
         {

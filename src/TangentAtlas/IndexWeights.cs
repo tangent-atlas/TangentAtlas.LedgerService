@@ -9,7 +9,7 @@ namespace AtlasLedger.Model
     using System.Linq;
 
     /// <summary>
-    /// A personal index's members and weights from a ranking (the published rule of the Joe 20 @ 18%): the first N companies
+    /// A personal index's members and weights from a ranking (the published rule of the Joe 20 by Size at 18%): the first N companies
     /// in rank order that aren't restricted, the next company taking a restricted one's place, each weighted by its full
     /// market value at the rebalance's close, the ranking day's value grown by its total return from the ranking's close to
     /// the rebalance's.  One function for the ledger, which trades it, and the page, which shows what it would have done.

@@ -49,7 +49,7 @@
     splits and the symbol lists for a week.  A rerun then costs only what is new.
 
 .PARAMETER Quality
-    Also rank each day's 200 largest by profitability (TA500Q, the Joe 100 Quality's rule: gross profit to assets, or
+    Also rank each day's 200 largest by profitability (TA500Q, the Joe 100 by Quality's rule: gross profit to assets, or
     return on assets for banks and insurers, from the SEC filings made by the ranking day) and print it.  The SEC's company
     facts (data.sec.gov, free, no key, about 30 seconds the first time) are kept with EODHD's answers and read from there
     afterwards.  With -Store its top 150 are kept too, under TA500Q: the portfolio page's "Ranked by" offers Quality once

@@ -14,7 +14,7 @@ namespace AtlasLedger.Tests
 
     /// <summary>
     /// Pre-registration §20 in one place: the shared library's portfolio against the forward test's own whole-share portfolio
-    /// (<c>forward/holdings.py</c>, the arithmetic the Joe 20 @ 18% and the backtests run).  <c>Data/section20-parity.csv</c>
+    /// (<c>forward/holdings.py</c>, the arithmetic the Joe 20 by Size at 18% and the backtests run).  <c>Data/section20-parity.csv</c>
     /// is that code's path on synthetic prices: an account of $1,000,000 over 400 days of four listings with a stormy
     /// stretch, quarterly dividends on two of them and a 3-for-1 split, started at day 30 seeded with the weights' last 21
     /// returns, a rebalance at day 250 that drops BBB and adds DDD.  Made by running the forward test; no vendor prices.

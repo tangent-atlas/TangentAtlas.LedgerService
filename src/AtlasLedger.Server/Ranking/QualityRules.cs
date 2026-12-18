@@ -9,7 +9,7 @@ namespace AtlasLedger.Server.Ranking
     /// <summary>
     /// The quality ranking's rules (TA500Q): the most profitable of the largest US companies, by the SEC filings each had made
     /// by the ranking day.  A port of the forward test's <c>forward/quality.py</c> (PREREGISTRATION-JOE100Q.md, the Joe 100
-    /// Quality @ 18%), which must change with it, as a new model:
+    /// by Quality at 18%), which must change with it, as a new model:
     /// <list type="bullet">
     /// <item><b>The universe:</b> the <see cref="Universe"/> largest companies of the market-value ranking (TA500) on the day.</item>
     /// <item><b>Profitability</b> (Novy-Marx, 2013), from the SEC's XBRL company facts filed on or before the day, each fiscal
@@ -28,7 +28,7 @@ namespace AtlasLedger.Server.Ranking
         /// <summary>The largest companies of the market-value ranking examined.</summary>
         public const int Universe = 200;
 
-        /// <summary>The most profitable of them held by the Joe 100 Quality @ 18%.</summary>
+        /// <summary>The most profitable of them held by the Joe 100 by Quality at 18%.</summary>
         public const int Size = 100;
 
         /// <summary>The latest fiscal year must have ended within this many days of the ranking day.</summary>

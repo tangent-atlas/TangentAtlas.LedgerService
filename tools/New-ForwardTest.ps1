@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Loads the forward test's household into a tenant of the ledger (the one on this computer, or with -Production the one
-    in Azure): the Joe 20 @ 18% by Size, the Joe 100 @ 18% by Quality and SPY Fully Invested, each with its own Play Money
+    in Azure): the Joe 20 by Size at 18%, the Joe 100 by Quality at 18% and SPY Fully Invested, each with its own Play Money
     account of $1,000,000, and makes the statistics person (stats@tangentatlas.com; -Person for another) their user.
 
 .DESCRIPTION

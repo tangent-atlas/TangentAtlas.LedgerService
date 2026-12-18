@@ -14,6 +14,7 @@ namespace TangentAtlas.Brokers.Tests
     using TangentAtlas.Brokers.PlayMoney;
     using TangentAtlas.PlayMoney;
     using TangentAtlas.PlayMoney.Service;
+    using TangentAtlas.Testing;
 
     /// <summary>
     /// The Play Money Brokerage as a service on a free local port, reached through its HTTP adapter: the same books and clock as
@@ -33,8 +34,12 @@ namespace TangentAtlas.Brokers.Tests
         {
             this.inner = new PlayMoneyFixture(options);
             this.app = PlayMoneyServer.Build(
-                ["--urls", "http://127.0.0.1:0", "--Logging:LogLevel:Default=None", "--PlayMoney:Market:Enabled=false", $"--PlayMoney:OperatorKey={OperatorKey}"],
-                services => services.AddSingleton(this.inner.Book));
+                ["--urls", "http://127.0.0.1:0", "--PlayMoney:Market:Enabled=false", $"--PlayMoney:OperatorKey={OperatorKey}"],
+                services =>
+                {
+                    new LogCapture().ReplaceProviders(services);   // what the Brokerage logs stays off the console
+                    services.AddSingleton(this.inner.Book);
+                });
             this.app.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
             this.http = new HttpClient { BaseAddress = new Uri(this.app.Urls.First() + "/") };
             var limits = PlayMoneyHttpBroker.GetLimitsAsync(this.http, CancellationToken.None).GetAwaiter().GetResult();

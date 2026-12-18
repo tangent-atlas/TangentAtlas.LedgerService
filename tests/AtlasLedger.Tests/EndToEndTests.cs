@@ -16,7 +16,9 @@ namespace AtlasLedger.Tests
     using client::AtlasLedger.Client;
     using client::AtlasLedger.Client.Api;
     using client::AtlasLedger.Client.Scripts;
+    using Microsoft.Extensions.Logging;
     using server::AtlasLedger.Server;
+    using TangentAtlas.Testing;
     using Xunit;
 
     /// <summary>
@@ -99,14 +101,14 @@ namespace AtlasLedger.Tests
             await fixtureTool.ApplyAsync(reference, script, cancellationToken);
             var expected = Rows(await Commands.ExportAsync(fixtureTool, reference, cancellationToken));
 
-            await using var limited = AtlasLedgerServer.Build(new[]
-            {
-                "--environment", "Development",
-                "--urls", "http://127.0.0.1:0",
-                "--Batch:MaximumOperations=3",
-                "--Logging:LogLevel:Default=None",
-                "--Logging:LogLevel:Bellerophon.Runtime=None",   // appsettings.json raises it; tests stay quiet
-            });
+            await using var limited = AtlasLedgerServer.Build(
+                new[]
+                {
+                    "--environment", "Development",
+                    "--urls", "http://127.0.0.1:0",
+                    "--Batch:MaximumOperations=3",
+                },
+                new LogCapture().ReplaceProviders);
             await limited.StartAsync(cancellationToken);
             using var http = new HttpClient { BaseAddress = new Uri(limited.Urls.First() + "/") };
             var tool = new LedgerApiClient(http, DevelopmentCallers.Tool);
@@ -126,6 +128,25 @@ namespace AtlasLedger.Tests
             Assert.Equal(script.Operations.Count, results.Count);
             Assert.Equal(expected, Rows(await Commands.ExportAsync(tool, tenant, cancellationToken)));
             await limited.StopAsync(cancellationToken);
+        }
+
+        /// <summary>
+        /// A server started with the settings file as it is in the repository says, as it starts, what it can't do until it is
+        /// configured: the tool client IDs are still placeholders, and without the vendor's token the security search offers
+        /// only each household's own securities.
+        /// </summary>
+        /// <returns>A task that completes when the test is done.</returns>
+        [Fact]
+        public async Task TheServerWarnsAboutWhatIsNotConfigured()
+        {
+            Assert.Equal(
+                new[] { "<operator-client-id>", "<script-loader-client-id>" },
+                this.server.Logs.Problems.Where(entry => entry.Category == typeof(AtlasLedgerServer).Namespace && entry.Message.StartsWith("Tools:ClientIds still holds the placeholder", StringComparison.Ordinal))
+                    .Select(entry => entry.Message.Split('\'')[1]));
+
+            // The security list's service logs its warning as it runs, in the background, soon after the server starts.
+            var noToken = await this.server.Logs.WaitForAsync(entry => entry.Message.Contains("EodhdApiToken is not set; the search offers only each household's own securities", StringComparison.Ordinal), TestContext.Current.CancellationToken);
+            Assert.Equal(LogLevel.Warning, noToken.Level);
         }
 
         /// <summary>

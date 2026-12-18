@@ -27,6 +27,7 @@ namespace AtlasLedger.Tests
     using Microsoft.IdentityModel.Protocols.OpenIdConnect;
     using Microsoft.IdentityModel.Tokens;
     using server::AtlasLedger.Server;
+    using TangentAtlas.Testing;
     using Xunit;
 
     /// <summary>
@@ -49,6 +50,8 @@ namespace AtlasLedger.Tests
         private const string DevelopmentCallerToolClientId = "22222222-2222-2222-2222-222222222222";
 
         private const string MemberObjectId = "00000000-0000-0000-0000-0000000000c3";
+
+        private const string MembershipCategory = "Bellerophon.Runtime.TenantMembershipHandler";
 
         private static readonly string[] LoaderPermissions = { "Ledger.Write", "Users.Write", "Dossier.Write" };
 
@@ -101,6 +104,7 @@ namespace AtlasLedger.Tests
         public async Task AnApplicationNotOnTheToolsListGetsNothing()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
+            var logged = this.server.Logs.Entries.Count;
 
             // Any other application, including one claiming the development tool's client ID, which is allowed only
             // alongside development sign-in.
@@ -111,6 +115,12 @@ namespace AtlasLedger.Tests
                 Assert.Equal(HttpStatusCode.NotFound, await StatusOf(() => stranger.ApplyAsync(Guid.NewGuid(), Firm(), cancellationToken)));
                 Assert.Equal(HttpStatusCode.NotFound, await StatusOf(() => stranger.GetServicesAsync(cancellationToken)));
             }
+
+            // Each refusal is logged as a warning: the tenant's membership check names the application, and the services
+            // switch the request it turned away (once for each application).
+            var problems = this.server.Logs.Since(logged).Where(entry => entry.Level == Microsoft.Extensions.Logging.LogLevel.Warning).ToArray();
+            Assert.Contains(problems, entry => entry.Category == MembershipCategory && entry.Message.Contains("00000000-0000-0000-0000-0000000000ff", StringComparison.Ordinal) && entry.Message.Contains("not an allowed tool", StringComparison.Ordinal));
+            Assert.Equal(2, problems.Count(IsServicesRefusal));
         }
 
         /// <summary>
@@ -123,6 +133,7 @@ namespace AtlasLedger.Tests
         public async Task APersonWorksOnlyInTheirOwnTenantWithinTheirScopes()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
+            var logged = this.server.Logs.Entries.Count;
             var member = this.Client(this.server.PersonToken(MemberObjectId, "Ledger.Read Ledger.Write"));
             Assert.Equal(2, (await member.ListAsync<AccountDto>(this.server.FirmA, "Account", cancellationToken)).Count);
             Assert.Equal(HttpStatusCode.NotFound, await StatusOf(() => member.ListAsync<AccountDto>(this.server.FirmB, "Account", cancellationToken)));
@@ -131,6 +142,7 @@ namespace AtlasLedger.Tests
 
             var outsider = this.Client(this.server.PersonToken("00000000-0000-0000-0000-0000000000dd", "Ledger.Read Ledger.Write"));
             Assert.Equal(HttpStatusCode.NotFound, await StatusOf(() => outsider.ListAsync<AccountDto>(this.server.FirmA, "Account", cancellationToken)));
+            Assert.Single(this.server.Logs.Since(logged), IsServicesRefusal);   // the member's try at the services switch
         }
 
         /// <summary>
@@ -165,6 +177,7 @@ namespace AtlasLedger.Tests
             var loader = this.Client(this.server.ToolToken(LoaderClientId, roles: LoaderPermissions));
             var operatorConsole = this.Client(this.server.ToolToken(OperatorClientId, roles: OperatorPermissions));
             var tenant = Guid.NewGuid();
+            var logged = this.server.Logs.Entries.Count;
 
             await loader.ApplyAsync(tenant, Firm(), cancellationToken);
             Assert.Equal(HttpStatusCode.Forbidden, await StatusOf(() => loader.ListAsync<AccountDto>(tenant, "Account", cancellationToken)));
@@ -173,6 +186,7 @@ namespace AtlasLedger.Tests
             Assert.Equal(2, (await operatorConsole.ListAsync<AccountDto>(tenant, "Account", cancellationToken)).Count);
             Assert.NotEmpty(await operatorConsole.GetServicesAsync(cancellationToken));
             Assert.Equal(HttpStatusCode.Forbidden, await StatusOf(() => operatorConsole.ApplyAsync(Guid.NewGuid(), Firm(), cancellationToken)));
+            Assert.Single(this.server.Logs.Since(logged), IsServicesRefusal);   // the loader's try at the services switch
         }
 
         /// <summary>
@@ -231,6 +245,9 @@ namespace AtlasLedger.Tests
             }
         }
 
+        private static bool IsServicesRefusal(LogCapture.Entry entry) =>
+            entry.Level == Microsoft.Extensions.Logging.LogLevel.Warning && entry.Category == typeof(server::AtlasLedger.Server.Switches.ServiceSwitchController).FullName && entry.Message.Contains("not an allowed tool", StringComparison.Ordinal);
+
         private LedgerApiClient Client(string? token)
         {
             var httpClient = new HttpClient { BaseAddress = this.server.BaseAddress };
@@ -256,6 +273,11 @@ namespace AtlasLedger.Tests
             /// Gets the server's address.
             /// </summary>
             public Uri BaseAddress { get; private set; } = new Uri("http://127.0.0.1/");
+
+            /// <summary>
+            /// Gets what the server logged, kept off the console: the tests that are refused assert on the refusals.
+            /// </summary>
+            public LogCapture Logs { get; } = new LogCapture();
 
             /// <summary>
             /// Gets firm A, whose users include the member.
@@ -302,8 +324,6 @@ namespace AtlasLedger.Tests
                 {
                     "--environment", "Production",
                     "--urls", "http://127.0.0.1:0",
-                    "--Logging:LogLevel:Default=None",
-                    "--Logging:LogLevel:Bellerophon.Runtime=None",   // appsettings.json raises it; tests stay quiet
                     $"--IdentityProvider:Authority={Authority}",
                     $"--IdentityProvider:Audiences:0={ApiClientId}",
                     $"--Tools:ClientIds:0={ToolClientId}",
@@ -315,9 +335,13 @@ namespace AtlasLedger.Tests
                 // The issuer's metadata and keys, as the server would fetch them from Entra.
                 var metadata = new OpenIdConnectConfiguration { Issuer = Authority };
                 metadata.SigningKeys.Add(this.signingKey);
-                this.application = AtlasLedgerServer.Build(arguments, services => services.PostConfigure<JwtBearerOptions>(
-                    JwtBearerDefaults.AuthenticationScheme,
-                    options => options.ConfigurationManager = new StaticConfigurationManager<OpenIdConnectConfiguration>(metadata)));
+                this.application = AtlasLedgerServer.Build(arguments, services =>
+                {
+                    this.Logs.ReplaceProviders(services);
+                    services.PostConfigure<JwtBearerOptions>(
+                        JwtBearerDefaults.AuthenticationScheme,
+                        options => options.ConfigurationManager = new StaticConfigurationManager<OpenIdConnectConfiguration>(metadata));
+                });
                 await this.application.StartAsync().ConfigureAwait(false);
                 this.BaseAddress = new Uri(this.application.Urls.First() + "/");
 

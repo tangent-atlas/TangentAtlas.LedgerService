@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Loads the forward test's household into a tenant of the ledger (the one on this computer, or with -Production the one
-    in Azure): the Joe 20 @ 18% by Size, the Joe 100 @ 18% by Quality and SPY Fully Invested, each with its own Play Money
+    in Azure): the Joe 20 by Size at 18%, the Joe 100 by Quality at 18% and SPY Fully Invested, each with its own Play Money
     account of $1,000,000, and makes the statistics person (stats@tangentatlas.com; -Person for another) their user.
 
 .DESCRIPTION
@@ -11,8 +11,12 @@
       2. access-test whoami signs the person in (a browser opens the first time: sign in as -Person; it stops if the
          remembered sign-in is someone else's); script-loader makes them a user of the tenant.
       3. script-loader loads the household: the Play Money Brokerage, SPY, the three portfolios with their models and
-         accounts, SPY Fully Invested's weight (all SPY), stars the three for the person, then the three deposits.
-    The accounts start in Play Money cash at the open of -Start; the ledger invests them at that day's trading window, the
+         accounts, SPY Fully Invested's weight (all SPY), and stars the three for the person.
+      4. access-test opens each account at the Play Money Brokerage, with nothing in it, then makes its cash -Deposit there
+         (as the website's New account does): the ledger records the deposit from the Brokerage's records, today.  The
+         Brokerage must be running (Start-LocalPlayMoney.ps1 on this computer).
+    The deposits are made when this runs, so it runs on -Start (or with a -Start already past, for a dry run), before that
+    day's trading window: a -Start still to come is refused.  The ledger invests the cash at the next trading window, the
     personal indexes from their rankings (TA500 and TA500Q) at the thermostat's share, SPY Fully Invested all in SPY.  SPY
     Fully Invested's 0.5% band means its only later trades are buying SPY with its dividends.
 
@@ -103,6 +107,10 @@ function Get-DerivedKey {
     [guid]"$($hex.Substring(0, 8))-$($hex.Substring(8, 4))-$($hex.Substring(12, 4))-$($hex.Substring(16, 4))-$($hex.Substring(20, 12))"
 }
 
+if ($Start.Date -gt (Get-Date).Date) {
+    throw "-Start $($Start.ToString('yyyy-MM-dd')) is still to come: the deposits are made when this runs, so run it on that day, before its trading window."
+}
+
 if ($TenantId -eq [guid]::Empty) { $TenantId = Get-DerivedKey 'tangent-atlas/test-data/forward-test/tenant' }
 $work = Join-Path ([IO.Path]::GetTempPath()) "forward-test-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 New-Item -ItemType Directory -Path $work | Out-Null
@@ -144,8 +152,18 @@ try {
         ConvertTo-Json -Depth 5 | Set-Content -Path $favorites -Encoding utf8
     Invoke-Program $programs.Loader @("$TenantId", $favorites)
 
-    Write-Host "`n== The deposits: $($Deposit.ToString('N0')) Play Money in each account" -ForegroundColor Cyan
-    Invoke-Program $programs.Loader @("$TenantId", (Join-Path $work 'forward-test-deposits.json'))
+    # Each account is opened at the Play Money Brokerage first, with nothing in it (founder, December 17); once it has its
+    # number there, its Play Money is added as its cash, at the Brokerage, which the ledger records from the Brokerage's
+    # records.  Both are keyed, so running this again opens nothing twice and deposits nothing twice.
+    Write-Host "`n== The accounts: opened at the Play Money Brokerage, then $($Deposit.ToString('N0')) Play Money in each" -ForegroundColor Cyan
+    $accountIds = @((Get-Content $reference -Raw | ConvertFrom-Json).operations | Where-Object { $_.table -eq 'Account' } | ForEach-Object { $_.row.accountId })
+    foreach ($accountId in $accountIds) {
+        $opened = (& dotnet $programs.AccessTest.Path open-account "$TenantId" "$accountId") -join '' | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or -not $opened.accountNumber) { throw "Opening account $accountId at the Play Money Brokerage failed: is it running (.\tools\Start-LocalPlayMoney.ps1)?" }
+        Write-Host "   $($opened.accountNumber) ($($opened.name)): open"
+        $cashKey = Get-DerivedKey "tangent-atlas/test-data/forward-test/cash/$accountId"
+        Invoke-Program $programs.AccessTest @('set-cash', "$TenantId", "$accountId", $Deposit.ToString([Globalization.CultureInfo]::InvariantCulture), '--transaction', "$cashKey")
+    }
     Write-Host "`nThe forward test's household is in tenant $TenantId, and $($identity.signInName) is its user.  The ledger invests the accounts at the trading window of $($Start.ToString('yyyy-MM-dd'))." -ForegroundColor Green
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue

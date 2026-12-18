@@ -14,7 +14,8 @@
     Brokerage (Start-LocalPlayMoney.ps1 must be running) and come back as its records.
 
     Running it again when the household is there changes nothing and says so.  Once portfolios or accounts have been
-    added, it stops; to start empty again, stop the ledger and run .\tools\Reset-Tenant.ps1 -TenantId <tenant>.  The website shows every tenant the person belongs to, so a Joe 10 they
+    added, or the household's user is someone else, it stops and says what the tenant holds; to start empty again, stop
+    the ledger and the Brokerage and run .\tools\Reset-Tenant.ps1 -TenantId <tenant>.  The website shows every tenant the person belongs to, so a Joe 10 they
     were made a user of before still shows beside it.
 
 .PARAMETER TenantId
@@ -128,7 +129,13 @@ try {
             return
         }
 
-        throw "Tenant $TenantId already has portfolios or accounts.  To start empty again: stop the ledger, then .\tools\Reset-Tenant.ps1 -TenantId $TenantId$(if ($Production) { ' -Production' })"
+        # Say what is there: an empty household whose user is someone else (an earlier sign-in) reads differently from
+        # one that has portfolios and accounts.
+        $tables = ($rows | Group-Object { $_.table } | Sort-Object Name | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', '
+        $users = @($rows | Where-Object { $_.table -eq 'User' } | ForEach-Object { $_.row.identitySubject })
+        $whose = if ($users.Count -gt 0 -and $users -notcontains $identity.subject) { "  Its user is someone else ($($users -join ', ')), not $Person ($($identity.subject))." } else { '' }
+        $reset = if ($Production) { ".\tools\Reset-Tenant.ps1 -TenantId $TenantId -Production" } else { "stop the ledger and the Brokerage, then .\tools\Reset-Tenant.ps1 -TenantId $TenantId" }
+        throw "Tenant $TenantId already holds $tables.$whose  To start empty again: $reset"
     }
 
     Write-Host "`n== The household, with $Person as its user" -ForegroundColor Cyan

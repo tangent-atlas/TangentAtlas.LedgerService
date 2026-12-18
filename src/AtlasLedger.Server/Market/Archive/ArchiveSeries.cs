@@ -18,5 +18,8 @@ namespace AtlasLedger.Server.Market.Archive
 
         /// <summary>A rate's days.</summary>
         Rates = 4,
+
+        /// <summary>A company's whole fundamentals answer: asked, whether the vendor had one or not.</summary>
+        Fundamentals = 5,
     }
 }

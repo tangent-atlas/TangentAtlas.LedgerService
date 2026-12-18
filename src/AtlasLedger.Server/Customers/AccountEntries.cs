@@ -87,6 +87,42 @@ namespace AtlasLedger.Server.Customers
             }
         }
 
+        /// <summary>
+        /// Whether a Play Money brokerage account may be opened at its broker, with nothing in it (founder, December 17: the
+        /// account is opened first, with no opening balance; once it has its number there, what the person put in is added as a
+        /// holding, cash, by <see cref="Change"/>).
+        /// </summary>
+        /// <param name="partition">The tenant.</param>
+        /// <param name="accountId">The account.</param>
+        /// <param name="hasBroker">Whether the ledger reaches a broker.</param>
+        /// <returns>Why it can't be (Problem), or the account's number and name at the broker; null when the tenant has no such account.</returns>
+        public static (string? Problem, string Number, string Name)? OpenAtBroker(LedgerPartition partition, Guid accountId, Func<EventSource, bool> hasBroker)
+        {
+            ArgumentNullException.ThrowIfNull(partition);
+            ArgumentNullException.ThrowIfNull(hasBroker);
+            lock (partition.SyncRoot)
+            {
+                if (partition.FindAccount(accountId) is not { } account)
+                {
+                    return null;
+                }
+
+                if (NotByHand(account, ActivityOf(partition, accountId)) is { } reason)
+                {
+                    return (reason, string.Empty, string.Empty);
+                }
+
+                if (!IsAtBroker(account))
+                {
+                    return ("Only a Play Money brokerage account is held at the Play Money Brokerage.", string.Empty, string.Empty);
+                }
+
+                return ToBroker(account, hasBroker) is { } refused
+                    ? (refused, string.Empty, string.Empty)
+                    : (null, account.ExternalAccountId!, account.Node.DisplayName);
+            }
+        }
+
         /// <summary>Writes what it takes for an account to hold what its owner entered.</summary>
         /// <param name="partition">The tenant.</param>
         /// <param name="accountId">The account.</param>

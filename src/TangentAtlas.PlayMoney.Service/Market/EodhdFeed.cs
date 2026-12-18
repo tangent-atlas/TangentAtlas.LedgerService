@@ -6,7 +6,6 @@ namespace TangentAtlas.PlayMoney.Service.Market
 {
     using System;
     using System.Collections.Generic;
-    using System.Linq;
     using System.Net.Http;
     using System.Threading;
     using System.Threading.Tasks;
@@ -58,23 +57,14 @@ namespace TangentAtlas.PlayMoney.Service.Market
         public async Task<IReadOnlyList<EodhdEvent>> GetSplitsAsync(DateOnly day, CancellationToken cancellationToken) =>
             EodhdParser.ParseBulkSplits(await this.GetAsync($"api/eod-bulk-last-day/{Country}?type=splits&date={day:yyyy-MM-dd}&fmt=json", cancellationToken));
 
-        /// <summary>Gets live prices for a few securities.</summary>
-        /// <param name="codes">The codes (without the exchange suffix).</param>
+        /// <summary>
+        /// Gets every US security's delayed price in one request (100 calls of the day's allowance, however many it answers with).
+        /// EODHD wants a security in the address all the same; <c>ex</c> is what asks for the whole exchange.
+        /// </summary>
         /// <param name="cancellationToken">Cancels the request.</param>
-        /// <returns>The last prices.</returns>
-        public async Task<IReadOnlyList<KeyValuePair<string, decimal>>> GetLiveAsync(IReadOnlyList<string> codes, CancellationToken cancellationToken)
-        {
-            ArgumentNullException.ThrowIfNull(codes);
-            if (codes.Count == 0)
-            {
-                return [];
-            }
-
-            var first = Uri.EscapeDataString(codes[0]) + ".US";
-            var rest = string.Join(',', codes.Skip(1).Select(c => Uri.EscapeDataString(c) + ".US"));
-            var path = rest.Length == 0 ? $"api/real-time/{first}?fmt=json" : $"api/real-time/{first}?s={rest}&fmt=json";
-            return EodhdParser.ParseLive(await this.GetAsync(path, cancellationToken));
-        }
+        /// <returns>The prices, and the time they are from.</returns>
+        public async Task<EodhdDelayedPrices> GetDelayedPricesAsync(CancellationToken cancellationToken) =>
+            EodhdParser.ParseDelayed(await this.GetAsync($"api/real-time/SPY.{Country}?ex={Country}&fmt=json", cancellationToken));
 
         private async Task<string> GetAsync(string path, CancellationToken cancellationToken)
         {

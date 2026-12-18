@@ -26,8 +26,8 @@ namespace AtlasLedger.TestData
 
             forward-test writes the forward test's household (the stats tenant) as scripts for script-loader:
               forward-test-reference.json  the Play Money Brokerage, SPY, the "Forward Test" household and its three
-                                     portfolios, each with its model and its Play Money account: the Joe 20 @ 18% by
-                                     Size (TA500, 20 companies), the Joe 100 @ 18% by Quality (TA500Q, 100) and SPY
+                                     portfolios, each with its model and its Play Money account: the Joe 20 by Size at
+                                     18% (TA500, 20 companies), the Joe 100 by Quality at 18% (TA500Q, 100) and SPY
                                      Fully Invested (all SPY, 0.5% band: it only ever buys SPY with its dividends)
               forward-test-weights.json    SPY Fully Invested's weight (the personal indexes' come from their rankings)
               forward-test-deposits.json   each account's Play Money deposit at the open of --start; the ledger
@@ -47,7 +47,7 @@ namespace AtlasLedger.TestData
                                      Load the history or the trading script, not both.
               joe10-opening.json     the deposit only, for an account the rules rebalance: with the
                                      the weights, the rules allocate the Joe 10 and order it when the
-                                     trading window opens (3:45 pm New York, while the trading switch is on)
+                                     trading window opens (3:55 pm New York, while the trading switch is on)
               joe10-weights.json     the close's weights (each company's own weight, fully invested) as
                                      the Joe 10 model's weights: load it once, then each day replace them with
                                      ledger-operator weights <tenant> joe10-weights.json

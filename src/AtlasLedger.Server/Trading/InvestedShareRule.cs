@@ -27,7 +27,7 @@ namespace AtlasLedger.Server.Trading
         /// <param name="measure">The thermostat's measure.</param>
         /// <param name="pool">The pool's value in the currency.</param>
         /// <param name="stocks">The value of the pool's stocks in the currency (not cash, not the reserve asset).</param>
-        /// <param name="isRebalanceDay">Whether the ranking's rebalance day is due (today, before its close).</param>
+        /// <param name="isRebalanceDay">Whether the ranking's rebalance day is due (today, its run not over).</param>
         /// <returns>The invested share.</returns>
         public static InvestedShare Decide(InvestedShare measure, decimal pool, decimal stocks, bool isRebalanceDay)
         {
@@ -141,7 +141,7 @@ namespace AtlasLedger.Server.Trading
                     measure.Share,
                     pool.Value,
                     StocksOf(positions, members, cash, portfolio.ReserveAssetId) + OnOrderOf(orders, members, quoted, prices, portfolio.ReserveAssetId) + HeldBackOf(failed, quoted, prices, portfolio.ReserveAssetId),
-                    TradingWindow.IsRebalanceDue(set.RebalanceDay, window.Now)));
+                    TradingWindow.IsRebalanceDue(set.RebalanceDay, window)));
         }
     }
 }

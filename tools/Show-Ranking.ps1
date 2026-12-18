@@ -8,8 +8,14 @@
     EODHD_API_TOKEN environment variable if it is set, otherwise the one Start-LocalLedger.ps1 keeps encrypted for you in
     %APPDATA%\TangentAtlas\eodhd-token.xml.  The token is given to that process only.
 
+    Every input is read from the market archive (the eodhd schema in the ledger's database), never from EODHD directly:
+    the whole market's closes on the ranking day (its bulk file, 100 calls, kept once), the symbol lists, and each company's
+    whole fundamentals answer, daily bars from 2019 and splits (12 calls, kept once).  What the archive lacks is fetched
+    into it first, within -Budget, so a ranking run again reads exactly what it read the first time, and -Offline reads the
+    archive alone.  -Source Vendor asks EODHD directly as before (market.VendorAnswer), for the forward test's parity check.
+
     A ranking examines the 1,000 listings most traded by value that day, plus every company in the previous ranking of the
-    run, and asks EODHD for each one's company data once (about 15 requests' worth of credits each: the fundamentals, the
+    run, and asks for each one's company data once (about 15 requests' worth of credits each: the fundamentals, the
     first close, the splits and the closes around each split; kept in memory for the run): the first day takes a few
     minutes, later days in the same run reuse most of it.
 
@@ -29,21 +35,29 @@
     each company told the SEC on the cover of its 10-Q or 10-K (SEC EDGAR; free, no key, about a minute).  A company
     that differs by more than 5% on any ranking day is marked "≠".  A cross-check only: no ranking uses it.
 
+.PARAMETER Source
+    Archive (the default): read the market archive, fetching what it lacks into it.  Vendor: ask EODHD directly, its
+    answers kept in market.VendorAnswer (the way rankings were built before the archive).
+
+.PARAMETER Budget
+    The EODHD calls this run may spend fetching what the archive lacks (default 60,000).  A run that reaches it stops, and
+    the next run goes on from what was kept.
+
 .PARAMETER Fresh
-    Ask EODHD again even for answers kept in the database and still current (what comes is kept too).  Without it, every
+    With -Source Vendor: ask EODHD again even for answers kept in the database and still current (what comes is kept too).  Without it, every
     answer EODHD gave before is read from market.VendorAnswer: a past day's bulk file and closes for good, fundamentals,
     splits and the symbol lists for a week.  A rerun then costs only what is new.
 
 .PARAMETER Quality
-    Also rank each day's 200 largest by profitability (TA500Q, the Joe 100 Quality's rule: gross profit to assets, or
+    Also rank each day's 200 largest by profitability (TA500Q, the Joe 100 by Quality's rule: gross profit to assets, or
     return on assets for banks and insurers, from the SEC filings made by the ranking day) and print it.  The SEC's company
     facts (data.sec.gov, free, no key, about 30 seconds the first time) are kept with EODHD's answers and read from there
     afterwards.  With -Store its top 150 are kept too, under TA500Q: the portfolio page's "Ranked by" offers Quality once
     they are.
 
 .PARAMETER Offline
-    Read only EODHD's answers already kept in the database, whatever their age, and never ask EODHD: a day already ranked,
-    ranked again at no cost in API calls.  A request not kept stops the run.  No EODHD token is needed.  With -Quality the
+    Read only what the archive keeps (with -Source Vendor: only EODHD's answers kept), and never ask EODHD: a day already
+    ranked, ranked again at no cost in API calls.  An input not kept stops the run and names it.  No EODHD token is needed.  With -Quality the
     SEC (free) is still asked for the company facts not kept yet.
 
 .PARAMETER Store
@@ -71,15 +85,20 @@
 
 .EXAMPLE
     .\tools\Show-Ranking.ps1 -Date 2026-12-11 -Quality -Offline -Top 100
-    The quality ranking of December 11 from the answers kept that evening: no EODHD calls.
+    The quality ranking of December 11 from what the archive keeps: no EODHD calls.
+
+.EXAMPLE
+    .\tools\Show-Ranking.ps1 -Since 2021 -Quality -Store
+    Every Size and Quality ranking since 2021, kept for the portfolio page, the archive filled first with what it lacks
+    (the first time about 45,000 calls; afterwards none).
 
 .EXAMPLE
     .\tools\Show-Ranking.ps1 -Since 2021 -Quality -Offline -Store
-    Every quality ranking since 2021, kept for the portfolio page (TA500 is kept again too, from the same answers).
+    The same from the archive alone: no EODHD calls.
 
 .EXAMPLE
     .\tools\Show-Ranking.ps1 -Since 2021 -Audit
-    Every ranking since 2021, then the corporate-action audit (about an hour and 30,000 credits the first time).
+    Every ranking since 2021, then the corporate-action audit (read from the archive: no calls once it is filled).
 #>
 [CmdletBinding()]
 param(
@@ -91,6 +110,8 @@ param(
     [switch]$Fresh,
     [switch]$Quality,
     [switch]$Offline,
+    [ValidateSet('Archive', 'Vendor')][string]$Source = 'Archive',
+    [ValidateRange(0, 1000000)][int]$Budget = 60000,
     [string]$Connection = 'Server=localhost;Database=AtlasLedger;Trusted_Connection=True;TrustServerCertificate=True',
     [ValidateRange(1, 300)][int]$Top = 0
 )
@@ -113,6 +134,9 @@ if ($Since) { $arguments += '--since', $Since }
 # The database always: EODHD's answers are kept there and read first, so a rerun costs almost nothing (-Fresh asks again).
 $arguments += "--ConnectionStrings:Ledger=$Connection"
 if ($Store) { $arguments += '--store', 'true' }
+$arguments += '--source', $Source.ToLowerInvariant()
+if ($Source -eq 'Archive') { $arguments += '--budget', $Budget }
+if ($Fresh -and $Source -eq 'Archive') { throw '-Fresh asks EODHD again for answers kept in market.VendorAnswer: it goes with -Source Vendor.  The archive is append-only: what EODHD restates is added when it is fetched again.' }
 if ($Fresh) { $arguments += '--fresh', 'true' }
 if ($Quality) { $arguments += '--quality', 'true' }
 if ($Offline) {

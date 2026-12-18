@@ -12,10 +12,12 @@ namespace AtlasLedger.Tests
     using System.Threading.Tasks;
     using Microsoft.AspNetCore.Builder;
     using server::AtlasLedger.Server;
+    using TangentAtlas.Testing;
     using Xunit;
 
     /// <summary>
-    /// Runs one real server for a test class, on a free local port, with a fast market feed.
+    /// Runs one real server for a test class, on a free local port, with a fast market feed.  What it logs is captured in
+    /// <see cref="Logs"/>, off the console.
     /// </summary>
     public sealed class ServerFixture : IAsyncLifetime
     {
@@ -45,6 +47,11 @@ namespace AtlasLedger.Tests
         public HttpClient HttpClient { get; private set; } = new HttpClient();
 
         /// <summary>
+        /// Gets what the server logged: kept here, never written to the console, for a test that expects a warning to assert on.
+        /// </summary>
+        public LogCapture Logs { get; } = new LogCapture();
+
+        /// <summary>
         /// Gets the running server's services, for what a test stands in for (the market history service publishing closes).
         /// </summary>
         public IServiceProvider Services => this.application?.Services ?? throw new InvalidOperationException("The server isn't running.");
@@ -68,10 +75,6 @@ namespace AtlasLedger.Tests
                     "--urls", "http://127.0.0.1:0",
                     "--MarketFeed:TickInterval=00:00:00.300",
                     "--Services:StartOn=",   // every test starts with every service off, and turns on what it needs
-                    "--Logging:LogLevel:Default=None",
-                    "--Logging:LogLevel:Bellerophon.Runtime=None",   // appsettings.json raises it; tests stay quiet
-                    "--Logging:LogLevel:Microsoft.Hosting.Lifetime=None",
-                    "--Logging:LogLevel:AtlasLedger=None",
 
                     // Tests trade in the default window (15 minutes before the close), and never reach a Play Money Brokerage
                     // running on this machine: a test that trades puts its own in the server (TestBrokerage).
@@ -80,7 +83,11 @@ namespace AtlasLedger.Tests
                     "--Broker:PlayMoneyAddress=",
                     "--Broker:ImportInterval=00:00:00.100",
                 }.Concat(this.extraArgs).ToArray(),
-                this.configureServices);
+                services =>
+                {
+                    this.Logs.ReplaceProviders(services);
+                    this.configureServices?.Invoke(services);
+                });
             await this.application.StartAsync().ConfigureAwait(false);
             this.HttpClient = new HttpClient { BaseAddress = new Uri(this.application.Urls.First() + "/") };
         }

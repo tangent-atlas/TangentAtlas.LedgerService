@@ -16,8 +16,8 @@ namespace AtlasLedger.Client.TestData
     /// Play Money account at the Play Money Brokerage and $1,000,000 of Play Money in cash, which the ledger invests at the
     /// first trading window.
     /// <list type="bullet">
-    /// <item>The Joe 20 @ 18% by Size: a personal index of the 20 largest companies of the TA500, at an 18% volatility target.</item>
-    /// <item>The Joe 100 @ 18% by Quality: a personal index of the 100 most profitable of the 200 largest (TA500Q), at 18%.</item>
+    /// <item>The Joe 20 by Size at 18%: a personal index of the 20 largest companies of the TA500, at an 18% volatility target.</item>
+    /// <item>The Joe 100 by Quality at 18%: a personal index of the 100 most profitable of the 200 largest (TA500Q), at 18%.</item>
     /// <item>SPY Fully Invested, the benchmark: a fixed-weights model, all SPY, fully invested, with a 0.5% band.  With one
     /// security at 100%, the only trade the band can make after the first purchase is buying SPY with the dividends' cash
     /// once it passes 0.5% of the account: its one automatic action.</item>
@@ -47,8 +47,8 @@ namespace AtlasLedger.Client.TestData
         /// <summary>The three portfolios, in the order the household shows them.</summary>
         public static readonly IReadOnlyList<Member> Members =
         [
-            new("joe20-size", "Joe 20 @ 18% by Size", "PAPER-200020", ModelKind.ConstantWeightIndex, "TA500", 20),
-            new("joe100-quality", "Joe 100 @ 18% by Quality", "PAPER-200100", ModelKind.ConstantWeightIndex, "TA500Q", 100),
+            new("joe20-size", "Joe 20 by Size at 18%", "PAPER-200020", ModelKind.ConstantWeightIndex, "TA500", 20),
+            new("joe100-quality", "Joe 100 by Quality at 18%", "PAPER-200100", ModelKind.ConstantWeightIndex, "TA500Q", 100),
             new("spy-fully-invested", "SPY Fully Invested", "PAPER-200500", ModelKind.FixedWeights, null, 0),
         ];
 

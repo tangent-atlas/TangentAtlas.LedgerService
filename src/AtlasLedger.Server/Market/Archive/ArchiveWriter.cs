@@ -207,40 +207,10 @@ namespace AtlasLedger.Server.Market.Archive
                     break;
                 }
 
-                var exchange = this.feed.Exchange;
                 var now = this.clock.GetUtcNow();
                 foreach (var kind in series)
                 {
-                    switch (kind)
-                    {
-                        case ArchiveSeries.DailyBars:
-                            if (await this.RequestAsync("eod", () => this.feed.GetBarsAsync(listing.Code, from, through, cancellationToken)).ConfigureAwait(false) is { } bars)
-                            {
-                                var added = await this.archive.AddBarsAsync(bars.Rows, now, new ArchiveScope(exchange, listing.Code, from, through), cancellationToken).ConfigureAwait(false);
-                                await this.RecordAsync("eod", bars, null, bars.Rows.Count, added, cancellationToken).ConfigureAwait(false);
-                                await this.CoverAsync(kind, listing.Code, from, through, now, cancellationToken).ConfigureAwait(false);
-                            }
-
-                            break;
-                        case ArchiveSeries.Dividends:
-                            if (await this.RequestAsync("div", () => this.feed.GetDividendsAsync(listing.Code, from, cancellationToken)).ConfigureAwait(false) is { } dividends)
-                            {
-                                var added = await this.archive.AddDividendsAsync(dividends.Rows, now, new ArchiveScope(exchange, listing.Code, from, null), cancellationToken).ConfigureAwait(false);
-                                await this.RecordAsync("div", dividends, null, dividends.Rows.Count, added, cancellationToken).ConfigureAwait(false);
-                                await this.CoverAsync(kind, listing.Code, from, through, now, cancellationToken).ConfigureAwait(false);
-                            }
-
-                            break;
-                        default:
-                            if (await this.RequestAsync("splits", () => this.feed.GetSplitsAsync(listing.Code, cancellationToken)).ConfigureAwait(false) is { } splits)
-                            {
-                                var added = await this.archive.AddSplitsAsync(splits.Rows, now, new ArchiveScope(exchange, listing.Code), cancellationToken).ConfigureAwait(false);
-                                await this.RecordAsync("splits", splits, null, splits.Rows.Count, added, cancellationToken).ConfigureAwait(false);
-                                await this.CoverAsync(kind, listing.Code, from, through, now, cancellationToken).ConfigureAwait(false);
-                            }
-
-                            break;
-                    }
+                    await this.FetchSeriesAsync(listing.Code, kind, from, through, now, cancellationToken).ConfigureAwait(false);
                 }
 
                 done++;
@@ -263,7 +233,7 @@ namespace AtlasLedger.Server.Market.Archive
             var wanted = new List<string>();
             foreach (var code in codes.Distinct(StringComparer.Ordinal))
             {
-                if (refresh || await this.archive.ReadFundamentalsAsync(code, this.feed.Exchange, AllSections, null, cancellationToken).ConfigureAwait(false) is null)
+                if (refresh || !await this.HasAskedFundamentalsAsync(code, cancellationToken).ConfigureAwait(false))
                 {
                     wanted.Add(code);
                 }
@@ -277,25 +247,104 @@ namespace AtlasLedger.Server.Market.Archive
                     break;
                 }
 
-                var answer = await this.RequestAsync("fundamentals", () => this.feed.GetFundamentalsAsync(code, cancellationToken)).ConfigureAwait(false);
-                if (answer is not null)
-                {
-                    var now = this.clock.GetUtcNow();
-                    var added = 0;
-                    if (answer.Found && answer.Rows.Count == 1)
-                    {
-                        added += await this.archive.AddFundamentalsAsync(new ArchivedFundamentals(code, this.feed.Exchange, AllSections, now, answer.Rows[0]), cancellationToken).ConfigureAwait(false) ? 1 : 0;
-                        var counts = EodhdArchiveFeed.ReadShareCounts(code, this.feed.Exchange, answer.Rows[0]);
-                        added += await this.archive.AddShareCountsAsync(counts, now, new ArchiveScope(this.feed.Exchange, code), cancellationToken).ConfigureAwait(false);
-                    }
-
-                    await this.RecordAsync("fundamentals", answer, null, answer.Rows.Count, added, cancellationToken).ConfigureAwait(false);
-                }
-
+                await this.FetchFundamentalsAsync(code, cancellationToken).ConfigureAwait(false);
                 done++;
             }
 
             return new FillProgress(done, wanted.Count - done);
+        }
+
+        /// <summary>
+        /// Fetches one day's bulk file of closes (100 calls) when none is kept for it: the whole market's closes that day,
+        /// companies since delisted among them, as a ranking reads them.
+        /// </summary>
+        /// <param name="day">The market day.</param>
+        /// <param name="cancellationToken">Cancels the run.</param>
+        /// <returns>True when the day's closes are kept (already, or now); false when the budget can't pay for them or the
+        /// request failed.</returns>
+        public async Task<bool> FillDayBarsAsync(DateOnly day, CancellationToken cancellationToken)
+        {
+            if ((await this.archive.ReadAnsweredDaysAsync(BarsEndpoint, day, day, cancellationToken).ConfigureAwait(false)).Contains(day))
+            {
+                return true;
+            }
+
+            if (!this.Budget.Allows(DayCalls / 3)
+                || await this.RequestAsync(BarsEndpoint, () => this.feed.GetDayBarsAsync(day, cancellationToken)).ConfigureAwait(false) is not { } rows)
+            {
+                return false;
+            }
+
+            var added = await this.archive.AddBarsAsync(rows.Rows, this.clock.GetUtcNow(), null, cancellationToken).ConfigureAwait(false);
+            await this.RecordAsync(BarsEndpoint, rows, day, rows.Rows.Count, added, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        /// <summary>
+        /// What a ranking needs of a company that the archive lacks: its whole fundamentals answer (10 calls), its daily bars
+        /// from a day (1 call) and its splits (1 call).  A series kept from that day through the day needed is not asked again.
+        /// </summary>
+        /// <param name="code">EODHD's code.</param>
+        /// <param name="from">The first day of bars needed.</param>
+        /// <param name="needed">The last day of bars needed.</param>
+        /// <param name="through">The last day to ask for when asking: the latest published close.</param>
+        /// <param name="cancellationToken">Cancels the run.</param>
+        /// <returns>True when the archive holds all of it; false when the budget can't pay for what is missing.</returns>
+        public async Task<bool> FillCompanyAsync(string code, DateOnly from, DateOnly needed, DateOnly through, CancellationToken cancellationToken)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(code);
+            var missing = await this.MissingForRankingAsync(code, from, needed, cancellationToken).ConfigureAwait(false);
+            var calls = missing.Sum(series => series == ArchiveSeries.Fundamentals ? 10 : 1);
+            if (calls == 0)
+            {
+                return true;
+            }
+
+            if (!this.Budget.Allows(calls))
+            {
+                return false;
+            }
+
+            var now = this.clock.GetUtcNow();
+            foreach (var series in missing)
+            {
+                if (series == ArchiveSeries.Fundamentals)
+                {
+                    await this.FetchFundamentalsAsync(code, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await this.FetchSeriesAsync(code, series, from, through, now, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            return (await this.MissingForRankingAsync(code, from, needed, cancellationToken).ConfigureAwait(false)).Count == 0;
+        }
+
+        /// <summary>What a ranking needs of a company that the archive lacks (<see cref="FillCompanyAsync"/>).</summary>
+        /// <param name="code">EODHD's code.</param>
+        /// <param name="from">The first day of bars needed.</param>
+        /// <param name="needed">The last day of bars needed.</param>
+        /// <param name="cancellationToken">Cancels the read.</param>
+        /// <returns>The series missing.</returns>
+        public async Task<IReadOnlyList<ArchiveSeries>> MissingForRankingAsync(string code, DateOnly from, DateOnly needed, CancellationToken cancellationToken)
+        {
+            var missing = new List<ArchiveSeries>();
+            if (!await this.HasAskedFundamentalsAsync(code, cancellationToken).ConfigureAwait(false))
+            {
+                missing.Add(ArchiveSeries.Fundamentals);
+            }
+
+            foreach (var series in new[] { ArchiveSeries.DailyBars, ArchiveSeries.Splits })
+            {
+                var coverage = await this.archive.GetCoverageAsync(series, code, this.feed.Exchange, cancellationToken).ConfigureAwait(false);
+                if (coverage is null || coverage.From > from || coverage.Through < needed)
+                {
+                    missing.Add(series);
+                }
+            }
+
+            return missing;
         }
 
         private static IEnumerable<DateOnly> MarketDays(DateOnly from, DateOnly through)
@@ -327,6 +376,73 @@ namespace AtlasLedger.Server.Market.Archive
         private Task CoverAsync(ArchiveSeries series, string code, DateOnly from, DateOnly through, DateTimeOffset now, CancellationToken cancellationToken) =>
             this.archive.SetCoverageAsync(new ArchiveCoverage(series, code, this.feed.Exchange, from, through, now, now), cancellationToken);
 
+        /// <summary>
+        /// Whether the vendor has been asked for a company's fundamentals: noted since the ranking reads the archive, or an
+        /// answer kept from before.
+        /// </summary>
+        private async Task<bool> HasAskedFundamentalsAsync(string code, CancellationToken cancellationToken) =>
+            await this.archive.GetCoverageAsync(ArchiveSeries.Fundamentals, code, this.feed.Exchange, cancellationToken).ConfigureAwait(false) is not null
+            || await this.archive.ReadFundamentalsAsync(code, this.feed.Exchange, AllSections, null, cancellationToken).ConfigureAwait(false) is not null;
+
+        /// <summary>Fetches a company's whole fundamentals answer, keeps it with the share counts read from it, and notes it asked.</summary>
+        private async Task FetchFundamentalsAsync(string code, CancellationToken cancellationToken)
+        {
+            var answer = await this.RequestAsync("fundamentals", () => this.feed.GetFundamentalsAsync(code, cancellationToken)).ConfigureAwait(false);
+            if (answer is null)
+            {
+                return;   // failed: recorded, and asked again next time
+            }
+
+            var now = this.clock.GetUtcNow();
+            var added = 0;
+            if (answer.Found && answer.Rows.Count == 1)
+            {
+                added += await this.archive.AddFundamentalsAsync(new ArchivedFundamentals(code, this.feed.Exchange, AllSections, now, answer.Rows[0]), cancellationToken).ConfigureAwait(false) ? 1 : 0;
+                var counts = EodhdArchiveFeed.ReadShareCounts(code, this.feed.Exchange, answer.Rows[0]);
+                added += await this.archive.AddShareCountsAsync(counts, now, new ArchiveScope(this.feed.Exchange, code), cancellationToken).ConfigureAwait(false);
+            }
+
+            await this.RecordAsync("fundamentals", answer, null, answer.Rows.Count, added, cancellationToken).ConfigureAwait(false);
+            var today = DateOnly.FromDateTime(now.UtcDateTime);
+            await this.archive.SetCoverageAsync(new ArchiveCoverage(ArchiveSeries.Fundamentals, code, this.feed.Exchange, today, today, now, now), cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>Fetches one of a listing's series whole (1 call) and keeps it, with what was asked.</summary>
+        private async Task FetchSeriesAsync(string code, ArchiveSeries kind, DateOnly from, DateOnly through, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            var exchange = this.feed.Exchange;
+            switch (kind)
+            {
+                case ArchiveSeries.DailyBars:
+                    if (await this.RequestAsync("eod", () => this.feed.GetBarsAsync(code, from, through, cancellationToken)).ConfigureAwait(false) is { } bars)
+                    {
+                        var added = await this.archive.AddBarsAsync(bars.Rows, now, new ArchiveScope(exchange, code, from, through), cancellationToken).ConfigureAwait(false);
+                        await this.RecordAsync("eod", bars, null, bars.Rows.Count, added, cancellationToken).ConfigureAwait(false);
+                        await this.CoverAsync(kind, code, from, through, now, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    break;
+                case ArchiveSeries.Dividends:
+                    if (await this.RequestAsync("div", () => this.feed.GetDividendsAsync(code, from, cancellationToken)).ConfigureAwait(false) is { } dividends)
+                    {
+                        var added = await this.archive.AddDividendsAsync(dividends.Rows, now, new ArchiveScope(exchange, code, from, null), cancellationToken).ConfigureAwait(false);
+                        await this.RecordAsync("div", dividends, null, dividends.Rows.Count, added, cancellationToken).ConfigureAwait(false);
+                        await this.CoverAsync(kind, code, from, through, now, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    break;
+                default:
+                    if (await this.RequestAsync("splits", () => this.feed.GetSplitsAsync(code, cancellationToken)).ConfigureAwait(false) is { } splits)
+                    {
+                        var added = await this.archive.AddSplitsAsync(splits.Rows, now, new ArchiveScope(exchange, code), cancellationToken).ConfigureAwait(false);
+                        await this.RecordAsync("splits", splits, null, splits.Rows.Count, added, cancellationToken).ConfigureAwait(false);
+                        await this.CoverAsync(kind, code, from, through, now, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    break;
+            }
+        }
+
         /// <summary>Asks the vendor, counting the calls spent; a failed request is recorded and null comes back.</summary>
         private async Task<FeedAnswer<T>?> RequestAsync<T>(string endpoint, Func<Task<FeedAnswer<T>>> request)
         {
@@ -340,13 +456,13 @@ namespace AtlasLedger.Server.Market.Archive
                     this.usage[endpoint] = (requests + 1, calls + answer.Calls);
                 }
 
-                this.failures = 0;
+                Interlocked.Exchange(ref this.failures, 0);
                 return answer;
             }
             catch (HttpRequestException exception)
             {
                 await this.archive.AddFetchAsync(new ArchiveFetch(endpoint, endpoint, this.clock.GetUtcNow(), null, 0, 0, 0, ArchiveFetchOutcome.Failed, exception.Message), CancellationToken.None).ConfigureAwait(false);
-                if (++this.failures >= FailuresInARow)
+                if (Interlocked.Increment(ref this.failures) >= FailuresInARow)
                 {
                     throw new InvalidOperationException($"The vendor failed {FailuresInARow} requests in a row; the last: {exception.Message}", exception);
                 }

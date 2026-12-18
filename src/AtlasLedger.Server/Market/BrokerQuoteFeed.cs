@@ -14,6 +14,7 @@ namespace AtlasLedger.Server.Market
     using AtlasLedger.Server.Brokers;
     using AtlasLedger.Server.Diagnostics;
     using AtlasLedger.Server.Switches;
+    using AtlasLedger.Server.Trading;
     using Microsoft.Extensions.Hosting;
     using Microsoft.Extensions.Logging;
     using Microsoft.Extensions.Options;
@@ -25,10 +26,12 @@ namespace AtlasLedger.Server.Market
     /// (<see cref="ServiceSwitchboard.MarketFeed"/>) is on.
     /// </summary>
     /// <remarks>
-    /// The Play Money Brokerage moves its own prices (real time, or made up from the last real close, labelled as such); the
+    /// The Play Money Brokerage reads its own prices (the market's, fifteen minutes delayed, once a minute); the
     /// ledger only reads them.  An asset also held at an institution the ledger has no broker for is priced by the market's
     /// closes instead.  Prices go straight into each tenant's lock-free price store: no transaction, never persisted; a quote
-    /// that hasn't changed isn't published again, so a tick costs only what changed.
+    /// that hasn't changed isn't published again, so a tick costs only what changed.  A broker that stops answering for longer
+    /// than <see cref="MarketFeedOptions.UnreachableAfter"/> is an error on each account there, cleared by its next answer
+    /// (founder, December 17): prices never flash or say how old they are; only an unhealthy broker is shown.
     /// </remarks>
     internal sealed partial class BrokerQuoteFeed : BackgroundService
     {
@@ -39,20 +42,29 @@ namespace AtlasLedger.Server.Market
         private readonly TimeProvider timeProvider;
         private readonly ILogger<BrokerQuoteFeed> logger;
         private readonly RepeatedProblems problems;
+        private readonly BrokerDifferences differences;
+
+        /// <summary>When each broker that isn't answering first failed.</summary>
+        private readonly Dictionary<EventSource, DateTimeOffset> failingSince = new();
+
+        /// <summary>The accounts showing each broker's error, to clear when it answers.</summary>
+        private readonly Dictionary<EventSource, HashSet<(Guid TenantId, Guid AccountId)>> shown = new();
 
         /// <summary>Initializes a new instance of the <see cref="BrokerQuoteFeed"/> class.</summary>
         /// <param name="ledger">The ledger.</param>
         /// <param name="connections">The brokers.</param>
+        /// <param name="differences">Where an unhealthy broker's error is shown, on each account there.</param>
         /// <param name="switchboard">The services' switches.</param>
         /// <param name="options">The settings.</param>
         /// <param name="timeProvider">The clock.</param>
         /// <param name="logger">The log.</param>
-        public BrokerQuoteFeed(Ledger ledger, BrokerConnections connections, ServiceSwitchboard switchboard, IOptions<MarketFeedOptions> options, TimeProvider timeProvider, ILogger<BrokerQuoteFeed> logger)
+        public BrokerQuoteFeed(Ledger ledger, BrokerConnections connections, BrokerDifferences differences, ServiceSwitchboard switchboard, IOptions<MarketFeedOptions> options, TimeProvider timeProvider, ILogger<BrokerQuoteFeed> logger)
         {
             ArgumentNullException.ThrowIfNull(switchboard);
             ArgumentNullException.ThrowIfNull(options);
             this.ledger = ledger;
             this.connections = connections;
+            this.differences = differences;
             this.serviceSwitch = switchboard[ServiceSwitchboard.MarketFeed];
             this.options = options.Value;
             this.timeProvider = timeProvider;
@@ -69,6 +81,12 @@ namespace AtlasLedger.Server.Market
                 {
                     if (!this.serviceSwitch.IsOn)
                     {
+                        // Switched off, the feed asks no broker: it has nothing to say about their health.
+                        foreach (var source in this.shown.Keys.ToArray())
+                        {
+                            this.Answered(source);
+                        }
+
                         await this.serviceSwitch.WaitForChangeAsync(stoppingToken).ConfigureAwait(false);
                         continue;
                     }
@@ -194,16 +212,20 @@ namespace AtlasLedger.Server.Market
                     {
                         this.LogBrokerBack(source);
                     }
+
+                    this.Answered(source);
                 }
                 catch (BrokerException exception) when (exception.Kind == BrokerFailureKind.NeedsSignIn && connection is not null)
                 {
                     this.connections.Forget(source, tenantId, connection);
+                    this.Unanswered(source);
                 }
                 catch (BrokerException exception) when (exception.Kind == BrokerFailureKind.TryLater)
                 {
                     // Not there yet (it starts after the ledger), or busy: asked again next tick, quietly.  The ledger and the
-                    // broker don't depend on one another (founder, December 11).
+                    // broker don't depend on one another (founder, December 11); only a long wait is shown.
                     this.LogQuotesUnavailable(source, exception.Failure.Reason);
+                    this.Unanswered(source);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
@@ -212,8 +234,68 @@ namespace AtlasLedger.Server.Market
                     {
                         this.LogQuotesFailed(exception, source);
                     }
+
+                    this.Unanswered(source);
                 }
             }
+        }
+
+        /// <summary>A broker answered: it is healthy, and any error it showed goes.</summary>
+        private void Answered(EventSource source)
+        {
+            this.failingSince.Remove(source);
+            if (this.shown.Remove(source, out var accounts))
+            {
+                foreach (var (tenantId, accountId) in accounts)
+                {
+                    this.differences.Set(tenantId, accountId, BreachRules.BrokerUnreachable, null);
+                }
+            }
+        }
+
+        /// <summary>A broker didn't answer: once it has gone without for long enough, each account there shows an error.</summary>
+        private void Unanswered(EventSource source)
+        {
+            var now = this.timeProvider.GetUtcNow();
+            if (!this.failingSince.TryGetValue(source, out var since))
+            {
+                this.failingSince[source] = since = now;
+            }
+
+            if (now - since < this.options.UnreachableAfter)
+            {
+                return;
+            }
+
+            if (!this.shown.TryGetValue(source, out var accounts))
+            {
+                this.shown[source] = accounts = [];
+            }
+
+            foreach (var (tenantId, accountId) in this.AccountsAt(source))
+            {
+                accounts.Add((tenantId, accountId));
+                this.differences.Set(
+                    tenantId,
+                    accountId,
+                    BreachRules.BrokerUnreachable,
+                    new Breach(BreachRules.Named(BreachRules.BrokerUnreachable, accountId), accountId, AlertSeverity.Error, "The broker isn't answering: prices aren't updating.", "Prices stay where they were until the broker answers again. This clears by itself when it does."));
+            }
+        }
+
+        /// <summary>Every open account at a broker, in every household.</summary>
+        private List<(Guid TenantId, Guid AccountId)> AccountsAt(EventSource source)
+        {
+            var accounts = new List<(Guid TenantId, Guid AccountId)>();
+            foreach (var partition in this.ledger.Partitions.Where(partition => !partition.IsFaulted).ToArray())
+            {
+                lock (partition.SyncRoot)
+                {
+                    accounts.AddRange(partition.Accounts.Where(account => account.Institution?.Source == source).Select(account => (partition.TenantId, account.AccountId)));
+                }
+            }
+
+            return accounts;
         }
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Quotes from {Broker} failed; prices stay where they were.")]

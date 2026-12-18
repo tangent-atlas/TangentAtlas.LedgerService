@@ -17,7 +17,8 @@ namespace AtlasLedger.Tests
 
     /// <summary>
     /// The Play Money Brokerage's books in the test's process, on the server's clock, in place of the Brokerage the server
-    /// would reach over HTTP: the same broker the ledger trades with in production, without a second program.
+    /// would reach over HTTP: the same broker the ledger trades with in production, without a second program.  It takes market
+    /// orders too, as a real broker does, so a test can see one order fill while another rests.
     /// </summary>
     internal sealed class TestBrokerage
     {
@@ -29,7 +30,7 @@ namespace AtlasLedger.Tests
         public TestBrokerage(TimeProvider clock, params (string Ticker, decimal Price)[] securities)
         {
             this.Clock = clock;
-            this.Book = new PlayMoneyBook(clock, new PlayMoneyOptions());
+            this.Book = new PlayMoneyBook(clock, new PlayMoneyOptions { TakesMarketOrders = true });
             foreach (var (ticker, price) in securities)
             {
                 this.Book.AddSecurity(new BrokerSecurity(ticker, ticker, ticker, BrokerSecurityKind.Stock, "NYSE", "USD"));

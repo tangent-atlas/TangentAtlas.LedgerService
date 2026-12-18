@@ -7,14 +7,16 @@
     it) keeps its books in this computer's SQL Server (database PlayMoney: it applies its own migrations at start).  It is
     given the operator key (Get-PlayMoneyOperatorKey.ps1) and, if there is one, the EODHD token, in its process's
     environment only.  With the token, each market morning at 8:00 it loads the securities list, the closes, the
-    dividends and the splits, and prices move from 9:00 to 4:00 (made up from the last real close unless -Live).  Without
-    it, nothing is listed until the token is given.  Ctrl+C stops it.
+    dividends and the splits.  Each price stays at the last official close unless -DelayedPrices.  Without the token,
+    nothing is listed until it is given.  Ctrl+C stops it.
 
     The EODHD token comes from the EODHD_API_TOKEN environment variable if it is set; otherwise from
     %APPDATA%\TangentAtlas\eodhd-token.xml, which Start-LocalLedger.ps1 -MarketHistory keeps.
 
-.PARAMETER Live
-    Real-time prices from EODHD (labelled delayed) for the securities the ledger watches, instead of made-up ones.
+.PARAMETER DelayedPrices
+    Read every US price from EODHD once a minute, 9:45 to 4:15 New York time, about fifteen minutes behind the market.  A
+    whole day costs 39,100 of the 100,000 calls the token has, which production's Brokerage shares: use it for part of a
+    day.  Without it the ledger has no prices from today, so it trades nothing.
 
 .PARAMETER NoBuild
     Run the Brokerage as last built.
@@ -25,7 +27,7 @@
 #>
 [CmdletBinding()]
 param(
-    [switch]$Live,
+    [switch]$DelayedPrices,
     [switch]$NoBuild
 )
 
@@ -38,7 +40,7 @@ $environment = [ordered]@{
     ASPNETCORE_ENVIRONMENT = 'Development'
     PlayMoney__OperatorKey = & (Join-Path $PSScriptRoot 'Get-PlayMoneyOperatorKey.ps1')
 }
-if ($Live) { $environment.PlayMoney__Market__Mode = 'Live' }
+if ($DelayedPrices) { $environment.PlayMoney__Market__ReadDelayedPrices = 'true' }
 $tokenPath = Join-Path $folder 'eodhd-token.xml'
 if ($env:EODHD_API_TOKEN) {
     Write-Host 'The EODHD token: from the EODHD_API_TOKEN environment variable.' -ForegroundColor Cyan

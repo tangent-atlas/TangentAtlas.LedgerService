@@ -103,7 +103,6 @@ namespace TangentAtlas.PlayMoney.Service
                         services.GetRequiredService<PlayMoneyPersistence>(),
                         services.GetRequiredService<TimeProvider>(),
                         market,
-                        services.GetRequiredService<PlayMoneyOptions>(),
                         loader,
                         feed,
                         history,

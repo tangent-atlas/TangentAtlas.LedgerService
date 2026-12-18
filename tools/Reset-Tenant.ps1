@@ -28,9 +28,9 @@
          start-up settings (the penny feed is off: Set-MarketFeed.ps1 -On -Production).
     Pages open on the website lose the ledger while it is stopped: reload them after.
 
-    Without -Production, against the database Start-LocalLedger.ps1 uses: stop the local ledger first (Ctrl+C in its
-    window); this refuses while it answers.  Start it again after.  The local Brokerage (Start-LocalPlayMoney.ps1) keeps
-    its book in memory only: restart it to empty it.
+    Without -Production, against the databases Start-LocalLedger.ps1 and Start-LocalPlayMoney.ps1 use (AtlasLedger and
+    PlayMoney on this computer's SQL Server): stop the local ledger and the local Brokerage first (Ctrl+C in their
+    windows); this refuses while either answers.  Start them again after (the Brokerage first).
 
 .PARAMETER TenantId
     The tenants to empty (default: the Joe 10's, 4a6f6531-3020-7061-7065-720000000001).
@@ -41,13 +41,17 @@
     customers this is safe; it must be removed or locked down before the first real account data.
 
 .PARAMETER KeepPlayMoney
-    Leave the tenants' customers at the Play Money Brokerage (production only; the ledger alone is stopped).
+    Leave the tenants' customers at the Play Money Brokerage (in production, the ledger alone is stopped; on this
+    computer, the Brokerage may go on running).
 
 .PARAMETER DryRun
     Count what would be deleted, table by table; delete nothing, stop nothing.
 
 .PARAMETER Connection
     The local database (default: Start-LocalLedger.ps1's).  Not used with -Production.
+
+.PARAMETER PlayMoneyConnection
+    The local Brokerage's database (default: Start-LocalPlayMoney.ps1's).  Not used with -Production.
 
 .PARAMETER NoBuild
     Use ledger-load as last built.
@@ -71,6 +75,7 @@ param(
     [switch]$DryRun,
     [switch]$KeepPlayMoney,
     [string]$Connection = 'Server=localhost;Database=AtlasLedger;Trusted_Connection=True;TrustServerCertificate=True',
+    [string]$PlayMoneyConnection = 'Server=localhost;Database=PlayMoney;Trusted_Connection=True;TrustServerCertificate=True',
     [switch]$NoBuild,
     [switch]$Production
 )
@@ -109,8 +114,21 @@ function Invoke-PlayMoneyDelete {
 }
 
 if (-not $Production) {
-    Invoke-Delete -ConnectionString $Connection
-    if (-not $DryRun) { Write-Host "`nDone.  Start the ledger again (.\tools\Start-LocalLedger.ps1), then load: .\tools\Set-Joe10.ps1 -Account, then -Holdings" -ForegroundColor Green }
+    # The Brokerage first: clear-playmoney refuses while it answers, and then nothing at all is deleted.
+    if (-not $KeepPlayMoney) {
+        $playMoney = @{ Connection = $PlayMoneyConnection; Server = 'http://127.0.0.1:5190' }
+        if (-not $DryRun) {
+            try { Invoke-WebRequest -Uri "$($playMoney.Server)/health" -TimeoutSec 5 -UseBasicParsing | Out-Null; $answers = $true } catch { $answers = $false }
+            if ($answers) { throw "The Brokerage answers at $($playMoney.Server): stop it first (Ctrl+C in Start-LocalPlayMoney.ps1's window), or run with -KeepPlayMoney.  Nothing was deleted." }
+        }
+        Write-Host "== The ledger's tenants ($which)" -ForegroundColor Cyan
+        Invoke-Delete -ConnectionString $Connection
+        Write-Host "== Their customers at the Play Money Brokerage" -ForegroundColor Cyan
+        Invoke-PlayMoneyDelete
+    } else {
+        Invoke-Delete -ConnectionString $Connection
+    }
+    if (-not $DryRun) { Write-Host "`nDone.  Start the Brokerage (.\tools\Start-LocalPlayMoney.ps1) and the ledger (.\tools\Start-LocalLedger.ps1) again, then load what you need (.\tools\Reset-Local.ps1 -Rebuild loads the predefined people's)." -ForegroundColor Green }
     return
 }
 

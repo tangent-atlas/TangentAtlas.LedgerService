@@ -19,23 +19,26 @@ namespace AtlasLedger.Tests
     using client::AtlasLedger.Model;
     using Microsoft.AspNetCore.Builder;
     using Microsoft.Extensions.DependencyInjection;
+    using Microsoft.Extensions.Logging;
     using server::AtlasLedger.Server;
     using server::AtlasLedger.Server.Persistence;
+    using TangentAtlas.Testing;
     using Xunit;
 
     /// <summary>
     /// Tests recovery at startup through the server's database contract, with the database kept in memory so the tests run
     /// anywhere: a second server built around the first one's database loads every tenant before it accepts traffic.  The
-    /// same tests against SQL Server are in AtlasLedger.Persistence.Tests.
+    /// same tests against SQL Server are in AtlasLedger.Persistence.Tests.  Each server logs to a capture of its own, never the
+    /// console: the tests that break the database assert on the warnings and errors that recovery logs.
     /// </summary>
     public sealed class RecoveryTests
     {
+        private const string RecoveryCategory = "AtlasLedger.Server.Persistence.LedgerRecovery";
+
         private static readonly string[] Settings =
         {
             "--environment", "Development",
             "--urls", "http://127.0.0.1:0",
-            "--Logging:LogLevel:Default=None",
-            "--Logging:LogLevel:Bellerophon.Runtime=None",   // appsettings.json raises it; tests stay quiet
             "--Persistence:RetryAttempts=3",
             "--Persistence:RetryDelay=00:00:00.010",
         };
@@ -127,10 +130,16 @@ namespace AtlasLedger.Tests
 
             // The first attempt loads one tenant whole, then the connection drops halfway through the next.
             var flaky = new FlakyDatabase(database, failuresBeforeSuccess: 1);
-            await using var second = AtlasLedgerServer.Build(Settings, services => services.AddSingleton<ILedgerDatabase>(flaky));
+            var logs = new LogCapture();
+            await using var second = Build(flaky, logs);
             await second.StartAsync(cancellationToken);
             var restarted = Tool(second);
             Assert.Equal(1, flaky.Failures);
+
+            // Recovery says what happened: one warning for the dropped connection, and no error.
+            var retry = Assert.Single(Recovery(logs));
+            Assert.Equal(LogLevel.Warning, retry.Level);
+            Assert.Equal("Connection reset by peer.", Assert.IsType<System.IO.IOException>(retry.Exception).Message);
             Assert.Equal(beforeA, Rows(await Commands.ExportAsync(restarted, firmA, cancellationToken)));
             Assert.Equal(beforeB, Rows(await Commands.ExportAsync(restarted, firmB, cancellationToken)));
         }
@@ -144,9 +153,16 @@ namespace AtlasLedger.Tests
         {
             var cancellationToken = TestContext.Current.CancellationToken;
             var flaky = new FlakyDatabase(new InMemoryLedgerDatabase(), failuresBeforeSuccess: int.MaxValue);
-            await using var application = AtlasLedgerServer.Build(Settings, services => services.AddSingleton<ILedgerDatabase>(flaky));
+            var logs = new LogCapture();
+            await using var application = Build(flaky, logs);
             await Assert.ThrowsAsync<System.IO.IOException>(() => application.StartAsync(cancellationToken));
             Assert.Equal(4, flaky.Failures);   // the first attempt and three retries
+
+            // A warning for each retry, then one critical error that says the server will not start; each with its exception.
+            var logged = Recovery(logs);
+            Assert.Equal(new[] { LogLevel.Warning, LogLevel.Warning, LogLevel.Warning, LogLevel.Critical }, logged.Select(entry => entry.Level));
+            Assert.All(logged, entry => Assert.IsType<System.IO.IOException>(entry.Exception));
+            Assert.Contains("will not start", logged[^1].Message, StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -157,17 +173,31 @@ namespace AtlasLedger.Tests
         public async Task ATenantThatFailsToLoadStopsTheServer()
         {
             var cancellationToken = TestContext.Current.CancellationToken;
-            await using var application = AtlasLedgerServer.Build(Settings, services => services.AddSingleton<ILedgerDatabase>(new BrokenDatabase()));
+            var logs = new LogCapture();
+            await using var application = Build(new BrokenDatabase(), logs);
             var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => application.StartAsync(cancellationToken));
             Assert.Contains("stored rows are inconsistent", failure.Message, StringComparison.Ordinal);
+
+            // The failure is logged as critical, with the database's exception, after the retries.
+            var critical = Assert.Single(Recovery(logs), entry => entry.Level == LogLevel.Critical);
+            Assert.Same(failure, critical.Exception);
         }
 
         private static async Task<WebApplication> StartAsync(InMemoryLedgerDatabase database, CancellationToken cancellationToken, params string[] extraSettings)
         {
-            var application = AtlasLedgerServer.Build([.. Settings, .. extraSettings], services => services.AddSingleton<ILedgerDatabase>(database));
+            var application = Build(database, new LogCapture(), extraSettings);
             await application.StartAsync(cancellationToken);
             return application;
         }
+
+        private static WebApplication Build(ILedgerDatabase database, LogCapture logs, params string[] extraSettings) =>
+            AtlasLedgerServer.Build([.. Settings, .. extraSettings], services =>
+            {
+                logs.ReplaceProviders(services);
+                services.AddSingleton(database);
+            });
+
+        private static LogCapture.Entry[] Recovery(LogCapture logs) => logs.Entries.Where(entry => entry.Category == RecoveryCategory && entry.Level >= LogLevel.Warning).ToArray();
 
         private static LedgerApiClient Tool(WebApplication application) =>
             new LedgerApiClient(new HttpClient { BaseAddress = new Uri(application.Urls.First() + "/") }, DevelopmentCallers.Tool);

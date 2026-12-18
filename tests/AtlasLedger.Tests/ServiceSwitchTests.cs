@@ -118,6 +118,10 @@ namespace AtlasLedger.Tests
             var off = await tool.SetServiceAsync(ServiceSwitchboard.MarketFeed, false, null, cancellationToken);
             Assert.False(off.IsOn);
             Assert.Null(off.OnUntil);
+            // Each refusal of a signed-in caller is logged as a warning (the server's own record of who was turned away).
+            var refusals = fixture.Logs.Problems.Where(entry => entry.Category == typeof(ServiceSwitchController).FullName).ToArray();
+            Assert.Equal(2, refusals.Length);
+            Assert.All(refusals, entry => Assert.Contains("not an allowed tool", entry.Message, StringComparison.Ordinal));
         }
 
         /// <summary>

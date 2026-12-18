@@ -21,4 +21,9 @@
     <ProjectReference Include="..\..\src\TangentAtlas.Brokers.PlayMoney\TangentAtlas.Brokers.PlayMoney.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- What a hosted server logs is captured, never written to the console (shared by the test projects). -->
+    <Compile Include="..\Shared\LogCapture.cs" Link="LogCapture.cs" />
+  </ItemGroup>
+
 </Project>

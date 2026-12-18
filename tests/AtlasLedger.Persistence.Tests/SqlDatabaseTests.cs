@@ -17,8 +17,11 @@ namespace AtlasLedger.Persistence.Tests
     using client::AtlasLedger.Client;
     using client::AtlasLedger.Client.Api;
     using client::AtlasLedger.Client.Scripts;
+    using AtlasLedger.Schema.Market;
     using Microsoft.Data.SqlClient;
+    using Microsoft.EntityFrameworkCore;
     using server::AtlasLedger.Model.Primary;
+    using TangentAtlas.Testing;
     using Xunit;
     using Ledger = server::AtlasLedger.Model.Ledger;
     using SymbolDto = client::AtlasLedger.Model.SymbolDto;
@@ -245,16 +248,21 @@ namespace AtlasLedger.Persistence.Tests
         public async Task TheServerRecoversFromSqlServer()
         {
             await using var test = await TestDatabase.CreateAsync(cancellationToken: Token);
+            await using (var market = MarketDbContextFactory.Create(test.ConnectionString))
+            {
+                await market.Database.MigrateAsync(Token);   // the market schema too, as a deployed database has: the server reads its rankings there
+            }
+
             var settings = new[]
             {
                 "--environment", "Development",
                 "--urls", "http://127.0.0.1:0",
-                "--Logging:LogLevel:Default=None",
                 $"--ConnectionStrings:Ledger={test.ConnectionString}",
             };
+            var logs = new LogCapture();
             var tenant = Guid.NewGuid();
             string[] before;
-            await using (var first = server::AtlasLedger.Server.AtlasLedgerServer.Build(settings))
+            await using (var first = server::AtlasLedger.Server.AtlasLedgerServer.Build(settings, logs.ReplaceProviders))
             {
                 await first.StartAsync(Token);
                 var tool = Tool(first);
@@ -265,9 +273,12 @@ namespace AtlasLedger.Persistence.Tests
             }
 
             Assert.True(Convert.ToInt64(await test.ExecuteAsync($"SELECT [DurableSequence] FROM [bellerophon].[Watermark] WHERE [TenantId] = '{tenant}';", Token), System.Globalization.CultureInfo.InvariantCulture) > 0);
-            await using var second = server::AtlasLedger.Server.AtlasLedgerServer.Build(settings);
+            await using var second = server::AtlasLedger.Server.AtlasLedgerServer.Build(settings, logs.ReplaceProviders);
             await second.StartAsync(Token);
             Assert.Equal(before, Rows(await Commands.ExportAsync(Tool(second), tenant, Token)));
+
+            // Neither server had trouble with its database (the rankings, the market history, the ledger itself).
+            Assert.DoesNotContain(logs.Problems, entry => entry.Exception is SqlException);
         }
 
         private static async Task FlushAsync(LedgerSqlDatabase database, LedgerPartition partition)

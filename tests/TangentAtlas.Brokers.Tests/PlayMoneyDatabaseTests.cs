@@ -14,6 +14,7 @@ namespace TangentAtlas.Brokers.Tests
     using TangentAtlas.Brokers.PlayMoney;
     using TangentAtlas.PlayMoney;
     using TangentAtlas.PlayMoney.Service;
+    using TangentAtlas.Testing;
     using Xunit;
 
     /// <summary>The Brokerage keeps its books in its own database: what it answered survives a restart.</summary>
@@ -76,8 +77,12 @@ namespace TangentAtlas.Brokers.Tests
         {
             var book = new PlayMoneyBook(clock, options);
             var app = PlayMoneyServer.Build(
-                ["--urls", "http://127.0.0.1:0", "--Logging:LogLevel:Default=None", "--PlayMoney:Market:Enabled=false", $"--PlayMoney:OperatorKey={OperatorKey}", $"--ConnectionStrings:PlayMoney={database.ConnectionString}"],
-                services => services.AddSingleton(book));
+                ["--urls", "http://127.0.0.1:0", "--PlayMoney:Market:Enabled=false", $"--PlayMoney:OperatorKey={OperatorKey}", $"--ConnectionStrings:PlayMoney={database.ConnectionString}"],
+                services =>
+                {
+                    new LogCapture().ReplaceProviders(services);   // what the Brokerage logs stays off the console
+                    services.AddSingleton(book);
+                });
             await app.StartAsync(Token);
             if (seed is not null)
             {

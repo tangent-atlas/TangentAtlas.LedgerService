@@ -135,15 +135,18 @@ namespace AtlasLedger.Tests
         /// configured: the tool client IDs are still placeholders, and without the vendor's token the security search offers
         /// only each household's own securities.
         /// </summary>
+        /// <returns>A task that completes when the test is done.</returns>
         [Fact]
-        public void TheServerWarnsAboutWhatIsNotConfigured()
+        public async Task TheServerWarnsAboutWhatIsNotConfigured()
         {
-            var problems = this.server.Logs.Problems;
             Assert.Equal(
                 new[] { "<operator-client-id>", "<script-loader-client-id>" },
-                problems.Where(entry => entry.Category == typeof(AtlasLedgerServer).Namespace && entry.Message.StartsWith("Tools:ClientIds still holds the placeholder", StringComparison.Ordinal))
+                this.server.Logs.Problems.Where(entry => entry.Category == typeof(AtlasLedgerServer).Namespace && entry.Message.StartsWith("Tools:ClientIds still holds the placeholder", StringComparison.Ordinal))
                     .Select(entry => entry.Message.Split('\'')[1]));
-            Assert.Contains(problems, entry => entry.Level == LogLevel.Warning && entry.Message.Contains("EodhdApiToken is not set; the search offers only each household's own securities", StringComparison.Ordinal));
+
+            // The security list's service logs its warning as it runs, in the background, soon after the server starts.
+            var noToken = await this.server.Logs.WaitForAsync(entry => entry.Message.Contains("EodhdApiToken is not set; the search offers only each household's own securities", StringComparison.Ordinal), TestContext.Current.CancellationToken);
+            Assert.Equal(LogLevel.Warning, noToken.Level);
         }
 
         /// <summary>

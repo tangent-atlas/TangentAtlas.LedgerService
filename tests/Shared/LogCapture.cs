@@ -8,6 +8,8 @@ namespace TangentAtlas.Testing
     using System.Collections.Concurrent;
     using System.Collections.Generic;
     using System.Linq;
+    using System.Threading;
+    using System.Threading.Tasks;
     using Microsoft.Extensions.DependencyInjection;
     using Microsoft.Extensions.DependencyInjection.Extensions;
     using Microsoft.Extensions.Logging;
@@ -18,8 +20,8 @@ namespace TangentAtlas.Testing
     /// </summary>
     /// <remarks>
     /// Shared by the test projects (each links this file).  The capture replaces every other logging provider of the host it
-    /// is added to, and takes entries from Information up whatever the host's settings say, so a test sees what the server
-    /// would have logged in production.
+    /// is added to, and takes every warning and error whatever the host's settings say, so a test sees the problems the
+    /// server would have logged in production.
     /// </remarks>
     public sealed class LogCapture : ILoggerProvider
     {
@@ -43,6 +45,32 @@ namespace TangentAtlas.Testing
         public IReadOnlyList<Entry> Since(int count) => this.entries.Skip(count).ToArray();
 
         /// <summary>
+        /// Waits for an entry that a background service logs in its own time (one that starts with the server, say).
+        /// </summary>
+        /// <param name="match">The entry wanted.</param>
+        /// <param name="cancellationToken">Cancels the wait.</param>
+        /// <returns>The first entry that matches.</returns>
+        /// <exception cref="TimeoutException">No such entry within ten seconds.</exception>
+        public async Task<Entry> WaitForAsync(Func<Entry, bool> match, CancellationToken cancellationToken)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (true)
+            {
+                if (this.entries.FirstOrDefault(match) is { } found)
+                {
+                    return found;
+                }
+
+                if (DateTime.UtcNow > deadline)
+                {
+                    throw new TimeoutException($"No such entry was logged within ten seconds; the problems logged were: {string.Join("; ", this.Problems)}");
+                }
+
+                await Task.Delay(20, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
         /// Makes this capture the only logging provider of the host whose services these are.
         /// </summary>
         /// <param name="services">The host's services, before the host is built.</param>
@@ -50,7 +78,7 @@ namespace TangentAtlas.Testing
         {
             services.RemoveAll<ILoggerProvider>();
             services.AddSingleton<ILoggerProvider>(this);
-            services.Configure<LoggerFilterOptions>(options => options.AddFilter<LogCapture>(null, LogLevel.Information));
+            services.Configure<LoggerFilterOptions>(options => options.AddFilter<LogCapture>(null, LogLevel.Warning));
         }
 
         /// <inheritdoc/>

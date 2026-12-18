@@ -14,10 +14,10 @@ namespace AtlasLedger.Persistence.Tests
     using System.Threading;
     using System.Threading.Tasks;
     using AtlasLedger.Model;
+    using AtlasLedger.Schema.Market;
     using client::AtlasLedger.Client;
     using client::AtlasLedger.Client.Api;
     using client::AtlasLedger.Client.Scripts;
-    using AtlasLedger.Schema.Market;
     using Microsoft.Data.SqlClient;
     using Microsoft.EntityFrameworkCore;
     using server::AtlasLedger.Model.Primary;

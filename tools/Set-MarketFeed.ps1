@@ -54,10 +54,12 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { throw 'Building AtlasLedger.Operator failed.' }
 }
 $operator = Join-Path $project 'bin/Release/net11.0/ledger-operator.dll'
-$arguments = switch ($PSCmdlet.ParameterSetName) {
+# @() keeps the status case an array: a switch that yields one string returns the string, and splatting a string
+# passes ledger-operator each of its letters (s e r v i c e s) instead of the one word.
+$arguments = @(switch ($PSCmdlet.ParameterSetName) {
     'On' { @('services', 'on', 'market-feed', '--for', $Hours.ToString([Globalization.CultureInfo]::InvariantCulture)) }
     'Off' { @('services', 'off', 'market-feed') }
     default { @('services') }
-}
+})
 & dotnet $operator @arguments
 if ($LASTEXITCODE -ne 0) { throw "ledger-operator $($arguments -join ' ') failed (exit code $LASTEXITCODE)." }

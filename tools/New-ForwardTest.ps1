@@ -164,7 +164,7 @@ try {
         $cashKey = Get-DerivedKey "tangent-atlas/test-data/forward-test/cash/$accountId"
         Invoke-Program $programs.AccessTest @('set-cash', "$TenantId", "$accountId", $Deposit.ToString([Globalization.CultureInfo]::InvariantCulture), '--transaction', "$cashKey")
     }
-    Write-Host "`nThe forward test's household is in tenant $TenantId, and $($identity.signInName) is its user.  The ledger invests the accounts at the trading window of $($Start.ToString('yyyy-MM-dd'))." -ForegroundColor Green
+    Write-Host "`nThe forward test's household is in tenant $TenantId, and $($identity.signInName) is its user.  The ledger invests the accounts at the first trading window on or after $($Start.ToString('yyyy-MM-dd')) (a market day's, 3:55 pm New York for Play Money)." -ForegroundColor Green
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }

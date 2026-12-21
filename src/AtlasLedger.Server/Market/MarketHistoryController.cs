@@ -1,4 +1,4 @@
-// <copyright file="MarketHistoryController.cs" company="Tangent Atlas">
+﻿// <copyright file="MarketHistoryController.cs" company="Tangent Atlas">
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
@@ -31,6 +31,9 @@ namespace AtlasLedger.Server.Market
     {
         /// <summary>The most tickers in one request.</summary>
         public const int MaximumTickers = 20;
+
+        /// <summary>The tickers of one request read at once.</summary>
+        public const int ConcurrentTickers = 5;
 
         /// <summary>The furthest back a request may start.</summary>
         public const int MaximumYears = 11;
@@ -97,30 +100,20 @@ namespace AtlasLedger.Server.Market
                 return this.Problem(statusCode: StatusCodes.Status400BadRequest, title: "The start is out of range.", detail: $"From the last {MaximumYears} years.");
             }
 
-            var histories = new List<MarketTickerDto>();
+            // A few tickers at a time: each may wait on the vendor (once a day for a ticker no portfolio holds, so the background
+            // refresh doesn't keep it), and one at a time a request of twenty waited on up to sixty vendor calls in a row.
+            var read = new (MarketTickerDto? History, string? Missing)[asked.Length];
+            await Parallel.ForEachAsync(
+                Enumerable.Range(0, asked.Length),
+                new ParallelOptions { MaxDegreeOfParallelism = ConcurrentTickers, CancellationToken = cancellationToken },
+                async (index, token) => read[index] = await this.ReadTickerAsync(asked[index], start, through, token).ConfigureAwait(false)).ConfigureAwait(false);
+            var histories = read.Where(item => item.History is not null).Select(item => item.History!).ToList();
             var missing = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var ticker in asked)
+            for (var index = 0; index < asked.Length; index++)
             {
-                try
+                if (read[index].Missing is { } why)
                 {
-                    var closes = await this.source.GetClosesAsync(ticker, start, through, cancellationToken).ConfigureAwait(false);
-                    if (closes.Count == 0)
-                    {
-                        missing[ticker] = "No closes for it in the period.";
-                        continue;
-                    }
-
-                    var dividends = await this.source.GetDividendsAsync(ticker, start, cancellationToken).ConfigureAwait(false);
-                    var splits = await this.source.GetSplitsAsync(ticker, start, cancellationToken).ConfigureAwait(false);
-                    histories.Add(new MarketTickerDto(
-                        ticker,
-                        closes.Select(close => new MarketCloseDto(close.Date, close.Close)).ToArray(),
-                        dividends.Select(dividend => new MarketDividendDto(dividend.ExDate, dividend.Amount)).ToArray(),
-                        splits.Select(split => new MarketSplitDto(split.Date, split.Ratio)).ToArray()));
-                }
-                catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested))
-                {
-                    missing[ticker] = "Its history couldn't be had from the market data vendor.";
+                    missing[asked[index]] = why;
                 }
             }
 
@@ -151,6 +144,30 @@ namespace AtlasLedger.Server.Market
 
         [GeneratedRegex("^[A-Z0-9][A-Z0-9.\\-]{0,9}$")]
         private static partial Regex TickerPattern();
+
+        private async Task<(MarketTickerDto? History, string? Missing)> ReadTickerAsync(string ticker, DateOnly start, DateOnly through, CancellationToken cancellationToken)
+        {
+            try
+            {
+                var closes = await this.source.GetClosesAsync(ticker, start, through, cancellationToken).ConfigureAwait(false);
+                if (closes.Count == 0)
+                {
+                    return (null, "No closes for it in the period.");
+                }
+
+                var dividends = await this.source.GetDividendsAsync(ticker, start, cancellationToken).ConfigureAwait(false);
+                var splits = await this.source.GetSplitsAsync(ticker, start, cancellationToken).ConfigureAwait(false);
+                return (new MarketTickerDto(
+                    ticker,
+                    closes.Select(close => new MarketCloseDto(close.Date, close.Close)).ToArray(),
+                    dividends.Select(dividend => new MarketDividendDto(dividend.ExDate, dividend.Amount)).ToArray(),
+                    splits.Select(split => new MarketSplitDto(split.Date, split.Ratio)).ToArray()), null);
+            }
+            catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested))
+            {
+                return (null, "Its history couldn't be had from the market data vendor.");
+            }
+        }
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Market history: no risk-free rate from {From}; the Sharpe ratio counts it as zero. {Reason}")]
         private partial void LogNoRate(DateOnly from, string reason);

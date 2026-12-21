@@ -24,7 +24,7 @@ namespace TangentAtlas.Brokers.Tests
 
             Assert.Contains(new DateOnly(2026, 12, 25), options.Holidays);
             Assert.Contains(new DateOnly(2026, 12, 24), options.EarlyCloses);
-            Assert.Equal((new TimeOnly(9, 45), new TimeOnly(16, 5), new TimeOnly(16, 15)), (options.PricesFrom, options.MarketOnCloseCutoff, options.PricesUntil));
+            Assert.Equal((new TimeOnly(9, 46), new TimeOnly(16, 5), new TimeOnly(16, 15), new TimeOnly(17, 0)), (options.PricesFrom, options.MarketOnCloseCutoff, options.PricesUntil, options.SettleAt));
             Assert.True(market.ReadDelayedPrices);
         }
 

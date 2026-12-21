@@ -11,10 +11,10 @@ namespace TangentAtlas.PlayMoney
     public sealed record PlayMoneyOptions
     {
         /// <summary>
-        /// Gets the time of day prices start to move: fifteen minutes after the market opens, when its delayed prices are the
-        /// day's own (founder, December 16).
+        /// Gets the time of day prices start to move: the first minute the delayed prices are the day's own.  They are sixteen
+        /// minutes behind, so the 9:30 open arrives at 9:46 (measured December 17).
         /// </summary>
-        public TimeOnly PricesFrom { get; init; } = new(9, 45);
+        public TimeOnly PricesFrom { get; init; } = new(9, 46);
 
         /// <summary>Gets the time of day prices stop moving: the last minute they are read, fifteen minutes after the close.</summary>
         public TimeOnly PricesUntil { get; init; } = new(16, 15);
@@ -25,11 +25,18 @@ namespace TangentAtlas.PlayMoney
         /// <summary>
         /// Gets the time of day from which no order is taken (or cancelled).  It is past the close because the prices are fifteen
         /// minutes behind: at 4:05 they are 3:50's, the exchanges' own cutoff (founder, December 16).  The day's official close
-        /// is neither read nor shown until prices have stopped, so nobody trades on it.
+        /// is neither read nor shown until the day is settled, so nobody trades on it.
         /// </summary>
         public TimeOnly MarketOnCloseCutoff { get; init; } = new(16, 5);
 
-        /// <summary>Gets the days the market closes early.  The cutoff and the end of prices move as much earlier as the close does.</summary>
+        /// <summary>
+        /// Gets the time of day the day's orders are settled at its official closes.  EODHD publishes a close within minutes,
+        /// then revises it for the closing auction's late prints: on December 18 AAPL's read 337.932 at 4:16 and 4:30 and
+        /// 337.76 at 5:00 (founder, December 20: settle at 5:00).
+        /// </summary>
+        public TimeOnly SettleAt { get; init; } = new(17, 0);
+
+        /// <summary>Gets the days the market closes early.  The cutoff, the end of prices and the settlement move as much earlier as the close does.</summary>
         public IReadOnlyList<DateOnly> EarlyCloses { get; init; } = [];
 
         /// <summary>Gets the time of day the market closes on those days.</summary>

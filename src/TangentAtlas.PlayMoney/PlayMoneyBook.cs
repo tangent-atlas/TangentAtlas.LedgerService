@@ -169,15 +169,15 @@ namespace TangentAtlas.PlayMoney
         /// <returns>True if it is.</returns>
         public bool IsTradingDay(DateOnly day) => day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) && !this.options.Holidays.Contains(day);
 
-        /// <summary>Says whether a day is over: its prices have stopped, so its official close may be read.</summary>
+        /// <summary>Says whether a day's prices have stopped.</summary>
         /// <param name="day">The day.</param>
         /// <returns>True once the last minute of its prices has passed.</returns>
-        public bool HasEnded(DateOnly day)
-        {
-            var now = this.clock.GetUtcNow();
-            var today = this.LocalDate(now);
-            return day < today || (day == today && this.LocalTime(now) >= this.On(day, this.options.PricesUntil).AddMinutes(1));
-        }
+        public bool HasEnded(DateOnly day) => this.IsPast(day, this.On(day, this.options.PricesUntil).AddMinutes(1));
+
+        /// <summary>Says whether a day may be settled: its official close may be read, and its orders filled at it.</summary>
+        /// <param name="day">The day.</param>
+        /// <returns>True from the settlement time (5:00 pm, three hours earlier on an early close).</returns>
+        public bool IsSettling(DateOnly day) => this.IsPast(day, this.On(day, this.options.SettleAt));
 
         /// <summary>Moves a security's price, now.</summary>
         /// <param name="securityId">The security.</param>
@@ -251,7 +251,7 @@ namespace TangentAtlas.PlayMoney
                     .SelectMany(account => account.Orders)
                     .Where(order => order.IsOpen)
                     .Select(order => this.LocalDate(order.EnteredAt))
-                    .Where(this.HasEnded)
+                    .Where(this.IsSettling)
                     .Order()
                     .Cast<DateOnly?>()
                     .FirstOrDefault();
@@ -1129,6 +1129,14 @@ namespace TangentAtlas.PlayMoney
         {
             var local = day.ToDateTime(this.On(day, this.options.MarketClose));
             return new DateTimeOffset(local, this.zone.GetUtcOffset(local));
+        }
+
+        /// <summary>Says whether a day is past a time of day: an earlier day always is.</summary>
+        private bool IsPast(DateOnly day, TimeOnly time)
+        {
+            var now = this.clock.GetUtcNow();
+            var today = this.LocalDate(now);
+            return day < today || (day == today && this.LocalTime(now) >= time);
         }
 
         /// <summary>A time of day near the close, on a day: as much earlier as that day's close is.</summary>

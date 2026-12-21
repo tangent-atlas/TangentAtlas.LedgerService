@@ -211,11 +211,16 @@ namespace TangentAtlas.Brokers.Tests
             var lastMinute = (fixture.Book.PricesMove, fixture.Book.HasEnded(fixture.Today));
             fixture.SetTime(new System.TimeOnly(13, 16));
             var over = (fixture.Book.PricesMove, fixture.Book.HasEnded(fixture.Today));
+            fixture.SetTime(new System.TimeOnly(13, 59));
+            var beforeSettling = fixture.Book.IsSettling(fixture.Today);
+            fixture.SetTime(new System.TimeOnly(14, 0));
+            var settling = fixture.Book.IsSettling(fixture.Today);
 
             Assert.True(last.IsAccepted, string.Join(" ", last.Refusals));
             Assert.Contains("until 1:05 PM", Assert.Single(late.Refusals), System.StringComparison.Ordinal);
             Assert.Equal((true, false), lastMinute);
             Assert.Equal((false, true), over);
+            Assert.Equal((false, true), (beforeSettling, settling));   // 2:00, not 5:00
         }
 
         private static async Task<BrokerPreview> PreviewAsync(PlayMoneyFixture fixture, BrokerOrderType type) =>

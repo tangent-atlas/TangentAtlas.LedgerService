@@ -14,8 +14,8 @@ namespace TangentAtlas.PlayMoney.Service.Market
     using TangentAtlas.PlayMoney.Service.Storage;
 
     /// <summary>
-    /// The Brokerage's day: the morning load on a trading day, the delayed prices read once a minute from 9:45 to 4:15, and once
-    /// they have stopped the day settled at its official closes.  Everything it changes is saved before the next tick.
+    /// The Brokerage's day: the morning load on a trading day, the delayed prices read once a minute from 9:46 to 4:15, and at
+    /// 5:00 the day settled at its official closes.  Everything it changes is saved before the next tick.
     /// </summary>
     /// <param name="book">The books.</param>
     /// <param name="persistence">Saves what changed.</param>
@@ -161,7 +161,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
 
             if (feed is null)
             {
-                if ((book.UnsettledDay() is not null || this.closed != today) && book.IsTradingDay(today) && book.HasEnded(today))
+                if ((book.UnsettledDay() is not null || this.closed != today) && book.IsTradingDay(today) && book.IsSettling(today))
                 {
                     book.CloseTheDay();
                     this.closed = today;
@@ -228,10 +228,10 @@ namespace TangentAtlas.PlayMoney.Service.Market
             LogClosedAtRealCloses(logger, day, closes.Count);
         }
 
-        /// <summary>The last market day that is over: today once its prices have stopped, else the market day before.</summary>
+        /// <summary>The last market day that may be settled: today from its settlement time, else the market day before.</summary>
         private DateOnly LastClosedDay(DateOnly today)
         {
-            var day = book.IsTradingDay(today) && book.HasEnded(today) ? today : today.AddDays(-1);
+            var day = book.IsTradingDay(today) && book.IsSettling(today) ? today : today.AddDays(-1);
             while (!book.IsTradingDay(day))
             {
                 day = day.AddDays(-1);

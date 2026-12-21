@@ -18,7 +18,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
 
         /// <summary>
         /// Gets a value indicating whether the day's prices are read from EODHD's delayed feed, every US security in one request a
-        /// minute: 100 calls each, 39,100 of the day's 100,000 (founder, December 16).  Only one Brokerage should read it, so it
+        /// minute: 100 calls each, 39,000 of the day's 100,000 (founder, December 16).  Only one Brokerage should read it, so it
         /// is off in Development; with it off, each price stays at the last official close.
         /// </summary>
         public bool ReadDelayedPrices { get; init; } = true;

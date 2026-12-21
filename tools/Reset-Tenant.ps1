@@ -26,7 +26,8 @@
          you are the server's Entra administrator; run Connect-AzAccount first if Azure asks);
       4. starts the App Services again (the Brokerage first), always (even if step 3 failed), and waits until they answer.  The ledger loads
          every tenant before it takes traffic, so this takes a few minutes.  The service switches go back to their
-         start-up settings (the penny feed is off: Set-MarketFeed.ps1 -On -Production).
+         start-up settings (the App Service's Services__StartOn).  Don't run Set-MarketFeed.ps1 -On after: a feed
+         already on until turned off would then stop after its -Hours.
     Pages open on the website lose the ledger while it is stopped: reload them after.
 
     Without -Production, against the databases Start-LocalLedger.ps1 and Start-LocalPlayMoney.ps1 use (AtlasLedger and
@@ -71,7 +72,7 @@
 
 .EXAMPLE
     .\tools\Reset-Tenant.ps1 -Production -TenantId a884ae73-759d-8d79-8f3e-a54550f8a187
-    .\tools\Set-MarketFeed.ps1 -On -Production; .\tools\New-ForwardTest.ps1 -Start 2026-12-31 -Production
+    .\tools\New-ForwardTest.ps1 -Start 2026-12-31 -Production
     Empties the forward test's stats tenant and loads its household again.
 #>
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
@@ -106,7 +107,7 @@ function Get-ReloadHint {
     $joe10 = '4a6f6531-3020-7061-7065-720000000001'
     $hints = foreach ($id in $(if ($All) { @($forwardTest, $joe10) } else { $TenantId | ForEach-Object { "$_" } })) {
         switch ($id) {
-            $forwardTest { "the forward test: .\tools\Set-MarketFeed.ps1 -On$p, then .\tools\New-ForwardTest.ps1 -Start <day>$p" }
+            $forwardTest { "the forward test: .\tools\New-ForwardTest.ps1 -Start <day>$p" }
             $joe10 { "the Joe 10: .\tools\Set-Joe10.ps1$p -Account, then -Holdings" }
             default { "tenant ${id}: load its scripts again" }
         }

@@ -14,8 +14,8 @@
     %APPDATA%\TangentAtlas\eodhd-token.xml, which Start-LocalLedger.ps1 -MarketHistory keeps.
 
 .PARAMETER DelayedPrices
-    Read every US price from EODHD once a minute, 9:45 to 4:15 New York time, about fifteen minutes behind the market.  A
-    whole day costs 39,100 of the 100,000 calls the token has, which production's Brokerage shares: use it for part of a
+    Read every US price from EODHD once a minute, 9:46 to 4:15 New York time, sixteen minutes behind the market.  A
+    whole day costs 39,000 of the 100,000 calls the token has, which production's Brokerage shares: use it for part of a
     day.  Without it the ledger has no prices from today, so it trades nothing.
 
 .PARAMETER NoBuild

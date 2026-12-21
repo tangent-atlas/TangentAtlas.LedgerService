@@ -23,9 +23,9 @@ namespace TangentAtlas.Brokers.Tests
         private static CancellationToken Token => TestContext.Current.CancellationToken;
 
         [Fact]
-        public async Task TheMarketsPricesAreReadOnceAMinuteFromNineFortyFiveToFourFifteen()
+        public async Task TheMarketsPricesAreReadOnceAMinuteFromNineFortySixToFourFifteen()
         {
-            // Founder, December 16: 391 requests a day, 100 calls each.
+            // Founder, December 20: from 9:46, when the sixteen-minute-old prices are the open's: 390 requests, 100 calls each.
             var fixture = new PlayMoneyFixture();
             var eodhd = new MadeUpEodhd(fixture.Today) { Clock = fixture.Clock };
             var engine = Engine(fixture, null, null, feed: Feed(eodhd));
@@ -35,8 +35,8 @@ namespace TangentAtlas.Brokers.Tests
                 await engine.TickAsync(Token);
             }
 
-            Assert.Equal(391, eodhd.PriceRequests.Count);
-            Assert.Equal((new TimeOnly(9, 45), new TimeOnly(16, 15)), (eodhd.PriceRequests[0], eodhd.PriceRequests[^1]));
+            Assert.Equal(390, eodhd.PriceRequests.Count);
+            Assert.Equal((new TimeOnly(9, 46), new TimeOnly(16, 15)), (eodhd.PriceRequests[0], eodhd.PriceRequests[^1]));
         }
 
         [Fact]
@@ -82,17 +82,17 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
-        public async Task WithNoFeedOrdersFillAtTheLastPriceOnceTheDayIsOver()
+        public async Task WithNoFeedOrdersFillAtTheLastPriceAtTheSettlement()
         {
             var fixture = new PlayMoneyFixture();
             var engine = Engine(fixture, null, null);
             fixture.SetTime(new TimeOnly(15, 0));
             var placed = await BuyAtTheCloseAsync(fixture, "PM-BBB", 10);
 
-            fixture.SetTime(new TimeOnly(16, 15));
+            fixture.SetTime(new TimeOnly(16, 59));
             await engine.TickAsync(Token);
             var working = await OrderAsync(fixture, placed);
-            fixture.SetTime(new TimeOnly(16, 16));
+            fixture.SetTime(new TimeOnly(17, 0));
             await engine.TickAsync(Token);
             var filled = await OrderAsync(fixture, placed);
 
@@ -100,9 +100,10 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
-        public async Task TheOfficialCloseIsNotAskedForWhileOrdersAreStillTaken()
+        public async Task TheOfficialCloseIsNotAskedForUntilTheSettlement()
         {
-            // Founder, December 16: EODHD can publish the close minutes after four, before orders end at 4:05.
+            // Founder, December 16: EODHD can publish the close minutes after four, before orders end at 4:05.  And it revises
+            // it for the closing auction (December 18: AAPL 337.932 at 4:16 and 4:30, 337.76 at 5:00), so it is read at 5:00.
             var fixture = new PlayMoneyFixture();
             var eodhd = new MadeUpEodhd(fixture.Today) { Clock = fixture.Clock };
             var history = new MemoryHistory();
@@ -110,7 +111,7 @@ namespace TangentAtlas.Brokers.Tests
             var engine = Engine(fixture, null, history, feed: Feed(eodhd));
             fixture.SetTime(new TimeOnly(16, 4));
             var placed = await BuyAtTheCloseAsync(fixture, "PM-BBB", 10);
-            foreach (var time in new[] { new TimeOnly(16, 4), new TimeOnly(16, 5), new TimeOnly(16, 15) })
+            foreach (var time in new[] { new TimeOnly(16, 4), new TimeOnly(16, 5), new TimeOnly(16, 15), new TimeOnly(16, 16), new TimeOnly(16, 59) })
             {
                 fixture.SetTime(time);
                 await engine.TickAsync(Token);
@@ -118,7 +119,7 @@ namespace TangentAtlas.Brokers.Tests
 
             var asked = eodhd.CloseRequests;
             var shown = fixture.Book.LastPrices().ToDictionary()["PM-BBB"];
-            fixture.SetTime(new TimeOnly(16, 16));
+            fixture.SetTime(new TimeOnly(17, 0));
             await engine.TickAsync(Token);
 
             Assert.Equal((0, 57.5m), (asked, shown));
@@ -135,9 +136,9 @@ namespace TangentAtlas.Brokers.Tests
             fixture.SetTime(new TimeOnly(15, 0));
             var placed = await BuyAtTheCloseAsync(fixture, "PM-BBB", 10);
 
-            fixture.SetTime(new TimeOnly(16, 16));
+            fixture.SetTime(new TimeOnly(17, 0));
             await engine.TickAsync(Token);
-            fixture.SetTime(new TimeOnly(16, 21, 1));
+            fixture.SetTime(new TimeOnly(17, 5, 1));
             await engine.TickAsync(Token);
             var waiting = await OrderAsync(fixture, placed);
             var asked = eodhd.CloseRequests;
@@ -153,7 +154,7 @@ namespace TangentAtlas.Brokers.Tests
         [Fact]
         public async Task AMarketOnCloseOrderFillsAtTheDaysRealCloseOnceItIsPublished()
         {
-            // Founder, December 12: never at a price read in the day.  At 4:16 the day's close isn't out yet: the order waits, and
+            // Founder, December 12: never at a price read in the day.  At 5:00 the day's close isn't out yet: the order waits, and
             // the close is asked for again five minutes on.
             var fixture = new PlayMoneyFixture();
             var eodhd = new MadeUpEodhd(fixture.Today) { ClosesPublished = false };
@@ -163,14 +164,14 @@ namespace TangentAtlas.Brokers.Tests
             var placed = await BuyAtTheCloseAsync(fixture, "PM-BBB", 10);
             fixture.SetPrice("PM-BBB", 61m);   // the last delayed price
 
-            fixture.SetTime(new TimeOnly(16, 16));
+            fixture.SetTime(new TimeOnly(17, 0));
             await engine.TickAsync(Token);
             var waiting = await OrderAsync(fixture, placed);
             eodhd.ClosesPublished = true;
-            fixture.SetTime(new TimeOnly(16, 19));
+            fixture.SetTime(new TimeOnly(17, 3));
             await engine.TickAsync(Token);   // too soon to ask again
             var stillWaiting = await OrderAsync(fixture, placed);
-            fixture.SetTime(new TimeOnly(16, 21, 1));
+            fixture.SetTime(new TimeOnly(17, 5, 1));
             await engine.TickAsync(Token);
             var filled = await OrderAsync(fixture, placed);
             var quote = (await fixture.Broker.GetQuotesAsync(fixture.Connection, ["PM-BBB"], Token)).Single();

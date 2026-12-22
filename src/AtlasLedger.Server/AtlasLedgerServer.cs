@@ -16,6 +16,7 @@ namespace AtlasLedger.Server
     using AtlasLedger.Server.Holdings;
     using AtlasLedger.Server.Jobs;
     using AtlasLedger.Server.Market;
+    using AtlasLedger.Server.People;
     using AtlasLedger.Server.Persistence;
     using AtlasLedger.Server.Security;
     using AtlasLedger.Server.Switches;
@@ -25,6 +26,7 @@ namespace AtlasLedger.Server
     using Microsoft.AspNetCore.Authentication;
     using Microsoft.AspNetCore.Authentication.JwtBearer;
     using Microsoft.AspNetCore.Builder;
+    using Microsoft.AspNetCore.DataProtection;
     using Microsoft.Extensions.Configuration;
     using Microsoft.Extensions.Configuration.Json;
     using Microsoft.Extensions.DependencyInjection;
@@ -107,6 +109,12 @@ namespace AtlasLedger.Server
 
             // Public profiles and the leaderboard: the only routes for people that are outside a tenant.
             builder.Services.AddCommunityAccess();
+
+            // People's own details, for the identity checks a broker must make: encrypted here before they are kept.  The keys
+            // are the platform's own ring, under a name of ours so they don't depend on where the server is installed.
+            builder.Services.AddDataProtection().SetApplicationName("AtlasLedger");
+            builder.Services.Configure<PersonDetailsOptions>(configuration.GetSection(PersonDetailsOptions.SectionName));
+            builder.Services.AddSingleton<PersonDetailsService>();
             builder.Services.Configure<BatchOptions>(configuration.GetSection(BatchOptions.SectionName));
 
             // Nor may a person change what a security already is: its symbols and factors decide what it is worth.
@@ -184,12 +192,14 @@ namespace AtlasLedger.Server
                 builder.Services.AddSingleton<IMarketHistoryStore>(new SqlMarketHistoryStore(marketConnection));
                 builder.Services.AddSingleton<Ranking.IRankingStore>(new Ranking.SqlRankingStore(marketConnection));
                 builder.Services.AddSingleton<ICommunityStore>(new SqlCommunityStore(marketConnection));
+                builder.Services.AddSingleton<IPersonDetailsStore>(new SqlPersonDetailsStore(marketConnection));
             }
             else
             {
                 builder.Services.AddSingleton<IMarketHistoryStore, InMemoryMarketHistoryStore>();
                 builder.Services.AddSingleton<Ranking.IRankingStore, Ranking.InMemoryRankingStore>();
                 builder.Services.AddSingleton<ICommunityStore, InMemoryCommunityStore>();
+                builder.Services.AddSingleton<IPersonDetailsStore, InMemoryPersonDetailsStore>();
             }
 
             builder.Services.AddSingleton<IMarketHistorySource>(services => new StoredMarketHistorySource(

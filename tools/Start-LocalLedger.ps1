@@ -111,6 +111,7 @@ $environment = [ordered]@{
     Tools__ClientIds__1 = $settings.scriptLoaderClientId
     Services__StartOn = 'rules,broker,trading,market-feed'
     Leaderboard__Enabled = 'true'
+    PersonDetails__Enabled = 'true'   # encrypted with keys Windows keeps for you alone on this computer
     Broker__PlayMoneyOperatorKey = & (Join-Path $PSScriptRoot 'Get-PlayMoneyOperatorKey.ps1')
 }
 if ($MarketHistory) {
@@ -143,10 +144,10 @@ if (-not $InMemory) {
     try {
         dotnet tool restore | Out-Null
         $env:LEDGER_SCHEMA_CONNECTION = $Connection
-        # Four schemas: the ledger's tables; our market tables (the market schema, no TenantId); the market archive,
-        # EODHD's data as it came (the eodhd schema, its own migrations; a fresh start leaves it); and what people
-        # choose to make public (the community schema: profiles and leaderboard entries).
-        foreach ($context in 'LedgerDbContext', 'MarketDbContext', 'EodhdDbContext', 'CommunityDbContext') {
+        # Five schemas: the ledger's tables; our market tables (the market schema, no TenantId); the market archive,
+        # EODHD's data as it came (the eodhd schema, its own migrations; a fresh start leaves it); what people choose to
+        # make public (the community schema: profiles and leaderboard entries); and their own details, encrypted (person).
+        foreach ($context in 'LedgerDbContext', 'MarketDbContext', 'EodhdDbContext', 'CommunityDbContext', 'PersonDbContext') {
             dotnet ef database update --project (Join-Path $repository 'src/AtlasLedger.Schema') --context $context
             if ($LASTEXITCODE -ne 0) { throw "Applying the migrations ($context) failed: is SQL Server running, and can you sign in to it?  ($Connection)" }
         }

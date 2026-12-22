@@ -37,11 +37,11 @@ namespace AtlasLedger.Tests
     /// </summary>
     public sealed class BearerTokenTests : IClassFixture<BearerTokenTests.Server>
     {
-        private const string Authority = "https://00000000-0000-0000-0000-00000000c1a0.ciamlogin.com/00000000-0000-0000-0000-00000000c1a0/v2.0";
+        internal const string Authority = "https://00000000-0000-0000-0000-00000000c1a0.ciamlogin.com/00000000-0000-0000-0000-00000000c1a0/v2.0";
+
+        internal const string ToolClientId = "00000000-0000-0000-0000-0000000000b2";
 
         private const string ApiClientId = "00000000-0000-0000-0000-0000000000a1";
-
-        private const string ToolClientId = "00000000-0000-0000-0000-0000000000b2";
 
         private const string LoaderClientId = "00000000-0000-0000-0000-0000000000b3";
 

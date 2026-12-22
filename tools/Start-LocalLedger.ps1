@@ -130,9 +130,10 @@ if (-not $InMemory) {
     try {
         dotnet tool restore | Out-Null
         $env:LEDGER_SCHEMA_CONNECTION = $Connection
-        # Three schemas: the ledger's tables; our market tables (the market schema, no TenantId); and the market archive,
-        # EODHD's data as it came (the eodhd schema, its own migrations; a fresh start leaves it).
-        foreach ($context in 'LedgerDbContext', 'MarketDbContext', 'EodhdDbContext') {
+        # Four schemas: the ledger's tables; our market tables (the market schema, no TenantId); the market archive,
+        # EODHD's data as it came (the eodhd schema, its own migrations; a fresh start leaves it); and what people
+        # choose to make public (the community schema: profiles and leaderboard entries).
+        foreach ($context in 'LedgerDbContext', 'MarketDbContext', 'EodhdDbContext', 'CommunityDbContext') {
             dotnet ef database update --project (Join-Path $repository 'src/AtlasLedger.Schema') --context $context
             if ($LASTEXITCODE -ne 0) { throw "Applying the migrations ($context) failed: is SQL Server running, and can you sign in to it?  ($Connection)" }
         }

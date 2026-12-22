@@ -44,10 +44,13 @@ migrations first (`LEDGER_SCHEMA_CONNECTION` names the database; LocalDB's `Atla
 dotnet tool restore
 dotnet ef database update --project src/AtlasLedger.Schema --context LedgerDbContext
 dotnet ef database update --project src/AtlasLedger.Schema --context MarketDbContext
+dotnet ef database update --project src/AtlasLedger.Schema --context CommunityDbContext
 ```
 
 The second is the market history kept in our own database (the `market` schema: daily closes, dividends, splits and the
-risk-free rate, the same for every tenant): fetched from the vendor once, then only what is new each day.
+risk-free rate, the same for every tenant): fetched from the vendor once, then only what is new each day. The third is what
+people choose to show one another (the `community` schema: public names, pictures and the portfolio each has published to
+the leaderboard); it belongs to people and not to a tenant.
 
 Sign-in: with `IdentityProvider:Authority` and `IdentityProvider:Audiences` set (TangentAtlas.Platform's
 `Deploy-EntraApplications.ps1` sets them in Azure), the server accepts bearer tokens from Entra External ID; otherwise it

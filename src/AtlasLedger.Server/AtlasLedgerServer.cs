@@ -11,6 +11,7 @@ namespace AtlasLedger.Server
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
     using AtlasLedger.Server.Brokers;
+    using AtlasLedger.Server.Community;
     using AtlasLedger.Server.Compliance;
     using AtlasLedger.Server.Holdings;
     using AtlasLedger.Server.Jobs;
@@ -103,6 +104,9 @@ namespace AtlasLedger.Server
 
             // Only tools write to the event log; what a person may do has a request of its own (Customers).
             builder.Services.AddEventWritesForToolsOnly();
+
+            // Public profiles and the leaderboard: the only routes for people that are outside a tenant.
+            builder.Services.AddCommunityAccess();
             builder.Services.Configure<BatchOptions>(configuration.GetSection(BatchOptions.SectionName));
             builder.Services.AddControllers().AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
             builder.Services.AddHealthChecks();
@@ -177,11 +181,13 @@ namespace AtlasLedger.Server
             {
                 builder.Services.AddSingleton<IMarketHistoryStore>(new SqlMarketHistoryStore(marketConnection));
                 builder.Services.AddSingleton<Ranking.IRankingStore>(new Ranking.SqlRankingStore(marketConnection));
+                builder.Services.AddSingleton<ICommunityStore>(new SqlCommunityStore(marketConnection));
             }
             else
             {
                 builder.Services.AddSingleton<IMarketHistoryStore, InMemoryMarketHistoryStore>();
                 builder.Services.AddSingleton<Ranking.IRankingStore, Ranking.InMemoryRankingStore>();
+                builder.Services.AddSingleton<ICommunityStore, InMemoryCommunityStore>();
             }
 
             builder.Services.AddSingleton<IMarketHistorySource>(services => new StoredMarketHistorySource(

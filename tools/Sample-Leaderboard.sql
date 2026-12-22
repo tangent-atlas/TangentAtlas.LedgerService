@@ -1,22 +1,22 @@
--- Ten made-up people on the leaderboard, so it can be seen full before anyone has three closes behind them.  For a
+-- Ten made-up portfolios on the leaderboard, so it can be seen full before anyone has three closes behind them.  For a
 -- developer's own database only: Start-LocalLedger.ps1 -SampleLeaderboard Add (or Remove) runs it, with @add 1 or 0.
 -- Their households don't exist, so the ledger leaves their entries and days as they are, and scores them as it does anyone's.
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 BEGIN TRANSACTION;
 
-DECLARE @people TABLE (Number int PRIMARY KEY, DisplayName nvarchar(24), PublicName nvarchar(32), Days int, Mean float, Deviation float);
+DECLARE @people TABLE (Number int PRIMARY KEY, PublicName nvarchar(32), Days int, Mean float, Deviation float);
 INSERT @people VALUES
-    (1, N'Quiet Tern', N'Steady 30', 23, 0.0011, 0.0043),
-    (2, N'Marsh Wren', N'Low and slow', 22, 0.0008, 0.0037),
-    (3, N'Bluebill', N'Big fifty', 19, 0.0016, 0.0083),
-    (4, N'Old Compass', N'Personal index', 23, 0.0009, 0.0072),
-    (5, N'Tall Pines', N'Index minus energy', 21, 0.0006, 0.0069),
-    (6, N'Harbor Light', N'Hundred names', 14, 0.0005, 0.0052),
-    (7, N'North Fork', N'Sleep well', 23, 0.0002, 0.0026),
-    (8, N'Second Wind', N'Bold', 11, -0.0012, 0.0110),
-    (9, N'Paper Kite', N'First try', 1, 0.0030, 0.0040),
-    (10, N'Dry Creek', N'All cash', 6, 0, 0);
+    (1, N'Steady 30', 23, 0.0011, 0.0043),
+    (2, N'Low and slow', 22, 0.0008, 0.0037),
+    (3, N'Big fifty', 19, 0.0016, 0.0083),
+    (4, N'Personal index', 23, 0.0009, 0.0072),
+    (5, N'Index minus energy', 21, 0.0006, 0.0069),
+    (6, N'Hundred names', 14, 0.0005, 0.0052),
+    (7, N'Sleep well', 23, 0.0002, 0.0026),
+    (8, N'Bold', 11, -0.0012, 0.0110),
+    (9, N'First try', 1, 0.0030, 0.0040),
+    (10, N'All cash', 6, 0, 0);
 
 DECLARE @ids TABLE (Number int PRIMARY KEY, ProfileId uniqueidentifier);
 INSERT @ids SELECT Number, CONVERT(uniqueidentifier, HASHBYTES('MD5', CONCAT('tangent-atlas/sample-leaderboard/', Number))) FROM @people;
@@ -24,7 +24,6 @@ INSERT @ids SELECT Number, CONVERT(uniqueidentifier, HASHBYTES('MD5', CONCAT('ta
 DELETE community.Standing WHERE ProfileId IN (SELECT ProfileId FROM @ids);
 DELETE community.EntryDay WHERE ProfileId IN (SELECT ProfileId FROM @ids);
 DELETE community.Entry WHERE ProfileId IN (SELECT ProfileId FROM @ids);
-DELETE community.NameClaim WHERE ProfileId IN (SELECT ProfileId FROM @ids);
 DELETE community.ProfileIdentity WHERE ProfileId IN (SELECT ProfileId FROM @ids);
 DELETE community.Profile WHERE ProfileId IN (SELECT ProfileId FROM @ids);
 
@@ -32,7 +31,7 @@ IF @add = 1
 BEGIN
     DECLARE @now datetimeoffset = SYSDATETIMEOFFSET();
     DECLARE @today date = CONVERT(date, @now AT TIME ZONE 'Eastern Standard Time');
-    INSERT community.Profile (ProfileId, DisplayName, AvatarId, CreatedAt, NameChangedAt) SELECT ids.ProfileId, people.DisplayName, NULL, @now, @now FROM @people AS people JOIN @ids AS ids ON ids.Number = people.Number;
+    INSERT community.Profile (ProfileId, AvatarId, CreatedAt) SELECT ProfileId, NULL, @now FROM @ids;
     INSERT community.ProfileIdentity (Issuer, Subject, ProfileId) SELECT N'sample', CONVERT(nvarchar(36), ProfileId), ProfileId FROM @ids;
     INSERT community.Entry (ProfileId, TenantId, PortfolioId, PublicName, PublishedAt)
         SELECT ids.ProfileId, NEWID(), NEWID(), people.PublicName, DATEADD(day, -40, @now) FROM @people AS people JOIN @ids AS ids ON ids.Number = people.Number;

@@ -53,9 +53,9 @@ namespace AtlasLedger.Server.Community
 
         /// <summary>Publishes a portfolio, in place of any other the caller had published, in this household or another.</summary>
         /// <param name="tenantId">The household.</param>
-        /// <param name="request">The portfolio, and what to call it.</param>
+        /// <param name="request">The portfolio.</param>
         /// <param name="cancellationToken">Cancels the request.</param>
-        /// <returns>The entry; 404 for a caller with no user row there, or a portfolio it doesn't have open; 409 if someone else published it; 422, with the reasons, for a name that isn't allowed or a caller with no profile.</returns>
+        /// <returns>The entry; 404 for a caller with no user row there, or a portfolio it doesn't have open; 409 if someone else published it; 422, with the reasons, for a display name that can't be shown to others.</returns>
         [HttpPut("v1/tenants/{tenantId:guid}/leaderboard-entry")]
         [Authorize(Policy = LedgerAccessPolicies.PortfolioWrite)]
         public async Task<ActionResult<LeaderboardEntry>> PublishAsync(Guid tenantId, [FromBody] PublishPortfolioRequest request, CancellationToken cancellationToken)
@@ -66,16 +66,19 @@ namespace AtlasLedger.Server.Community
                 return this.NotFound();
             }
 
+            string displayName;
             lock (partition.SyncRoot)
             {
-                if (partition.FindUserByIdentity(person.Value.Issuer, person.Value.Subject) == null || partition.FindNode(request.PortfolioId) is not { NodeType: NodeType.Portfolio, NodeStatus: NodeStatus.Active })
+                if (partition.FindUserByIdentity(person.Value.Issuer, person.Value.Subject) == null || partition.FindNode(request.PortfolioId) is not { NodeType: NodeType.Portfolio, NodeStatus: NodeStatus.Active } portfolio)
                 {
                     return this.NotFound();
                 }
+
+                displayName = portfolio.DisplayName;
             }
 
-            var publicName = DisplayNameRules.Clean(request.PublicName);
-            if (DisplayNameRules.ProblemsWithPortfolioName(publicName) is { Count: > 0 } problems)
+            var publicName = DisplayNameRules.Clean(displayName);
+            if (DisplayNameRules.ProblemsWith(publicName) is { Count: > 0 } problems)
             {
                 return this.NotAllowed(problems);
             }
@@ -89,7 +92,6 @@ namespace AtlasLedger.Server.Community
             var (outcome, entry) = await this.store.PublishAsync(person.Value, requested, request.Wording, cancellationToken).ConfigureAwait(false);
             return outcome switch
             {
-                PublishOutcome.NoProfile => this.NotAllowed(["Choose a display name first."]),
                 PublishOutcome.PublishedByAnother => this.Problem(statusCode: StatusCodes.Status409Conflict, title: "That portfolio is already published.", detail: "Someone else in your household published it."),
                 _ => entry!,
             };

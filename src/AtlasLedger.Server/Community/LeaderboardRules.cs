@@ -87,12 +87,11 @@ namespace AtlasLedger.Server.Community
                 .. from standing in standings
                    let figures = standing.Figures
                    let rank = PlaceOf(figures.SharpeRatio, places)
-                   orderby rank ?? int.MaxValue, figures.Returns descending, standing.Profile.DisplayName, standing.Profile.ProfileId
+                   orderby rank ?? int.MaxValue, figures.Returns descending, standing.Entry.PublicName, standing.Profile.ProfileId
                    select new LeaderboardRow(
                        standing.Profile.ProfileId,
-                       standing.Profile.DisplayName,
                        standing.Profile.AvatarId,
-                       standing.PublicName,
+                       standing.Entry.PublicName,
                        rank,
                        PlaceOf(standing.ScoreBefore, placesBefore) - rank,
                        figures.SharpeRatio,

@@ -17,8 +17,8 @@ namespace AtlasLedger.Persistence.Tests
     using Xunit;
 
     /// <summary>
-    /// Profiles and entries, the same in memory and in SQL Server: names are one person's at a time and stay reserved when given
-    /// up, each person has one entry, and one portfolio is published once.
+    /// Profiles and entries, the same in memory and in SQL Server: each person has one entry, and one
+    /// portfolio is published once.
     /// </summary>
     public sealed class CommunityStoreTests
     {
@@ -33,44 +33,12 @@ namespace AtlasLedger.Persistence.Tests
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
-        public async Task ANameIsOnePersonsAndStaysReservedWhenGivenUp(bool inMemory)
-        {
-            await using var database = await OpenAsync(inMemory);
-            var store = StoreOf(database);
-            Assert.Null(await store.FindProfileAsync(Ann, Token));
-
-            var (outcome, ann) = await store.SetDisplayNameAsync(Ann, "Red Fox", Now, Token);
-            Assert.Equal(DisplayNameOutcome.Set, outcome);
-            Assert.Equal(ann, await store.FindProfileAsync(Ann, Token));
-            Assert.Equal((DisplayNameOutcome.Taken, null), await store.SetDisplayNameAsync(Bob, "red_f0x", Now, Token));
-            Assert.Null(await store.FindProfileAsync(Bob, Token));
-
-            // The same name again is nothing; another, or another spelling, waits 30 days.
-            Assert.Equal((DisplayNameOutcome.Set, ann), await store.SetDisplayNameAsync(Ann, "Red Fox", Now.AddDays(1), Token));
-            Assert.Equal((DisplayNameOutcome.TooSoon, ann), await store.SetDisplayNameAsync(Ann, "Blue Fox", Now.AddDays(29), Token));
-            var changed = Now.AddDays(30);
-            var (_, blue) = await store.SetDisplayNameAsync(Ann, "Blue Fox", changed, Token);
-            Assert.Equal(ann! with { DisplayName = "Blue Fox", NameChangedAt = changed }, blue);
-
-            // The old name is reserved for 90 days, except from the person who had it.
-            Assert.Equal(DisplayNameOutcome.Taken, (await store.SetDisplayNameAsync(Bob, "Red Fox", changed.AddDays(89), Token)).Outcome);
-            Assert.Equal(DisplayNameOutcome.Set, (await store.SetDisplayNameAsync(Bob, "Red Fox", changed.AddDays(90), Token)).Outcome);
-            Assert.Equal(DisplayNameOutcome.Taken, (await store.SetDisplayNameAsync(Ann, "Red Fox", changed.AddDays(91), Token)).Outcome);
-
-            // A new spelling of one's own name keeps it.
-            Assert.Equal(DisplayNameOutcome.Set, (await store.SetDisplayNameAsync(Ann, "BLUE FOX", changed.AddDays(91), Token)).Outcome);
-            Assert.Equal(DisplayNameOutcome.Taken, (await store.SetDisplayNameAsync(new PersonIdentity("https://issuer", "ANN"), "Blue Fox", changed.AddDays(400), Token)).Outcome);
-        }
-
-        [Theory]
-        [InlineData(true)]
-        [InlineData(false)]
         public async Task ANewPictureReplacesTheOld(bool inMemory)
         {
             await using var database = await OpenAsync(inMemory);
             var store = StoreOf(database);
-            Assert.Null(await store.SetAvatarAsync(Ann, [1], Now, Token));
-            await store.SetDisplayNameAsync(Ann, "Red Fox", Now, Token);
+            Assert.Null(await store.SetAvatarAsync(Ann, null, Now, Token));
+            Assert.Null(await store.FindProfileAsync(Ann, Token));
 
             var first = (await store.SetAvatarAsync(Ann, [1, 2, 3], Now, Token))!.AvatarId!.Value;
             Assert.Equal([1, 2, 3], await store.ReadAvatarAsync(first, Token));
@@ -90,9 +58,6 @@ namespace AtlasLedger.Persistence.Tests
             await using var database = await OpenAsync(inMemory);
             var store = StoreOf(database);
             var first = new LeaderboardEntry(Guid.NewGuid(), Guid.NewGuid(), "Growth", Now);
-            Assert.Equal((PublishOutcome.NoProfile, null), await store.PublishAsync(Ann, first, "v1", Token));
-            await store.SetDisplayNameAsync(Ann, "Red Fox", Now, Token);
-            await store.SetDisplayNameAsync(Bob, "Blue Fox", Now, Token);
 
             Assert.Equal((PublishOutcome.Published, first), await store.PublishAsync(Ann, first, "v1", Token));
             Assert.Equal((PublishOutcome.PublishedByAnother, null), await store.PublishAsync(Bob, first, "v1", Token));
@@ -116,7 +81,7 @@ namespace AtlasLedger.Persistence.Tests
             if (database != null)
             {
                 Assert.Equal(
-                    "Published Growth v1, Renamed Steady v1, Removed Steady -, Published Bold v2, Published Growth v2, Removed Bold -",
+                    "Published Growth v1, Removed Steady -, Published Bold v2, Published Growth v2, Removed Bold -",
                     await database.ExecuteAsync("SELECT STRING_AGG(CONCAT(Action, ' ', PublicName, ' ', ISNULL(Wording, '-')), ', ') WITHIN GROUP (ORDER BY OccurredAt, CASE Action WHEN 'Removed' THEN 0 ELSE 1 END) FROM community.ConsentLog;", Token));
             }
         }
@@ -128,8 +93,6 @@ namespace AtlasLedger.Persistence.Tests
         {
             await using var database = await OpenAsync(inMemory);
             var store = StoreOf(database);
-            await store.SetDisplayNameAsync(Ann, "Red Fox", Now, Token);
-            await store.SetDisplayNameAsync(Bob, "Blue Fox", Now, Token);
             await store.PublishAsync(Ann, new LeaderboardEntry(Guid.NewGuid(), Guid.NewGuid(), "Growth", Now), "v1", Token);
             await store.PublishAsync(Bob, new LeaderboardEntry(Guid.NewGuid(), Guid.NewGuid(), "Income", Now), "v1", Token);
             Assert.Null(await store.FindLatestBoardAsync(Token));
@@ -153,20 +116,20 @@ namespace AtlasLedger.Persistence.Tests
             Assert.Equal(new BoardDay(start.AddDays(8), false), board);
             var measured = LeaderboardRules.Score([Day(0, 0.01m), Day(1, 0.02m), Day(8, 0.0123456789m)]);
             var before = LeaderboardRules.Score([Day(0, 0.01m), Day(1, 0.02m)]);
-            var anns = standings.Single(standing => standing.PublicName == "Growth");
+            var anns = standings.Single(standing => standing.Entry.PublicName == "Growth");
             Assert.Equal((measured.Returns, measured.TotalReturn, measured.Volatility, measured.SharpeRatio, measured.MaximumDrawdown, before.SharpeRatio), (anns.Figures.Returns, anns.Figures.TotalReturn, anns.Figures.Volatility, anns.Figures.SharpeRatio, anns.Figures.MaximumDrawdown, anns.ScoreBefore));
 
             // A new name keeps the score; a new portfolio, and one published again after being taken down, start with none.
             await store.PublishAsync(Ann, ann.Entry with { PublicName = "Steady", PublishedAt = Now.AddDays(9) }, "v1", Token);
-            Assert.Equal(3, (await store.ReadBoardAsync(Token)).Standings.Single(standing => standing.PublicName == "Steady").Figures.Returns);
+            Assert.Equal(3, (await store.ReadBoardAsync(Token)).Standings.Single(standing => standing.Entry.PublicName == "Steady").Figures.Returns);
             await store.PublishAsync(Ann, new LeaderboardEntry(Guid.NewGuid(), Guid.NewGuid(), "Bold", Now.AddDays(9)), "v1", Token);
-            var bold = (await store.ReadBoardAsync(Token)).Standings.Single(standing => standing.PublicName == "Bold");
+            var bold = (await store.ReadBoardAsync(Token)).Standings.Single(standing => standing.Entry.PublicName == "Bold");
             Assert.Equal((0, null), (bold.Figures.Returns, bold.ScoreBefore));
 
             // What was listed before the change can't give the new entry the old one's days, or take it down.
             await store.PostBoardAsync(new BoardDay(start.AddDays(9), false), [(ann, [Day(9, 0.5m)])], [ann, bob], Now.AddDays(10), Token);
             var left = Assert.Single((await store.ReadBoardAsync(Token)).Standings);
-            Assert.Equal(("Bold", 0), (left.PublicName, left.Figures.Returns));
+            Assert.Equal(("Bold", 0), (left.Entry.PublicName, left.Figures.Returns));
             Assert.Null(await store.FindEntryAsync(Bob, Token));
             if (database != null)
             {
@@ -176,16 +139,11 @@ namespace AtlasLedger.Persistence.Tests
         }
 
         [Fact]
-        public async Task OfManyAskingAtOnceOneGetsTheNameAndOneThePortfolio()
+        public async Task OfManyAskingAtOnceOneGetsThePortfolio()
         {
             await using var database = await OpenAsync(inMemory: false);
             var store = StoreOf(database);
             var people = Enumerable.Range(0, 12).Select(index => new PersonIdentity("https://issuer", $"person {index}")).ToArray();
-            var names = await Task.WhenAll(people.Select(person => store.SetDisplayNameAsync(person, "Red Fox", Now, Token)));
-            Assert.Single(names, name => name.Outcome == DisplayNameOutcome.Set);
-            Assert.Equal(11, names.Count(name => name.Outcome == DisplayNameOutcome.Taken));
-
-            await Task.WhenAll(people.Select((person, index) => store.SetDisplayNameAsync(person, $"Person {index}", Now.AddDays(60), Token)));
             var entry = new LeaderboardEntry(Guid.NewGuid(), Guid.NewGuid(), "Growth", Now);
             var published = await Task.WhenAll(people.Select(person => store.PublishAsync(person, entry, "v1", Token)));
             Assert.Single(published, one => one.Outcome == PublishOutcome.Published);

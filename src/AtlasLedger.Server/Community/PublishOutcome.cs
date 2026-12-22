@@ -10,9 +10,6 @@ namespace AtlasLedger.Server.Community
         /// <summary>It is published.</summary>
         Published,
 
-        /// <summary>The person has no public profile to publish it under.</summary>
-        NoProfile,
-
         /// <summary>Someone else in the household has published it.</summary>
         PublishedByAnother,
     }

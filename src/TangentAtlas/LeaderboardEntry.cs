@@ -12,7 +12,7 @@ namespace AtlasLedger.Model
     /// </summary>
     /// <param name="TenantId">The household the portfolio is in.</param>
     /// <param name="PortfolioId">The portfolio.</param>
-    /// <param name="PublicName">What the leaderboard calls it.</param>
+    /// <param name="PublicName">The portfolio's display name.</param>
     /// <param name="PublishedAt">When it was published; its score counts from the first close after this.</param>
     public sealed record LeaderboardEntry(Guid TenantId, Guid PortfolioId, string PublicName, DateTimeOffset PublishedAt);
 }

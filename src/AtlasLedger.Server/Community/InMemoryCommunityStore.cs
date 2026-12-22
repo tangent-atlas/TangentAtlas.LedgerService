@@ -18,8 +18,6 @@ namespace AtlasLedger.Server.Community
 
         private readonly Dictionary<PersonIdentity, StoredProfile> profiles = [];
 
-        private readonly Dictionary<string, NameClaim> claims = new(StringComparer.Ordinal);
-
         private readonly Dictionary<Guid, byte[]> avatars = [];
 
         private readonly Dictionary<Guid, LeaderboardEntry> entries = [];
@@ -38,44 +36,16 @@ namespace AtlasLedger.Server.Community
         }
 
         /// <inheritdoc/>
-        public Task<(DisplayNameOutcome Outcome, StoredProfile? Profile)> SetDisplayNameAsync(PersonIdentity person, string displayName, DateTimeOffset now, CancellationToken cancellationToken)
-        {
-            lock (this.gate)
-            {
-                var profile = this.profiles.GetValueOrDefault(person);
-                if (profile?.DisplayName == displayName)
-                {
-                    return Task.FromResult((DisplayNameOutcome.Set, (StoredProfile?)profile));
-                }
-
-                var key = DisplayNameRules.KeyOf(displayName);
-                var outcome = CommunityRules.DecideName(profile, this.claims.GetValueOrDefault(key), now);
-                if (outcome == DisplayNameOutcome.Set)
-                {
-                    if (profile != null)
-                    {
-                        this.claims[DisplayNameRules.KeyOf(profile.DisplayName)] = new NameClaim(profile.ProfileId, now + CommunityRules.NameReservation);
-                    }
-
-                    profile = (profile ?? new StoredProfile(Guid.NewGuid(), displayName, null, now)) with { DisplayName = displayName, NameChangedAt = now };
-                    this.claims[key] = new NameClaim(profile.ProfileId, null);
-                    this.profiles[person] = profile;
-                }
-
-                return Task.FromResult((outcome, profile));
-            }
-        }
-
-        /// <inheritdoc/>
         public Task<StoredProfile?> SetAvatarAsync(PersonIdentity person, byte[]? png, DateTimeOffset now, CancellationToken cancellationToken)
         {
             lock (this.gate)
             {
-                if (!this.profiles.TryGetValue(person, out var profile))
+                if (png == null && !this.profiles.ContainsKey(person))
                 {
                     return Task.FromResult<StoredProfile?>(null);
                 }
 
+                var profile = this.ProfileOf(person);
                 if (profile.AvatarId is { } before)
                 {
                     this.avatars.Remove(before);
@@ -116,11 +86,7 @@ namespace AtlasLedger.Server.Community
             ArgumentNullException.ThrowIfNull(requested);
             lock (this.gate)
             {
-                if (!this.profiles.TryGetValue(person, out var profile))
-                {
-                    return Task.FromResult((PublishOutcome.NoProfile, (LeaderboardEntry?)null));
-                }
-
+                var profile = this.ProfileOf(person);
                 if (this.entries.Any(other => other.Key != profile.ProfileId && other.Value.TenantId == requested.TenantId && other.Value.PortfolioId == requested.PortfolioId))
                 {
                     return Task.FromResult((PublishOutcome.PublishedByAnother, (LeaderboardEntry?)null));
@@ -221,11 +187,21 @@ namespace AtlasLedger.Server.Community
                     from entry in this.entries
                     select new Standing(
                         this.profiles.Values.First(profile => profile.ProfileId == entry.Key),
-                        entry.Value.PublicName,
+                        entry.Value,
                         figures.GetValueOrDefault(entry.Key) ?? LeaderboardRules.Score([]),
                         before?.GetValueOrDefault(entry.Key)?.SharpeRatio);
                 return Task.FromResult<(BoardDay?, IReadOnlyList<Standing>)>((board, [.. standings]));
             }
+        }
+
+        private StoredProfile ProfileOf(PersonIdentity person)
+        {
+            if (!this.profiles.TryGetValue(person, out var profile))
+            {
+                this.profiles[person] = profile = new StoredProfile(Guid.NewGuid(), null);
+            }
+
+            return profile;
         }
 
         private bool IsUnchanged(PublishedEntry listed) =>

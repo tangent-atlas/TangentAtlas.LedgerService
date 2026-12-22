@@ -17,8 +17,8 @@ namespace AtlasLedger.Server.Community
     using Microsoft.Extensions.Options;
 
     /// <summary>
-    /// Scores the published portfolios after each close (founder, December 22, 2026).  This is the only code that takes anything
-    /// across households, and it can't look for a portfolio: it starts from the list of what people have published, and copies
+    /// Scores the published portfolios after each close (founder, December 22, 2026).  This is the only code that takes any
+    /// figure across households, and it can't look for a portfolio: it starts from the list of what people have published, and copies
     /// each one's daily returns in Play Money out of the snapshot the rules already made.  It never writes to a household.
     /// </summary>
     /// <remarks>

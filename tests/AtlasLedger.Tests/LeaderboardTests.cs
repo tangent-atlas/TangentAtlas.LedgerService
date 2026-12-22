@@ -93,7 +93,7 @@ namespace AtlasLedger.Tests
             var rows = LeaderboardRules.Rank([Standing("Ann", 1m, 3m), Standing("Bob", 2m, 1m), Standing("Cat", null, null), Standing("Dan", 1m, null), Standing("Eve", -1m, 2m)]);
             Assert.Equal(
                 [("Bob", 1, 2), ("Ann", 2, -1), ("Dan", 2, null), ("Eve", 4, -2), ("Cat", null, null)],
-                rows.Select(row => (row.DisplayName, row.Rank, row.Moved)));
+                rows.Select(row => (row.PublicName, row.Rank, row.Moved)));
         }
 
         [Fact]
@@ -117,7 +117,7 @@ namespace AtlasLedger.Tests
             async Task<string> BoardAsync()
             {
                 var (board, standings) = await store.ReadBoardAsync(Token);
-                return $"{board?.Date:MM-dd} {board?.IsFinal}: " + string.Join(", ", LeaderboardRules.Rank(standings).Select(row => $"{row.DisplayName} {row.Rank} {row.TotalReturn:0.0000} {row.Days}"));
+                return $"{board?.Date:MM-dd} {board?.IsFinal}: " + string.Join(", ", LeaderboardRules.Rank(standings).Select(row => $"{row.PublicName} {row.Rank} {row.TotalReturn:0.0000} {row.Days}"));
             }
 
             void Rules(params decimal[] growthReturns)
@@ -170,7 +170,7 @@ namespace AtlasLedger.Tests
         }
 
         private static Standing Standing(string name, decimal? score, decimal? before) =>
-            new(new StoredProfile(Guid.NewGuid(), name, null, default), "Growth", new PerformanceFigures(score == null ? 0 : 5, null, null, null, score, null), before);
+            new(new StoredProfile(Guid.NewGuid(), null), new LeaderboardEntry(Guid.NewGuid(), Guid.NewGuid(), name, default), new PerformanceFigures(score == null ? 0 : 5, null, null, null, score, null), before);
 
         private static PortfolioHistory History(Guid portfolioId, params decimal[] returns) =>
             new(portfolioId, [.. returns.Select((value, index) => new AccountDay(Monday.AddDays(index), 1000m, 0m, value, RiskFree))], AccountHistoryFold.Statistics(portfolioId, [], []), CurrencyCode.PlayMoney);
@@ -181,8 +181,7 @@ namespace AtlasLedger.Tests
 
         private static async Task PublishAsync(InMemoryCommunityStore store, PersonIdentity person, string name, Guid tenantId, Guid portfolioId, string at)
         {
-            await store.SetDisplayNameAsync(person, name, At(at), Token);
-            Assert.Equal(PublishOutcome.Published, (await store.PublishAsync(person, new LeaderboardEntry(tenantId, portfolioId, "Growth", At(at)), "v1", Token)).Outcome);
+            Assert.Equal(PublishOutcome.Published, (await store.PublishAsync(person, new LeaderboardEntry(tenantId, portfolioId, name, At(at)), "v1", Token)).Outcome);
         }
 
         private async Task HouseholdAsync(Guid tenantId, IEnumerable<PersonIdentity> people, params Guid[] portfolios)

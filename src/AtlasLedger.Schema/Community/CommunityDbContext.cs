@@ -8,7 +8,7 @@ namespace AtlasLedger.Schema.Community
     using Microsoft.EntityFrameworkCore;
 
     /// <summary>
-    /// What people choose to show one another, in the <c>community</c> schema: a public name and picture, and the one portfolio
+    /// What people choose to show one another, in the <c>community</c> schema: a picture, and the one portfolio
     /// each has published.  It belongs to people and not to households, so it is outside the ledger's model and its tenants,
     /// as the <c>market</c> schema is.  Entity Framework creates and evolves the tables; the server reads and writes them with
     /// its own SQL.
@@ -18,7 +18,7 @@ namespace AtlasLedger.Schema.Community
         /// <summary>The schema the tables are in.</summary>
         public const string Schema = "community";
 
-        /// <summary>Compares text exactly: two sign-ins, or two names already reduced to a key, are never the same by case.</summary>
+        /// <summary>Compares text exactly: two sign-ins are never the same by case.</summary>
         private const string Exact = "Latin1_General_BIN2";
 
         /// <summary>
@@ -35,9 +35,6 @@ namespace AtlasLedger.Schema.Community
 
         /// <summary>Gets which sign-in owns which profile.</summary>
         public DbSet<CommunityProfileIdentity> ProfileIdentities => this.Set<CommunityProfileIdentity>();
-
-        /// <summary>Gets the display names taken.</summary>
-        public DbSet<CommunityNameClaim> NameClaims => this.Set<CommunityNameClaim>();
 
         /// <summary>Gets the pictures.</summary>
         public DbSet<CommunityAvatar> Avatars => this.Set<CommunityAvatar>();
@@ -68,7 +65,6 @@ namespace AtlasLedger.Schema.Community
                 table.ToTable("Profile");
                 table.HasKey(row => row.ProfileId);
                 table.Property(row => row.ProfileId).ValueGeneratedNever();
-                table.Property(row => row.DisplayName).HasMaxLength(24);
             });
 
             modelBuilder.Entity<CommunityProfileIdentity>(table =>
@@ -77,13 +73,6 @@ namespace AtlasLedger.Schema.Community
                 table.HasKey(row => new { row.Issuer, row.Subject });
                 table.Property(row => row.Issuer).HasMaxLength(256).UseCollation(Exact);
                 table.Property(row => row.Subject).HasMaxLength(128).UseCollation(Exact);
-            });
-
-            modelBuilder.Entity<CommunityNameClaim>(table =>
-            {
-                table.ToTable("NameClaim");
-                table.HasKey(row => row.NameKey);
-                table.Property(row => row.NameKey).HasMaxLength(48).UseCollation(Exact);
             });
 
             modelBuilder.Entity<CommunityAvatar>(table =>

@@ -10,9 +10,6 @@ namespace AtlasLedger.Server.Community
         /// <summary>Made a portfolio public.</summary>
         Published,
 
-        /// <summary>Changed a public portfolio's name.</summary>
-        Renamed,
-
         /// <summary>Took it back, or replaced it with another.</summary>
         Removed,
 

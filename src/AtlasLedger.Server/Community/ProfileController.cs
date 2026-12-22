@@ -12,7 +12,7 @@ namespace AtlasLedger.Server.Community
     using Microsoft.AspNetCore.Http;
     using Microsoft.AspNetCore.Mvc;
 
-    /// <summary>A person's own public profile: the name and picture others see.  Nobody can read or change another's here.</summary>
+    /// <summary>A person's own public profile: the picture others see.  Nobody can read or change another's here.</summary>
     [ApiController]
     [Authorize]
     [Route("v1/me/profile")]
@@ -47,41 +47,12 @@ namespace AtlasLedger.Server.Community
                 ? ToPublic(profile)
                 : this.NotFound();
 
-        /// <summary>Sets the caller's display name, making their profile the first time.</summary>
-        /// <param name="request">The name.</param>
-        /// <param name="cancellationToken">Cancels the request.</param>
-        /// <returns>The profile; 409 for a name someone else has; 422, with the reasons, for one that isn't allowed or was changed too recently.</returns>
-        [HttpPut]
-        [Authorize(Policy = CommunityAccess.Write)]
-        public async Task<ActionResult<PublicProfile>> SetDisplayNameAsync([FromBody] DisplayNameRequest request, CancellationToken cancellationToken)
-        {
-            ArgumentNullException.ThrowIfNull(request);
-            if (!this.User.TryGetPerson(out var person))
-            {
-                return this.NotFound();
-            }
-
-            var name = DisplayNameRules.Clean(request.DisplayName);
-            if (DisplayNameRules.ProblemsWith(name) is { Count: > 0 } problems)
-            {
-                return this.NotAllowed(problems);
-            }
-
-            var (outcome, profile) = await this.store.SetDisplayNameAsync(person.Value, name, this.timeProvider.GetUtcNow(), cancellationToken).ConfigureAwait(false);
-            return outcome switch
-            {
-                DisplayNameOutcome.Taken => this.Problem(statusCode: StatusCodes.Status409Conflict, title: "That name is taken.", detail: "Someone has that name, or one that looks like it."),
-                DisplayNameOutcome.TooSoon => this.NotAllowed([$"You can change your name once every {CommunityRules.NameChangeWait.Days} days."]),
-                _ => ToPublic(profile!),
-            };
-        }
-
         /// <summary>
         /// Replaces the caller's picture.  What is kept is a new file made from the picture's pixels, so nothing else in the
         /// upload (a place, a script, another file) is ever served.
         /// </summary>
         /// <param name="cancellationToken">Cancels the request.</param>
-        /// <returns>The profile; 413 for a file too large; 422 for one that isn't a PNG of the right size, or with no profile to put it on.</returns>
+        /// <returns>The profile; 413 for a file too large; 422 for one that isn't a PNG of the right size.</returns>
         [HttpPut("avatar")]
         [Authorize(Policy = CommunityAccess.Write)]
         [Consumes("image/png")]
@@ -105,9 +76,7 @@ namespace AtlasLedger.Server.Community
                 return this.NotAllowed([$"Send a PNG, {AvatarSide} by {AvatarSide} pixels."]);
             }
 
-            return await this.store.SetAvatarAsync(person.Value, picture.Encode(), this.timeProvider.GetUtcNow(), cancellationToken).ConfigureAwait(false) is { } profile
-                ? ToPublic(profile)
-                : this.NotAllowed(["Choose a display name first."]);
+            return ToPublic((await this.store.SetAvatarAsync(person.Value, picture.Encode(), this.timeProvider.GetUtcNow(), cancellationToken).ConfigureAwait(false))!);
         }
 
         /// <summary>Removes the caller's picture, leaving their initials.</summary>
@@ -126,7 +95,6 @@ namespace AtlasLedger.Server.Community
             return this.NoContent();
         }
 
-        private static PublicProfile ToPublic(StoredProfile profile) =>
-            new(profile.ProfileId, profile.DisplayName, profile.AvatarId, profile.NameChangedAt + CommunityRules.NameChangeWait);
+        private static PublicProfile ToPublic(StoredProfile profile) => new(profile.ProfileId, profile.AvatarId);
     }
 }

@@ -17,7 +17,7 @@ namespace AtlasLedger.Server.Community
     /// <summary>
     /// Profiles and entries in the ledger's database (the <c>community</c> schema, created by the schema's migrations).  Every
     /// change takes one lock for the whole schema first, held to the end of its transaction, so each is decided on what the one
-    /// before it left: two people asking for one name, or publishing one portfolio, can't both get it.  Changes are rare and
+    /// before it left: two people publishing one portfolio can't both do it.  Changes are rare and
     /// take milliseconds, so taking turns costs nothing that anyone would notice, and it holds when a deployment has two
     /// servers running for a moment.
     /// </summary>
@@ -48,65 +48,17 @@ namespace AtlasLedger.Server.Community
             this.ReadAsync(connection => FindProfileAsync(connection, null, person, cancellationToken), cancellationToken);
 
         /// <inheritdoc/>
-        public Task<(DisplayNameOutcome Outcome, StoredProfile? Profile)> SetDisplayNameAsync(PersonIdentity person, string displayName, DateTimeOffset now, CancellationToken cancellationToken) =>
-            this.ChangeAsync(
-                async (connection, transaction) =>
-                {
-                    var profile = await FindProfileAsync(connection, transaction, person, cancellationToken).ConfigureAwait(false);
-                    if (profile?.DisplayName == displayName)
-                    {
-                        return (DisplayNameOutcome.Set, profile);
-                    }
-
-                    var key = DisplayNameRules.KeyOf(displayName);
-                    var outcome = CommunityRules.DecideName(profile, await FindClaimAsync(connection, transaction, key, cancellationToken).ConfigureAwait(false), now);
-                    if (outcome != DisplayNameOutcome.Set)
-                    {
-                        return (outcome, profile);
-                    }
-
-                    if (profile == null)
-                    {
-                        profile = new StoredProfile(Guid.NewGuid(), displayName, null, now);
-                        await using var insert = Command(
-                            connection,
-                            transaction,
-                            """
-                            INSERT community.Profile (ProfileId, DisplayName, AvatarId, CreatedAt, NameChangedAt) VALUES (@profile, @name, NULL, @now, @now);
-                            INSERT community.ProfileIdentity (Issuer, Subject, ProfileId) VALUES (@issuer, @subject, @profile);
-                            """);
-                        AddPerson(insert, person);
-                        insert.Parameters.Add("@profile", SqlDbType.UniqueIdentifier).Value = profile.ProfileId;
-                        insert.Parameters.Add("@name", SqlDbType.NVarChar, DisplayNameRules.LongestDisplayName).Value = displayName;
-                        insert.Parameters.Add("@now", SqlDbType.DateTimeOffset).Value = now;
-                        await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await SaveClaimAsync(connection, transaction, DisplayNameRules.KeyOf(profile.DisplayName), new NameClaim(profile.ProfileId, now + CommunityRules.NameReservation), cancellationToken).ConfigureAwait(false);
-                        profile = profile with { DisplayName = displayName, NameChangedAt = now };
-                        await using var update = Command(connection, transaction, "UPDATE community.Profile SET DisplayName = @name, NameChangedAt = @now WHERE ProfileId = @profile;");
-                        update.Parameters.Add("@profile", SqlDbType.UniqueIdentifier).Value = profile.ProfileId;
-                        update.Parameters.Add("@name", SqlDbType.NVarChar, DisplayNameRules.LongestDisplayName).Value = displayName;
-                        update.Parameters.Add("@now", SqlDbType.DateTimeOffset).Value = now;
-                        await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                    }
-
-                    // After the old name is given up, because a new spelling of the same name has the same key.
-                    await SaveClaimAsync(connection, transaction, key, new NameClaim(profile.ProfileId, null), cancellationToken).ConfigureAwait(false);
-                    return (outcome, (StoredProfile?)profile);
-                },
-                cancellationToken);
-
-        /// <inheritdoc/>
         public Task<StoredProfile?> SetAvatarAsync(PersonIdentity person, byte[]? png, DateTimeOffset now, CancellationToken cancellationToken) =>
             this.ChangeAsync(
                 async (connection, transaction) =>
                 {
-                    if (await FindProfileAsync(connection, transaction, person, cancellationToken).ConfigureAwait(false) is not { } profile)
+                    var profile = await FindProfileAsync(connection, transaction, person, cancellationToken).ConfigureAwait(false);
+                    if (profile == null && png == null)
                     {
                         return null;
                     }
+
+                    profile ??= await MakeProfileAsync(connection, transaction, person, now, cancellationToken).ConfigureAwait(false);
 
                     await using var command = Command(
                         connection,
@@ -153,10 +105,8 @@ namespace AtlasLedger.Server.Community
             return this.ChangeAsync(
                 async (connection, transaction) =>
                 {
-                    if (await FindProfileAsync(connection, transaction, person, cancellationToken).ConfigureAwait(false) is not { } profile)
-                    {
-                        return (PublishOutcome.NoProfile, null);
-                    }
+                    var profile = await FindProfileAsync(connection, transaction, person, cancellationToken).ConfigureAwait(false)
+                        ?? await MakeProfileAsync(connection, transaction, person, requested.PublishedAt, cancellationToken).ConfigureAwait(false);
 
                     await using (var others = Command(connection, transaction, "SELECT COUNT(*) FROM community.Entry WHERE TenantId = @tenant AND PortfolioId = @portfolio AND ProfileId <> @profile;"))
                     {
@@ -179,7 +129,7 @@ namespace AtlasLedger.Server.Community
                         save.Parameters.Add("@profile", SqlDbType.UniqueIdentifier).Value = profile.ProfileId;
                         save.Parameters.Add("@tenant", SqlDbType.UniqueIdentifier).Value = entry.TenantId;
                         save.Parameters.Add("@portfolio", SqlDbType.UniqueIdentifier).Value = entry.PortfolioId;
-                        save.Parameters.Add("@name", SqlDbType.NVarChar, DisplayNameRules.LongestPortfolioName).Value = entry.PublicName;
+                        save.Parameters.Add("@name", SqlDbType.NVarChar, DisplayNameRules.LongestName).Value = entry.PublicName;
                         save.Parameters.Add("@published", SqlDbType.DateTimeOffset).Value = entry.PublishedAt;
                         await save.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                     }
@@ -346,7 +296,7 @@ namespace AtlasLedger.Server.Community
                         connection,
                         null,
                         """
-                        SELECT profile.ProfileId, profile.DisplayName, profile.AvatarId, profile.NameChangedAt, entry.PublicName,
+                        SELECT profile.ProfileId, profile.AvatarId, entry.TenantId, entry.PortfolioId, entry.PublicName, entry.PublishedAt,
                             standing.Days, standing.TotalReturn, standing.Volatility, standing.SharpeRatio, standing.MaximumDrawdown, earlier.SharpeRatio
                         FROM community.Entry AS entry
                             JOIN community.Profile AS profile ON profile.ProfileId = entry.ProfileId
@@ -358,10 +308,10 @@ namespace AtlasLedger.Server.Community
                     var standings = await ListAsync(
                         command,
                         row => new Standing(
-                            new StoredProfile(row.GetGuid(0), row.GetString(1), row.IsDBNull(2) ? null : row.GetGuid(2), row.GetDateTimeOffset(3)),
-                            row.GetString(4),
-                            new PerformanceFigures(row.IsDBNull(5) ? 0 : row.GetInt32(5), Number(row, 6), null, Number(row, 7), Number(row, 8), Number(row, 9)),
-                            Number(row, 10)),
+                            new StoredProfile(row.GetGuid(0), row.IsDBNull(1) ? null : row.GetGuid(1)),
+                            new LeaderboardEntry(row.GetGuid(2), row.GetGuid(3), row.GetString(4), row.GetDateTimeOffset(5)),
+                            new PerformanceFigures(row.IsDBNull(6) ? 0 : row.GetInt32(6), Number(row, 7), null, Number(row, 8), Number(row, 9), Number(row, 10)),
+                            Number(row, 11)),
                         cancellationToken).ConfigureAwait(false);
                     return (board, (IReadOnlyList<Standing>)standings);
                 },
@@ -411,40 +361,32 @@ namespace AtlasLedger.Server.Community
                 connection,
                 transaction,
                 """
-                SELECT profile.ProfileId, profile.DisplayName, profile.AvatarId, profile.NameChangedAt
+                SELECT profile.ProfileId, profile.AvatarId
                 FROM community.ProfileIdentity AS identified JOIN community.Profile AS profile ON profile.ProfileId = identified.ProfileId
                 WHERE identified.Issuer = @issuer AND identified.Subject = @subject;
                 """);
             AddPerson(command, person);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
-                ? new StoredProfile(reader.GetGuid(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetGuid(2), reader.GetDateTimeOffset(3))
+                ? new StoredProfile(reader.GetGuid(0), reader.IsDBNull(1) ? null : reader.GetGuid(1))
                 : null;
         }
 
-        private static async Task<NameClaim?> FindClaimAsync(SqlConnection connection, SqlTransaction transaction, string key, CancellationToken cancellationToken)
+        private static async Task<StoredProfile> MakeProfileAsync(SqlConnection connection, SqlTransaction transaction, PersonIdentity person, DateTimeOffset now, CancellationToken cancellationToken)
         {
-            await using var command = Command(connection, transaction, "SELECT ProfileId, ReservedUntil FROM community.NameClaim WHERE NameKey = @key;");
-            command.Parameters.Add("@key", SqlDbType.NVarChar, DisplayNameRules.LongestKey).Value = key;
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
-                ? new NameClaim(reader.GetGuid(0), reader.IsDBNull(1) ? null : reader.GetDateTimeOffset(1))
-                : null;
-        }
-
-        private static async Task SaveClaimAsync(SqlConnection connection, SqlTransaction transaction, string key, NameClaim claim, CancellationToken cancellationToken)
-        {
-            await using var command = Command(
+            var profile = new StoredProfile(Guid.NewGuid(), null);
+            await using var insert = Command(
                 connection,
                 transaction,
                 """
-                DELETE community.NameClaim WHERE NameKey = @key;
-                INSERT community.NameClaim (NameKey, ProfileId, ReservedUntil) VALUES (@key, @profile, @until);
+                INSERT community.Profile (ProfileId, AvatarId, CreatedAt) VALUES (@profile, NULL, @now);
+                INSERT community.ProfileIdentity (Issuer, Subject, ProfileId) VALUES (@issuer, @subject, @profile);
                 """);
-            command.Parameters.Add("@key", SqlDbType.NVarChar, DisplayNameRules.LongestKey).Value = key;
-            command.Parameters.Add("@profile", SqlDbType.UniqueIdentifier).Value = claim.ProfileId;
-            command.Parameters.Add("@until", SqlDbType.DateTimeOffset).Value = (object?)claim.ReservedUntil ?? DBNull.Value;
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            AddPerson(insert, person);
+            insert.Parameters.Add("@profile", SqlDbType.UniqueIdentifier).Value = profile.ProfileId;
+            insert.Parameters.Add("@now", SqlDbType.DateTimeOffset).Value = now;
+            await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            return profile;
         }
 
         private static async Task<LeaderboardEntry?> FindEntryAsync(SqlConnection connection, SqlTransaction? transaction, Guid profileId, CancellationToken cancellationToken)
@@ -472,7 +414,7 @@ namespace AtlasLedger.Server.Community
             command.Parameters.Add("@action", SqlDbType.NVarChar, 16).Value = record.Action.ToString();
             command.Parameters.Add("@tenant", SqlDbType.UniqueIdentifier).Value = record.Entry.TenantId;
             command.Parameters.Add("@portfolio", SqlDbType.UniqueIdentifier).Value = record.Entry.PortfolioId;
-            command.Parameters.Add("@name", SqlDbType.NVarChar, DisplayNameRules.LongestPortfolioName).Value = record.Entry.PublicName;
+            command.Parameters.Add("@name", SqlDbType.NVarChar, DisplayNameRules.LongestName).Value = record.Entry.PublicName;
             command.Parameters.Add("@wording", SqlDbType.NVarChar, 32).Value = (object?)record.Wording ?? DBNull.Value;
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }

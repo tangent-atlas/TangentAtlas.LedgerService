@@ -22,20 +22,12 @@ namespace AtlasLedger.Server.Community
         /// <returns>The profile; null if they have none.</returns>
         Task<StoredProfile?> FindProfileAsync(PersonIdentity person, CancellationToken cancellationToken);
 
-        /// <summary>Sets a person's display name, making their profile if they have none.</summary>
-        /// <param name="person">The person.</param>
-        /// <param name="displayName">The name, cleaned and allowed (<see cref="DisplayNameRules"/>).</param>
-        /// <param name="now">The time.</param>
-        /// <param name="cancellationToken">Cancels the write.</param>
-        /// <returns>What came of it, and the profile as it now is (null if there is none).</returns>
-        Task<(DisplayNameOutcome Outcome, StoredProfile? Profile)> SetDisplayNameAsync(PersonIdentity person, string displayName, DateTimeOffset now, CancellationToken cancellationToken);
-
-        /// <summary>Replaces a person's picture, deleting the one before.</summary>
+        /// <summary>Replaces a person's picture, deleting the one before, and making their profile if they have none.</summary>
         /// <param name="person">The person.</param>
         /// <param name="png">The picture, made by the server; null for none.</param>
         /// <param name="now">The time.</param>
         /// <param name="cancellationToken">Cancels the write.</param>
-        /// <returns>The profile as it now is; null if they have none, and nothing was kept.</returns>
+        /// <returns>The profile as it now is; null if they have none, having asked for no picture.</returns>
         Task<StoredProfile?> SetAvatarAsync(PersonIdentity person, byte[]? png, DateTimeOffset now, CancellationToken cancellationToken);
 
         /// <summary>Reads a picture.</summary>
@@ -50,7 +42,7 @@ namespace AtlasLedger.Server.Community
         /// <returns>The entry; null if they have none.</returns>
         Task<LeaderboardEntry?> FindEntryAsync(PersonIdentity person, CancellationToken cancellationToken);
 
-        /// <summary>Publishes a portfolio in place of whatever the person had published.  The caller has checked that it is theirs to publish.</summary>
+        /// <summary>Publishes a portfolio in place of whatever the person had published, making their profile if they have none.  The caller has checked that it is theirs to publish.</summary>
         /// <param name="person">The person.</param>
         /// <param name="requested">The entry, published now.</param>
         /// <param name="wording">The version of the wording they agreed to.</param>

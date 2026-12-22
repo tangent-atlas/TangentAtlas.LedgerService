@@ -16,7 +16,7 @@ partial class CommunityDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261222150246_Community";
+    public override string LastMigrationId => "20261222230549_PortfolioNamesOnly";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -145,24 +145,6 @@ partial class CommunityDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("EntryDay", "community");
             });
 
-        modelBuilder.Entity("AtlasLedger.Schema.Community.CommunityNameClaim", b =>
-            {
-                b.Property<string>("NameKey")
-                    .HasMaxLength(48)
-                    .HasColumnType("nvarchar(48)")
-                    .UseCollation("Latin1_General_BIN2");
-
-                b.Property<Guid>("ProfileId")
-                    .HasColumnType("uniqueidentifier");
-
-                b.Property<DateTimeOffset?>("ReservedUntil")
-                    .HasColumnType("datetimeoffset");
-
-                b.HasKey("NameKey");
-
-                b.ToTable("NameClaim", "community");
-            });
-
         modelBuilder.Entity("AtlasLedger.Schema.Community.CommunityProfile", b =>
             {
                 b.Property<Guid>("ProfileId")
@@ -172,14 +154,6 @@ partial class CommunityDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("uniqueidentifier");
 
                 b.Property<DateTimeOffset>("CreatedAt")
-                    .HasColumnType("datetimeoffset");
-
-                b.Property<string>("DisplayName")
-                    .IsRequired()
-                    .HasMaxLength(24)
-                    .HasColumnType("nvarchar(24)");
-
-                b.Property<DateTimeOffset>("NameChangedAt")
                     .HasColumnType("datetimeoffset");
 
                 b.HasKey("ProfileId");

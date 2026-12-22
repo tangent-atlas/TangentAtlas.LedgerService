@@ -17,12 +17,16 @@ namespace AtlasLedger.Server.Community
     [Authorize]
     public sealed class LeaderboardController : ControllerBase
     {
+        private readonly Ledger ledger;
+
         private readonly ICommunityStore store;
 
         /// <summary>Initializes a new instance of the <see cref="LeaderboardController"/> class.</summary>
+        /// <param name="ledger">The ledger, for what the published portfolios are called now.</param>
         /// <param name="store">The boards.</param>
-        public LeaderboardController(ICommunityStore store)
+        public LeaderboardController(Ledger ledger, ICommunityStore store)
         {
+            this.ledger = ledger;
             this.store = store;
         }
 
@@ -38,13 +42,32 @@ namespace AtlasLedger.Server.Community
         public async Task<ActionResult<Leaderboard>> GetAsync([FromQuery][Range(1, 1_000_000)] int page = 1, CancellationToken cancellationToken = default)
         {
             var (board, standings) = await this.store.ReadBoardAsync(cancellationToken).ConfigureAwait(false);
-            var rows = LeaderboardRules.Rank(standings);
+            var rows = LeaderboardRules.Rank([.. standings.Select(standing => standing with { Entry = this.Named(standing.Entry) })]);
             var profile = this.User.TryGetPerson(out var person) ? await this.store.FindProfileAsync(person.Value, cancellationToken).ConfigureAwait(false) : null;
             return new Leaderboard(
                 board?.Date,
                 rows.Count,
                 [.. rows.Skip((page - 1) * LeaderboardRules.PageSize).Take(LeaderboardRules.PageSize)],
                 rows.FirstOrDefault(row => row.ProfileId == profile?.ProfileId));
+        }
+
+        /// <summary>
+        /// An entry with the display name its portfolio has now.  It keeps the one it was published with while its household
+        /// isn't loaded, or if the new one can't be shown to others.
+        /// </summary>
+        private LeaderboardEntry Named(LeaderboardEntry entry)
+        {
+            string? displayName = null;
+            if (this.ledger.FindPartition(entry.TenantId) is { IsFaulted: false } partition)
+            {
+                lock (partition.SyncRoot)
+                {
+                    displayName = partition.FindNode(entry.PortfolioId)?.DisplayName;
+                }
+            }
+
+            var name = DisplayNameRules.Clean(displayName);
+            return DisplayNameRules.ProblemsWith(name).Count == 0 ? entry with { PublicName = name } : entry;
         }
     }
 }

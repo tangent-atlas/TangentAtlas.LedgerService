@@ -12,8 +12,8 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace AtlasLedger.Schema.Migrations.Community;
 
 [DbContext(typeof(CommunityDbContext))]
-[Migration("20261222022346_Community")]
-partial class _20261222022346_Community
+[Migration("20261222150246_Community")]
+partial class _20261222150246_Community
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -44,6 +44,22 @@ partial class _20261222022346_Community
                 b.HasKey("AvatarId");
 
                 b.ToTable("Avatar", "community");
+            });
+
+        modelBuilder.Entity("AtlasLedger.Schema.Community.CommunityBoard", b =>
+            {
+                b.Property<DateOnly>("BoardDate")
+                    .HasColumnType("date");
+
+                b.Property<bool>("IsFinal")
+                    .HasColumnType("bit");
+
+                b.Property<DateTimeOffset>("PostedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.HasKey("BoardDate");
+
+                b.ToTable("Board", "community");
             });
 
         modelBuilder.Entity("AtlasLedger.Schema.Community.CommunityConsentLog", b =>
@@ -106,6 +122,27 @@ partial class _20261222022346_Community
                 b.ToTable("Entry", "community");
             });
 
+        modelBuilder.Entity("AtlasLedger.Schema.Community.CommunityEntryDay", b =>
+            {
+                b.Property<Guid>("ProfileId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<DateOnly>("Date")
+                    .HasColumnType("date");
+
+                b.Property<decimal>("Return")
+                    .HasPrecision(18, 10)
+                    .HasColumnType("decimal(18,10)");
+
+                b.Property<decimal>("RiskFreeReturn")
+                    .HasPrecision(18, 10)
+                    .HasColumnType("decimal(18,10)");
+
+                b.HasKey("ProfileId", "Date");
+
+                b.ToTable("EntryDay", "community");
+            });
+
         modelBuilder.Entity("AtlasLedger.Schema.Community.CommunityNameClaim", b =>
             {
                 b.Property<string>("NameKey")
@@ -166,6 +203,38 @@ partial class _20261222022346_Community
                 b.HasKey("Issuer", "Subject");
 
                 b.ToTable("ProfileIdentity", "community");
+            });
+
+        modelBuilder.Entity("AtlasLedger.Schema.Community.CommunityStanding", b =>
+            {
+                b.Property<DateOnly>("BoardDate")
+                    .HasColumnType("date");
+
+                b.Property<Guid>("ProfileId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<int>("Days")
+                    .HasColumnType("int");
+
+                b.Property<decimal?>("MaximumDrawdown")
+                    .HasPrecision(28, 6)
+                    .HasColumnType("decimal(28,6)");
+
+                b.Property<decimal?>("SharpeRatio")
+                    .HasPrecision(28, 6)
+                    .HasColumnType("decimal(28,6)");
+
+                b.Property<decimal?>("TotalReturn")
+                    .HasPrecision(28, 6)
+                    .HasColumnType("decimal(28,6)");
+
+                b.Property<decimal?>("Volatility")
+                    .HasPrecision(28, 6)
+                    .HasColumnType("decimal(28,6)");
+
+                b.HasKey("BoardDate", "ProfileId");
+
+                b.ToTable("Standing", "community");
             });
 #pragma warning restore 612, 618
     }

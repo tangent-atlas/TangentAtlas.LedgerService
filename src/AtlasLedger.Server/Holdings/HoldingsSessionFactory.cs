@@ -114,7 +114,8 @@ namespace AtlasLedger.Server.Holdings
                     session.Query<Trading.Allocation>().ToArray(),
                     breaches,
                     session.Query<EventProblem>().ToArray(),
-                    session.Query<AccountHistorySet>().SelectMany(set => set.Histories).ToArray()));
+                    session.Query<AccountHistorySet>().SelectMany(set => set.Histories).ToArray(),
+                    session.Query<Accounting.PortfolioBooksSet>().ToArray()));
                 this.actions.Add(DerivedTables.Materialize(
                     session.Query<PositionState>().ToArray(),
                     session.Query<EffectivePrice>().ToArray(),

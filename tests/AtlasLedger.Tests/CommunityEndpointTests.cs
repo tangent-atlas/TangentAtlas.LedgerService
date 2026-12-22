@@ -125,6 +125,19 @@ namespace AtlasLedger.Tests
             Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(bobsClient.GetAsync("v1/me/leaderboard-entry", Token)));
             Assert.Equal(HttpStatusCode.Conflict, await StatusAsync(PublishAsync(bobsClient, home, growth)));
 
+            // On the board at once, with no figures yet, and nothing that says where it came from.
+            var text = await bobsClient.GetStringAsync("v1/leaderboard", Token);
+            Assert.Contains("Night Jar", text, StringComparison.Ordinal);
+            foreach (var secret in new[] { home.ToString(), growth.ToString(), annsUser.ToString(), ann.ToString(), "Smith" })
+            {
+                Assert.DoesNotContain(secret, text, StringComparison.OrdinalIgnoreCase);
+            }
+
+            var yours = (await annsClient.GetFromJsonAsync<Leaderboard>("v1/leaderboard?page=2", Token))!;
+            Assert.Empty(yours.Rows);
+            Assert.Equal(("Night Jar", "Steady", null, null, 0), (yours.Yours!.DisplayName, yours.Yours.PublicName, yours.Yours.Rank, yours.Yours.SharpeRatio, yours.Yours.Days));
+            Assert.Null((await bobsClient.GetFromJsonAsync<Leaderboard>("v1/leaderboard", Token))!.Yours);
+
             // Not a household of theirs, not a portfolio of this one, not a portfolio, not open, and not a name.
             Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(PublishAsync(annsClient, elsewhere, theirs)));
             Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(PublishAsync(annsClient, home, theirs)));
@@ -162,6 +175,11 @@ namespace AtlasLedger.Tests
                 Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(reader.GetAsync(path, Token)));
                 Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(tool.GetAsync(path, Token)));
             }
+
+            Assert.Equal(HttpStatusCode.Unauthorized, await StatusAsync(stranger.GetAsync("v1/leaderboard", Token)));
+            Assert.Equal(HttpStatusCode.Forbidden, await StatusAsync(writer.GetAsync("v1/leaderboard", Token)));
+            Assert.Equal(HttpStatusCode.OK, await StatusAsync(reader.GetAsync("v1/leaderboard", Token)));
+            Assert.Equal(HttpStatusCode.BadRequest, await StatusAsync(reader.GetAsync("v1/leaderboard?page=0", Token)));
 
             Assert.Equal(HttpStatusCode.Forbidden, await StatusAsync(reader.PutAsJsonAsync("v1/me/profile", new DisplayNameRequest("Reed Warbler"), Token)));
             Assert.Equal(HttpStatusCode.Forbidden, await StatusAsync(PutPictureAsync(reader, Square(256))));

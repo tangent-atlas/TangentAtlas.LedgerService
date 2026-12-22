@@ -45,6 +45,15 @@ namespace AtlasLedger.Schema.Community
         /// <summary>Gets the published portfolios.</summary>
         public DbSet<CommunityEntry> Entries => this.Set<CommunityEntry>();
 
+        /// <summary>Gets the published portfolios' daily returns.</summary>
+        public DbSet<CommunityEntryDay> EntryDays => this.Set<CommunityEntryDay>();
+
+        /// <summary>Gets the leaderboards, one a day.</summary>
+        public DbSet<CommunityBoard> Boards => this.Set<CommunityBoard>();
+
+        /// <summary>Gets the figures on them.</summary>
+        public DbSet<CommunityStanding> Standings => this.Set<CommunityStanding>();
+
         /// <summary>Gets what was agreed to.</summary>
         public DbSet<CommunityConsentLog> ConsentLogs => this.Set<CommunityConsentLog>();
 
@@ -90,6 +99,30 @@ namespace AtlasLedger.Schema.Community
                 table.HasKey(row => row.ProfileId);
                 table.Property(row => row.ProfileId).ValueGeneratedNever();
                 table.Property(row => row.PublicName).HasMaxLength(32);
+            });
+
+            modelBuilder.Entity<CommunityEntryDay>(table =>
+            {
+                table.ToTable("EntryDay");
+                table.HasKey(row => new { row.ProfileId, row.Date });
+                table.Property(row => row.Return).HasPrecision(18, 10);
+                table.Property(row => row.RiskFreeReturn).HasPrecision(18, 10);
+            });
+
+            modelBuilder.Entity<CommunityBoard>(table =>
+            {
+                table.ToTable("Board");
+                table.HasKey(row => row.BoardDate);
+            });
+
+            modelBuilder.Entity<CommunityStanding>(table =>
+            {
+                table.ToTable("Standing");
+                table.HasKey(row => new { row.BoardDate, row.ProfileId });
+                table.Property(row => row.SharpeRatio).HasPrecision(28, 6);
+                table.Property(row => row.TotalReturn).HasPrecision(28, 6);
+                table.Property(row => row.Volatility).HasPrecision(28, 6);
+                table.Property(row => row.MaximumDrawdown).HasPrecision(28, 6);
             });
 
             modelBuilder.Entity<CommunityConsentLog>(table =>

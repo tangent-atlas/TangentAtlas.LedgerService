@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace AtlasLedger.Schema.Migrations.Community;
 
 /// <inheritdoc />
-public partial class _20261222022346_Community : Migration
+public partial class _20261222150246_Community : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -27,6 +27,20 @@ public partial class _20261222022346_Community : Migration
             constraints: table =>
             {
                 table.PrimaryKey("PK_Avatar", x => x.AvatarId);
+            });
+
+        migrationBuilder.CreateTable(
+            name: "Board",
+            schema: "community",
+            columns: table => new
+            {
+                BoardDate = table.Column<DateOnly>(type: "date", nullable: false),
+                IsFinal = table.Column<bool>(type: "bit", nullable: false),
+                PostedAt = table.Column<DateTimeOffset>(type: "datetimeoffset", nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_Board", x => x.BoardDate);
             });
 
         migrationBuilder.CreateTable(
@@ -62,6 +76,21 @@ public partial class _20261222022346_Community : Migration
             constraints: table =>
             {
                 table.PrimaryKey("PK_Entry", x => x.ProfileId);
+            });
+
+        migrationBuilder.CreateTable(
+            name: "EntryDay",
+            schema: "community",
+            columns: table => new
+            {
+                ProfileId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
+                Date = table.Column<DateOnly>(type: "date", nullable: false),
+                Return = table.Column<decimal>(type: "decimal(18,10)", precision: 18, scale: 10, nullable: false),
+                RiskFreeReturn = table.Column<decimal>(type: "decimal(18,10)", precision: 18, scale: 10, nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_EntryDay", x => new { x.ProfileId, x.Date });
             });
 
         migrationBuilder.CreateTable(
@@ -107,6 +136,24 @@ public partial class _20261222022346_Community : Migration
             {
                 table.PrimaryKey("PK_ProfileIdentity", x => new { x.Issuer, x.Subject });
             });
+
+        migrationBuilder.CreateTable(
+            name: "Standing",
+            schema: "community",
+            columns: table => new
+            {
+                BoardDate = table.Column<DateOnly>(type: "date", nullable: false),
+                ProfileId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
+                SharpeRatio = table.Column<decimal>(type: "decimal(28,6)", precision: 28, scale: 6, nullable: true),
+                TotalReturn = table.Column<decimal>(type: "decimal(28,6)", precision: 28, scale: 6, nullable: true),
+                Volatility = table.Column<decimal>(type: "decimal(28,6)", precision: 28, scale: 6, nullable: true),
+                MaximumDrawdown = table.Column<decimal>(type: "decimal(28,6)", precision: 28, scale: 6, nullable: true),
+                Days = table.Column<int>(type: "int", nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_Standing", x => new { x.BoardDate, x.ProfileId });
+            });
     }
 
     /// <inheritdoc />
@@ -117,11 +164,19 @@ public partial class _20261222022346_Community : Migration
             schema: "community");
 
         migrationBuilder.DropTable(
+            name: "Board",
+            schema: "community");
+
+        migrationBuilder.DropTable(
             name: "ConsentLog",
             schema: "community");
 
         migrationBuilder.DropTable(
             name: "Entry",
+            schema: "community");
+
+        migrationBuilder.DropTable(
+            name: "EntryDay",
             schema: "community");
 
         migrationBuilder.DropTable(
@@ -134,6 +189,10 @@ public partial class _20261222022346_Community : Migration
 
         migrationBuilder.DropTable(
             name: "ProfileIdentity",
+            schema: "community");
+
+        migrationBuilder.DropTable(
+            name: "Standing",
             schema: "community");
     }
 }

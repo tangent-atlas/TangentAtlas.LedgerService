@@ -245,6 +245,14 @@ namespace AtlasLedger.Server
                 builder.Services.AddHostedService<ForwardTest.ForwardTestRecorder>();
             }
 
+            // The leaderboard's scores, collected after each close from the portfolios people have published.  Off until
+            // Leaderboard:Enabled is set.
+            builder.Services.Configure<LeaderboardOptions>(configuration.GetSection(LeaderboardOptions.SectionName));
+            if (configuration.GetSection(LeaderboardOptions.SectionName).Get<LeaderboardOptions>() is { Enabled: true })
+            {
+                builder.Services.AddHostedService<LeaderboardService>();
+            }
+
             builder.Services.AddHostedService<SecurityListService>();
 
             // Brokers: the order router sends broker orders and records the brokers' answers, while its switch is on.  Each

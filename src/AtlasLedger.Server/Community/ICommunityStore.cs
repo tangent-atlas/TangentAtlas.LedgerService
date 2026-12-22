@@ -5,6 +5,7 @@
 namespace AtlasLedger.Server.Community
 {
     using System;
+    using System.Collections.Generic;
     using System.Threading;
     using System.Threading.Tasks;
     using AtlasLedger.Model;
@@ -63,5 +64,32 @@ namespace AtlasLedger.Server.Community
         /// <param name="cancellationToken">Cancels the write.</param>
         /// <returns>The work.</returns>
         Task RemoveEntryAsync(PersonIdentity person, DateTimeOffset now, CancellationToken cancellationToken);
+
+        /// <summary>Lists every published portfolio, for the server to score.</summary>
+        /// <param name="cancellationToken">Cancels the read.</param>
+        /// <returns>The entries.</returns>
+        Task<IReadOnlyList<PublishedEntry>> ListEntriesAsync(CancellationToken cancellationToken);
+
+        /// <summary>Finds the latest board posted.</summary>
+        /// <param name="cancellationToken">Cancels the read.</param>
+        /// <returns>The board; null before the first.</returns>
+        Task<BoardDay?> FindLatestBoardAsync(CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Posts a board whole: the entries' new days, and every entry's figures from all its days.  An entry changed or taken
+        /// down since it was listed is left alone, and a board already final is never changed.
+        /// </summary>
+        /// <param name="board">Which board.</param>
+        /// <param name="entries">The entries, each with the days that count.</param>
+        /// <param name="ended">Those to take down.</param>
+        /// <param name="now">The time.</param>
+        /// <param name="cancellationToken">Cancels the write.</param>
+        /// <returns>The work.</returns>
+        Task PostBoardAsync(BoardDay board, IReadOnlyList<(PublishedEntry Entry, IReadOnlyList<EntryDay> Days)> entries, IReadOnlyList<PublishedEntry> ended, DateTimeOffset now, CancellationToken cancellationToken);
+
+        /// <summary>Reads the latest board, with the entries published since.</summary>
+        /// <param name="cancellationToken">Cancels the read.</param>
+        /// <returns>Which board it is (null before the first), and every entry, in no order.</returns>
+        Task<(BoardDay? Board, IReadOnlyList<Standing> Standings)> ReadBoardAsync(CancellationToken cancellationToken);
     }
 }

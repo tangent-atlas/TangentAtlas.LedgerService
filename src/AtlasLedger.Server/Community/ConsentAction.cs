@@ -15,5 +15,8 @@ namespace AtlasLedger.Server.Community
 
         /// <summary>Took it back, or replaced it with another.</summary>
         Removed,
+
+        /// <summary>Nothing: the server took it down, because they left the household or the portfolio was closed.</summary>
+        Ended,
     }
 }

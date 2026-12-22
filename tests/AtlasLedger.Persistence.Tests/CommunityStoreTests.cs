@@ -121,6 +121,60 @@ namespace AtlasLedger.Persistence.Tests
             }
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task ABoardIsPostedWholeAndLosesNothingButWhatIsTakenDown(bool inMemory)
+        {
+            await using var database = await OpenAsync(inMemory);
+            var store = StoreOf(database);
+            await store.SetDisplayNameAsync(Ann, "Red Fox", Now, Token);
+            await store.SetDisplayNameAsync(Bob, "Blue Fox", Now, Token);
+            await store.PublishAsync(Ann, new LeaderboardEntry(Guid.NewGuid(), Guid.NewGuid(), "Growth", Now), "v1", Token);
+            await store.PublishAsync(Bob, new LeaderboardEntry(Guid.NewGuid(), Guid.NewGuid(), "Income", Now), "v1", Token);
+            Assert.Null(await store.FindLatestBoardAsync(Token));
+            var (none, unmeasured) = await store.ReadBoardAsync(Token);
+            Assert.Null(none);
+            Assert.All(unmeasured, standing => Assert.Equal((0, null, null), (standing.Figures.Returns, standing.Figures.SharpeRatio, standing.ScoreBefore)));
+
+            var entries = await store.ListEntriesAsync(Token);
+            var (ann, bob) = (entries.Single(entry => entry.People.Single() == Ann), entries.Single(entry => entry.People.Single() == Bob));
+            var start = new DateOnly(2026, 12, 23);
+            EntryDay Day(int after, decimal value) => new(start.AddDays(after), value, 0.0001234567m);
+
+            // A week and a day of boards: the first, provisional and then final, and one to compare with it.
+            await store.PostBoardAsync(new BoardDay(start.AddDays(1), false), [(ann, [Day(0, 0.01m), Day(1, 0.5m)]), (bob, [Day(0, 0.02m), Day(1, 0.021m)])], [], Now, Token);
+            await store.PostBoardAsync(new BoardDay(start.AddDays(1), true), [(ann, [Day(0, 0.7m), Day(1, 0.02m)]), (bob, [])], [], Now, Token);
+            await store.PostBoardAsync(new BoardDay(start.AddDays(1), true), [(ann, [Day(1, 0.9m)])], [], Now, Token);
+            Assert.Equal(new BoardDay(start.AddDays(1), true), await store.FindLatestBoardAsync(Token));
+            await store.PostBoardAsync(new BoardDay(start.AddDays(8), false), [(ann, [Day(1, 0.8m), Day(8, 0.0123456789m)]), (bob, [])], [], Now, Token);
+
+            var (board, standings) = await store.ReadBoardAsync(Token);
+            Assert.Equal(new BoardDay(start.AddDays(8), false), board);
+            var measured = LeaderboardRules.Score([Day(0, 0.01m), Day(1, 0.02m), Day(8, 0.0123456789m)]);
+            var before = LeaderboardRules.Score([Day(0, 0.01m), Day(1, 0.02m)]);
+            var anns = standings.Single(standing => standing.PublicName == "Growth");
+            Assert.Equal((measured.Returns, measured.TotalReturn, measured.Volatility, measured.SharpeRatio, measured.MaximumDrawdown, before.SharpeRatio), (anns.Figures.Returns, anns.Figures.TotalReturn, anns.Figures.Volatility, anns.Figures.SharpeRatio, anns.Figures.MaximumDrawdown, anns.ScoreBefore));
+
+            // A new name keeps the score; a new portfolio, and one published again after being taken down, start with none.
+            await store.PublishAsync(Ann, ann.Entry with { PublicName = "Steady", PublishedAt = Now.AddDays(9) }, "v1", Token);
+            Assert.Equal(3, (await store.ReadBoardAsync(Token)).Standings.Single(standing => standing.PublicName == "Steady").Figures.Returns);
+            await store.PublishAsync(Ann, new LeaderboardEntry(Guid.NewGuid(), Guid.NewGuid(), "Bold", Now.AddDays(9)), "v1", Token);
+            var bold = (await store.ReadBoardAsync(Token)).Standings.Single(standing => standing.PublicName == "Bold");
+            Assert.Equal((0, null), (bold.Figures.Returns, bold.ScoreBefore));
+
+            // What was listed before the change can't give the new entry the old one's days, or take it down.
+            await store.PostBoardAsync(new BoardDay(start.AddDays(9), false), [(ann, [Day(9, 0.5m)])], [ann, bob], Now.AddDays(10), Token);
+            var left = Assert.Single((await store.ReadBoardAsync(Token)).Standings);
+            Assert.Equal(("Bold", 0), (left.PublicName, left.Figures.Returns));
+            Assert.Null(await store.FindEntryAsync(Bob, Token));
+            if (database != null)
+            {
+                Assert.Equal(0, await database.ExecuteAsync("SELECT COUNT(*) FROM community.EntryDay;", Token));
+                Assert.Equal(1, await database.ExecuteAsync("SELECT COUNT(*) FROM community.ConsentLog WHERE Action = 'Ended';", Token));
+            }
+        }
+
         [Fact]
         public async Task OfManyAskingAtOnceOneGetsTheNameAndOneThePortfolio()
         {

@@ -162,6 +162,58 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public async Task APersonAddsASecurityButCannotChangeWhatOneIsWorth()
+        {
+            var (home, ann, fund, account) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+            var tool = this.Tool();
+            await tool.ApplyAsync(home, Household(Guid.NewGuid()).Insert("User", new UserDto { UserId = Guid.NewGuid(), IdentityIssuer = BearerTokenTests.Authority, IdentitySubject = ann.ToString() }), Token);
+            using var annsClient = this.Person(ann);
+            var person = new LedgerApiClient(annsClient, caller: null);
+
+            // As the website adds them: a new listing with its ticker, and a new account's number.
+            static AssetDto Fund(Guid assetId) => new() { AssetId = assetId, AssetType = AssetType.Fund, QuoteCurrency = CurrencyCode.PlayMoney, QuantityFactor = 1m, PriceFactor = 1m };
+            await person.ApplyAsync(
+                home,
+                new LedgerScript()
+                    .Insert("Node", Node(fund, NodeType.Asset))
+                    .Insert("Asset", Fund(fund))
+                    .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Ticker, Code = "SPY", Currency = CurrencyCode.PlayMoney, NodeId = fund })
+                    .Insert("Node", Node(account, NodeType.Account))
+                    .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Custodian, Code = "0010", NodeId = account }),
+                Token);
+
+            var asset = await tool.GetAsync<AssetDto>(home, "Asset", fund.ToString(), Token);
+            var symbol = (await tool.ListAsync<SymbolDto>(home, "Symbol", Token)).Single(row => row.Code == "SPY");
+            var key = new { symbol.Scheme, symbol.Code, symbol.Currency };
+            var other = new SymbolDto { Scheme = SymbolScheme.Ticker, Code = "NVDA", Currency = CurrencyCode.PlayMoney, NodeId = fund };
+            asset.QuantityFactor = 2m;
+            foreach (var script in new[]
+            {
+                new LedgerScript().Update("Asset", new { asset.AssetId }, asset),
+                new LedgerScript().Delete("Asset", new { asset.AssetId }, asset.RowVersion),
+                new LedgerScript().Delete("Symbol", key, symbol.RowVersion),
+                new LedgerScript().Insert("Symbol", other),
+            })
+            {
+                var refused = await Assert.ThrowsAnyAsync<Exception>(() => person.ApplyAsync(home, script, Token));
+                Assert.Contains("403", refused.ToString(), StringComparison.Ordinal);
+            }
+
+            Assert.Equal(HttpStatusCode.Forbidden, await StatusAsync(annsClient.PostAsJsonAsync($"v1/tenants/{home}/symbol", other, Token)));
+            Assert.Equal(HttpStatusCode.Forbidden, await StatusAsync(annsClient.DeleteAsync($"v1/tenants/{home}/symbol/{symbol.Scheme}/SPY/{symbol.Currency}?rowVersion={symbol.RowVersion}", Token)));
+            Assert.Equal(HttpStatusCode.Forbidden, await StatusAsync(annsClient.PutAsJsonAsync($"v1/tenants/{home}/asset/{fund}", asset, Token)));
+            Assert.Equal(1m, (await tool.GetAsync<AssetDto>(home, "Asset", fund.ToString(), Token)).QuantityFactor);
+
+            // Someone from outside the household still learns nothing: 404.
+            using var stranger = this.Person(Guid.NewGuid());
+            var unknown = await Assert.ThrowsAnyAsync<Exception>(() => new LedgerApiClient(stranger, caller: null).ApplyAsync(home, new LedgerScript().Insert("Symbol", other), Token));
+            Assert.Contains("404", unknown.ToString(), StringComparison.Ordinal);
+
+            // A tool still may.
+            await tool.ApplyAsync(home, new LedgerScript().Insert("Symbol", other), Token);
+        }
+
+        [Fact]
         public async Task EachRouteAsksForItsPermission()
         {
             using var stranger = this.Client(null);

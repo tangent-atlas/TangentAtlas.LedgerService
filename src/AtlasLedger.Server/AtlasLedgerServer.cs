@@ -108,7 +108,9 @@ namespace AtlasLedger.Server
             // Public profiles and the leaderboard: the only routes for people that are outside a tenant.
             builder.Services.AddCommunityAccess();
             builder.Services.Configure<BatchOptions>(configuration.GetSection(BatchOptions.SectionName));
-            builder.Services.AddControllers().AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+
+            // Nor may a person change what a security already is: its symbols and factors decide what it is worth.
+            builder.Services.AddControllers(options => options.Filters.Add<SecurityWriteAccess>()).AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
             builder.Services.AddHealthChecks();
 
             // Persistence: SQL Server when a connection string is configured, otherwise a database in memory. Recovery is the

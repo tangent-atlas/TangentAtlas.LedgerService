@@ -192,6 +192,9 @@ namespace AtlasLedger.Server.Brokers
 
         private static DateOnly MarketDay(DateTimeOffset now) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, MarketCalendar.Zone).DateTime);
 
+        /// <summary>Cash to the cent, which is all two books can agree on: a broker may keep a fraction of one.</summary>
+        private static decimal Cents(decimal value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
+
         private static string Shown(decimal value) => value.ToString("#,##0.######", CultureInfo.InvariantCulture);
 
         /// <summary>The event a broker's transaction is; null, with the security, when it names one the household doesn't know.</summary>
@@ -427,13 +430,15 @@ namespace AtlasLedger.Server.Brokers
 
         /// <summary>
         /// Once a market day, after the close and once the rules have added up everything in the log, compares the broker's
-        /// positions and cash with the log's.
+        /// positions and cash with the log's.  An account that differed is compared again on every pass, at any hour, so its alert
+        /// goes as soon as the two agree rather than at the next market day's comparison.
         /// </summary>
         private async Task CompareIfDueAsync(LedgerPartition partition, Target target, IBroker broker, BrokerConnection connection, DateTimeOffset now, CancellationToken cancellationToken)
         {
             var today = MarketDay(now);
             var key = (partition.TenantId, target.AccountId);
-            if (!MarketCalendar.IsMarketDay(today) || now < MarketCalendar.CloseTime(today) + this.options.ComparisonTime || (this.compared.TryGetValue(key, out var last) && last >= today))
+            var isDue = MarketCalendar.IsMarketDay(today) && now >= MarketCalendar.CloseTime(today) + this.options.ComparisonTime && !(this.compared.TryGetValue(key, out var last) && last >= today);
+            if (!isDue && !this.differences.Has(partition.TenantId, target.AccountId, BreachRules.BrokerDisagrees))
             {
                 return;
             }
@@ -455,7 +460,7 @@ namespace AtlasLedger.Server.Brokers
             lock (partition.SyncRoot)
             {
                 var seen = new HashSet<Guid> { target.CashAssetId };
-                if (logged.GetValueOrDefault(target.CashAssetId) != state.Cash)
+                if (Cents(logged.GetValueOrDefault(target.CashAssetId)) != Cents(state.Cash))
                 {
                     lines.Add($"Cash: the broker has {Shown(state.Cash)}, the ledger {Shown(logged.GetValueOrDefault(target.CashAssetId))}.");
                 }
@@ -482,7 +487,11 @@ namespace AtlasLedger.Server.Brokers
                 }
             }
 
-            this.compared[key] = today;
+            if (isDue)
+            {
+                this.compared[key] = today;
+            }
+
             this.differences.Set(
                 partition.TenantId,
                 target.AccountId,

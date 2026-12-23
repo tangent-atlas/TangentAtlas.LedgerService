@@ -786,6 +786,12 @@ namespace TangentAtlas.PlayMoney
 
         private static BrokerException Refused(string reason) => new(new BrokerFailure(BrokerFailureKind.Refused, reason));
 
+        /// <summary>
+        /// A trade's money, to the cent, as a broker settles it.  A close can have more than two decimals (337.932); the ledger
+        /// rounds the same way (<c>OrderBook.Lines</c>), so the two books agree.
+        /// </summary>
+        private static decimal Money(decimal amount) => Math.Round(amount, 2, MidpointRounding.AwayFromZero);
+
         private static string Invariant(FormattableString text) => FormattableString.Invariant(text);
 
         private static Task<T> Answer<T>(Account account, T answer)
@@ -975,10 +981,11 @@ namespace TangentAtlas.PlayMoney
 
                     var quantity = order.FillPartly ? Math.Floor(order.Quantity / 2) : order.Quantity;
                     var available = account.Cash + account.MarginLimit - (this.options.SpendSameDayProceeds ? 0m : proceeds);
-                    if (order.Side == BrokerSide.Buy && quantity * price.Last > available)
+                    var cost = Money(quantity * price.Last);
+                    if (order.Side == BrokerSide.Buy && cost > available)
                     {
                         order.Status = BrokerOrderStatus.Rejected;
-                        order.Reason = Invariant($"Buying {quantity} {this.Symbol(order.SecurityId)} at the close costs {quantity * price.Last:0.00}, but {available:0.00} is available{(account.IsMargin ? ", with the margin limit" : string.Empty)}.");
+                        order.Reason = Invariant($"Buying {quantity} {this.Symbol(order.SecurityId)} at the close costs {cost:0.00}, but {available:0.00} is available{(account.IsMargin ? ", with the margin limit" : string.Empty)}.");
                         this.changedOrders.Add(order);
                     }
                     else if (quantity > 0)
@@ -1000,7 +1007,7 @@ namespace TangentAtlas.PlayMoney
         private void Fill(Account account, Order order, decimal quantity, decimal price, DateTimeOffset now)
         {
             var signed = order.Side == BrokerSide.Buy ? quantity : -quantity;
-            var amount = -signed * price;
+            var amount = -Money(signed * price);
             account.SetPosition(order.SecurityId, account.Held(order.SecurityId) + signed);
             account.Cash += amount;
             order.Executions.Add(new BrokerExecution(this.NextId("EX"), quantity, price, now));

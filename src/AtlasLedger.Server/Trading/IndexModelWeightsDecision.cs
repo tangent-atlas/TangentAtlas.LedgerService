@@ -13,5 +13,7 @@ namespace AtlasLedger.Server.Trading
     /// <param name="Model">The model.</param>
     /// <param name="Wanted">The rows it should hold; empty to hold none.</param>
     /// <param name="Stored">Its rows now.</param>
-    public sealed record IndexModelWeightsDecision(Guid PortfolioId, ModelFact Model, IReadOnlyList<Weight> Wanted, IReadOnlyList<WeightFact> Stored);
+    /// <param name="RebalanceDay">The day every holding is traded to the new rows: the day of the run that is due, or else the next close.</param>
+    /// <param name="IsRunMove">Whether it is the thermostat's move at the run, and nothing else.</param>
+    public sealed record IndexModelWeightsDecision(Guid PortfolioId, ModelFact Model, IReadOnlyList<Weight> Wanted, IReadOnlyList<WeightFact> Stored, DateOnly? RebalanceDay = null, bool IsRunMove = false);
 }

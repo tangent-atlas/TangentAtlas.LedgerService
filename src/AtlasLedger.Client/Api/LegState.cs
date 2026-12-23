@@ -20,5 +20,6 @@ namespace AtlasLedger.Client.Api
     /// <param name="Unallocated">Fills beyond what the allocations need.</param>
     /// <param name="Fees">Its fees.</param>
     /// <param name="Allocations">Each account's share.</param>
-    public sealed record LegState(int LegId, Guid AssetId, Instruction Instruction, OrderSide Side, decimal Quantity, decimal Placed, decimal Unplaced, decimal Filled, decimal Unallocated, decimal Fees, IReadOnlyList<AllocationState> Allocations);
+    /// <param name="SizingPrice">One share's value when the rules sized it; null when they didn't.</param>
+    public sealed record LegState(int LegId, Guid AssetId, Instruction Instruction, OrderSide Side, decimal Quantity, decimal Placed, decimal Unplaced, decimal Filled, decimal Unallocated, decimal Fees, IReadOnlyList<AllocationState> Allocations, decimal? SizingPrice = null);
 }

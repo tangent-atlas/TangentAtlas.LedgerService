@@ -73,8 +73,9 @@ away from its target, each a balanced pair with the broker's settlement asset.  
 other accounts are counted, never traded.  When its broker's trading window opens (`Broker:Schedules`:
 3:55 pm New York on a market day for Play Money, whose prices are fifteen minutes behind; 3:40 for a real broker) and the
 `trading` switch is on, the rules write the allocations not yet placed as market-on-close orders in the cycle's
-transaction; nothing needs to be scheduled.  Each breach (a currency waiting for prices, no primary broker, a target the
-trading account can't reach, a restricted holding) is a derived fact, reconciled each cycle into one alert.  The `broker`
+transaction; nothing needs to be scheduled.  At that moment, and only then, the thermostat moves a personal index's
+weights: each holding's price stands in for that day's close.  Each order keeps the price it was sized from.  Each breach
+(a currency waiting for prices, no primary broker, a target the trading account can't reach, a restricted holding) is a derived fact, reconciled each cycle into one alert.  The `broker`
 service is the order router: it sends broker orders to their brokers once they are durable and records what they report;
 nothing is sent to a broker while it is off.  The same service brings each account's records in from its broker
 (deposits, transfers, dividends, splits, the customer's own trades), and once a market day after the close compares the

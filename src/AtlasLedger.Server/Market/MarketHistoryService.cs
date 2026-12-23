@@ -229,13 +229,15 @@ namespace AtlasLedger.Server.Market
             {
                 if (series.From is { } cachedFrom && cachedFrom <= from)
                 {
-                    // Already from far enough back: only the days since, and not more often than the refresh interval.
+                    // Already from far enough back: only the days since, with the days just before again for corrections, and
+                    // not more often than the refresh interval.
                     if (series.Through >= latest || now - series.LastAttempt < this.options.RefreshInterval)
                     {
                         return;
                     }
 
-                    fetchFrom = series.Through!.Value.AddDays(1);
+                    var recent = series.Through!.Value.AddDays(-StoredMarketHistorySource.RecentCloseDays);
+                    fetchFrom = recent > from ? recent : from;
                 }
                 else
                 {

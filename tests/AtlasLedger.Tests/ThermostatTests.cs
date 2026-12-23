@@ -223,6 +223,36 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public void AtTheRunTheDaysPricesStandInForItsClosesOnlyWhenEveryHoldingHasOne()
+        {
+            // SPY up and down 1% a day through yesterday; today it has fallen 8% by the run.
+            var closes = Closes("SPY", Zigzag(100m, 0.01m, 30)).ToArray();
+            var today = Start.AddDays(30);
+            var run = MarketCalendar.CloseTime(today).AddMinutes(-5);
+            var due = new RunDue(PortfolioId, "USD", today, run.AddMinutes(-30));
+            var spy = new IndexMember(PortfolioId, ModelId, "1", "SPY", "SPY", 1, 1m, "USD", Spy);
+            server::AtlasLedger.Server.Holdings.EffectivePrice Price(Guid assetId, decimal price, int minutesOld) => new(assetId, price, "USD", run.AddMinutes(-minutesOld), PriceSource.Market);
+            server::AtlasLedger.Server.Holdings.PositionState[] held = [new(Guid.NewGuid(), Qqq, AssetType.Fund, "USD", 1m, 1m, 10m, null, false, run, 1)];
+            var prices = DayPrices.Of(due, [spy], [], [], Symbols(), [Price(Spy, closes[^1].Close * 0.92m, 15)])!;
+
+            var before = InvestedShares.Measure(PortfolioId, "USD", 0.15m, [("SPY", 1m)], null, closes, [], []);
+            var atTheRun = InvestedShares.Measure(PortfolioId, "USD", 0.15m, [("SPY", 1m)], null, InvestedShares.WithDayPrices(closes, [prices]), [], []);
+            Assert.Equal((today.AddDays(-1), today), (before.Through, atTheRun.Through));
+            Assert.True(atTheRun.Share < before.Share - 0.1m);
+
+            // The same as if the day had closed at those prices; and once its closes are published, they are what is measured.
+            var closed = closes.Concat([new ClosingPriceFact(new ClosingPrice { Scheme = SymbolScheme.Ticker, Code = "SPY", Currency = "USD", Date = today, Close = closes[^1].Close * 0.92m, AsOf = run })]).ToArray();
+            Assert.Equal(atTheRun, InvestedShares.Measure(PortfolioId, "USD", 0.15m, [("SPY", 1m)], null, closed, [], []));
+            Assert.Equal(closed.Length, InvestedShares.WithDayPrices(closed, [prices]).Count);
+
+            // A quote older than the run trades on, or a holding, a member or the reserve without one: the day isn't measured.
+            Assert.Null(DayPrices.Of(due, [spy], [], [], Symbols(), [Price(Spy, 100m, 31)]));
+            Assert.Null(DayPrices.Of(due, [spy], [], held, Symbols(), [Price(Spy, 100m, 15)]));
+            Assert.Null(DayPrices.Of(due, [spy], Assets().Where(asset => asset.AssetId == Bills), [], Symbols(), [Price(Spy, 100m, 15)]));
+            Assert.Equal(["QQQ", "SPY"], DayPrices.Of(due, [spy], [], held, Symbols(), [Price(Spy, 100m, 15), Price(Qqq, 50m, 15)])!.Closes.Select(close => close.Code).Order());
+        }
+
+        [Fact]
         public void TheMeasureIsOfTheStocksHeldNotTheWeights()
         {
             // SPY moves 2% a day, a calm fund a tenth of that.  The weights say half each; the pool holds only SPY.

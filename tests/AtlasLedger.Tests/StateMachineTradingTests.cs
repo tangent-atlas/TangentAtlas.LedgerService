@@ -320,6 +320,60 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public async Task AtTheRunTheThermostatCountsTheDaysOwnPricesAndItsOrdersKeepThePriceTheyWereSizedAt()
+        {
+            // December 23: the measure was as of the last close, so a day's move reached the account a day late.  Pre-registration
+            // §12: at the run, each holding's delayed price stands in for that day's close.
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var clock = new MovableClock(new TimeOnly(11, 0));
+            var brokerage = new TestBrokerage(clock, ("CCC", 100m), ("DDD", 100m));
+            await using var server = InTheWindow(Trading, brokerage);
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(OrderRoutingTests.ReadState()), cancellationToken);
+            await brokerage.OpenAsync(tenantId, Joe10Account.ExternalAccountNumber, 1_000_000m);
+            await OrderRoutingTests.FundedAsync(tool, tenantId, 1_000_000m, cancellationToken);
+            await MakeIndexAsync(tool, tenantId, companies: 2, cancellationToken);
+            await PublishRankingAsync(server, cancellationToken, ("CCC", "1001", 600m), ("DDD", "1002", 400m));
+            PublishCloses(server, tenantId, "USD", ("CCC", 0.02m), ("DDD", 0.02m));
+            var ccc = SecurityKeys.ForCompany("1001", "USD");
+            var ddd = SecurityKeys.ForCompany("1002", "USD");
+
+            // In the morning the rows are written on the closes: about half in stocks.  Nothing trades.
+            var morning = await RowsAsync(rows => rows.Count == 2);
+            Assert.InRange(morning.Values.Sum(), 0.44m, 0.50m);
+            Assert.Empty((await tool.GetOrdersAsync(tenantId, cancellationToken)).Orders);
+
+            // By the run both have risen 20%: on the day's prices the stocks are far more volatile, and less goes into them today.
+            clock.MoveTo(new TimeOnly(15, 56));
+            brokerage.Book.SetPrice("CCC", 120m);
+            brokerage.Book.SetPrice("DDD", 120m);
+            server.Services.GetRequiredService<RulesWakeups>().WakeAll();
+            var orders = await OrderRoutingTests.WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.Count == 2 && found.Orders.All(order => order.Status == "Filled"));
+            var atTheRun = await RowsAsync(rows => rows.Count == 2);
+            Assert.True(atTheRun.Values.Sum() < 0.35m, $"{atTheRun.Values.Sum()} in stocks");
+
+            // The day is a rebalance day, and still each purchase is sized for a rise of the band, 0.5%, at the price it keeps.
+            foreach (var assetId in new[] { ccc, ddd })
+            {
+                var leg = orders.Orders.Select(order => order.Legs.Single()).Single(leg => leg.AssetId == assetId);
+                Assert.Equal((120m, Math.Floor(atTheRun[assetId] * 1_000_000m / (120m * 1.005m))), (leg.SizingPrice, leg.Quantity));
+            }
+
+            // The run is over: the measure is the closes' again, and the rows it traded stand.
+            await OrderRoutingTests.WaitForAsync(() => tool.ListAsync<PortfolioThermostatDto>(tenantId, "PortfolioThermostat", cancellationToken), found => found.Single().Volatility < 0.34m);
+            brokerage.Book.SetPrice("CCC", 121m);
+            await Task.Delay(1_000, cancellationToken);
+            Assert.Equal(atTheRun, await RowsAsync(rows => rows.Count == 2));
+            Assert.Equal(2, await OrderRoutingTests.OrderCountAsync(tool, tenantId, cancellationToken));
+
+            Task<Dictionary<Guid, decimal>> RowsAsync(Func<Dictionary<Guid, decimal>, bool> until) => OrderRoutingTests.WaitForAsync(
+                async () => (await tool.ListAsync<WeightDto>(tenantId, "Weight", cancellationToken)).Where(row => row.ModelId == Joe10Account.ModelId).ToDictionary(row => row.AssetId, row => row.Fraction!.Value),
+                until);
+        }
+
+        [Fact]
         public async Task APersonalIndexRankedByAnotherIndexHoldsThatRankingsCompanies()
         {
             // Founder, December 15: the portfolio page's "Ranked by" writes IndexModel.IndexCode, and the ledger draws the

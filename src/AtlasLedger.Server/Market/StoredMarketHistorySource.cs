@@ -17,7 +17,8 @@ namespace AtlasLedger.Server.Market
     /// <summary>
     /// Market history from our own database first, the vendor only for what it doesn't hold.  A series is fetched whole
     /// once, the first time it is needed (or from further back, when it is needed from further back); after that only
-    /// what is new: a ticker's closes since its last stored close, and its dividends, splits and the rate once a day, for
+    /// what is new: a ticker's closes since its last stored close (with the days just before, which the vendor may have
+    /// corrected since), and its dividends, splits and the rate once a day, for
     /// the recent weeks only.  Once a week a series is fetched whole again, to catch the vendor's corrections.  A restart
     /// asks the vendor for nothing it already has.  If the vendor can't be reached, what is stored is used.
     /// </summary>
@@ -25,6 +26,9 @@ namespace AtlasLedger.Server.Market
     {
         /// <summary>How far back the daily check of dividends, splits and the rate looks (late announcements, corrections).</summary>
         public const int RecentDays = 45;
+
+        /// <summary>How far back a ticker's closes are read again with each new day's.</summary>
+        public const int RecentCloseDays = 10;
 
         /// <summary>How often a whole series is fetched again, for the vendor's corrections.</summary>
         public static readonly TimeSpan VerifyInterval = TimeSpan.FromDays(7);
@@ -100,9 +104,10 @@ namespace AtlasLedger.Server.Market
 
                     if (covered.Through < through)
                     {
-                        // The days since the last stored close: the daily delta.
-                        var newer = await this.vendor.GetClosesAsync(ticker, covered.Through.AddDays(1), through, cancellationToken).ConfigureAwait(false);
-                        if (newer.Count > 0)
+                        // The days since the last stored close, and those just before it again: the daily delta.  Nothing is
+                        // stored until a new day is out.
+                        var newer = await this.vendor.GetClosesAsync(ticker, Max(covered.From, covered.Through.AddDays(-RecentCloseDays)), through, cancellationToken).ConfigureAwait(false);
+                        if (newer.Any(close => close.Date > covered.Through))
                         {
                             covered = covered with { Through = Max(covered.Through, newer.Max(close => close.Date)), FetchedAt = now };
                             await this.SaveAsync(MarketSeriesKind.Closes, ticker, new MarketRows(Closes: newer), covered, null, cancellationToken).ConfigureAwait(false);

@@ -5,6 +5,7 @@
 namespace AtlasLedger.Server.Trading
 {
     using System;
+    using AtlasLedger.Model;
 
     /// <summary>
     /// The account a portfolio's model trades through: the one it names, if tradable; else its only tradable account.
@@ -13,5 +14,6 @@ namespace AtlasLedger.Server.Trading
     /// <param name="AccountId">The account.</param>
     /// <param name="SettlementAssetId">Its broker's settlement asset.</param>
     /// <param name="SettlementCurrency">That asset's currency.</param>
-    public sealed record PrimaryBroker(Guid PortfolioId, Guid AccountId, Guid SettlementAssetId, string SettlementCurrency);
+    /// <param name="Source">The broker: whose run and cutoff the portfolio trades by.</param>
+    public sealed record PrimaryBroker(Guid PortfolioId, Guid AccountId, Guid SettlementAssetId, string SettlementCurrency, EventSource Source);
 }

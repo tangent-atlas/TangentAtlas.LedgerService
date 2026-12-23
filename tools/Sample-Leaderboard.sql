@@ -1,4 +1,5 @@
--- Ten made-up people on the leaderboard, so it can be seen full before anyone has three closes behind them.  For a
+-- Ten made-up people on the leaderboard, so it can be seen full before anyone has three closes behind them.  Figures only:
+-- for the same ten with accounts that trade, take these off (Remove) and run New-SamplePeople.ps1.  For a
 -- developer's own database only: Start-LocalLedger.ps1 -SampleLeaderboard Add (or Remove) runs it, with @add 1 or 0.
 -- Their households don't exist, so the ledger leaves their entries and days as they are, and scores them as it does anyone's.
 SET NOCOUNT ON;

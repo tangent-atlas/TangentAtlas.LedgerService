@@ -41,9 +41,9 @@ namespace AtlasLedger.Tests
 
         internal const string ToolClientId = "00000000-0000-0000-0000-0000000000b2";
 
-        private const string ApiClientId = "00000000-0000-0000-0000-0000000000a1";
+        internal const string LoaderClientId = "00000000-0000-0000-0000-0000000000b3";
 
-        private const string LoaderClientId = "00000000-0000-0000-0000-0000000000b3";
+        private const string ApiClientId = "00000000-0000-0000-0000-0000000000a1";
 
         private const string OperatorClientId = "00000000-0000-0000-0000-0000000000b4";
 

@@ -100,6 +100,19 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
+        public async Task ATradeSettlesToTheCentWhenTheCloseHasMoreDecimals()
+        {
+            // December 18: 202 AAPL at 337.932 is 68,262.264.  The ledger posts 68,262.26, so the Brokerage must too.
+            var fixture = new PlayMoneyFixture();
+            var before = (await fixture.Broker.GetAccountStateAsync(fixture.Connection, fixture.Account, Token)).Cash;
+            fixture.SetPrice("PM-BBB", 7.932m);
+            await BuyAtTheCloseAsync(fixture, "PM-BBB", 202);
+            fixture.CloseTheDay();
+
+            Assert.Equal(before - 1_602.26m, (await fixture.Broker.GetAccountStateAsync(fixture.Connection, fixture.Account, Token)).Cash);
+        }
+
+        [Fact]
         public async Task TheOfficialCloseIsNotAskedForUntilTheSettlement()
         {
             // Founder, December 16: EODHD can publish the close minutes after four, before orders end at 4:05.  And it revises

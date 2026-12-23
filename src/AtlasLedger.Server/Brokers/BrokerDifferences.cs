@@ -25,6 +25,13 @@ namespace AtlasLedger.Server.Brokers
         /// <returns>Each as a breach.</returns>
         public IReadOnlyList<Breach> For(Guid tenantId) => [.. this.found.Where(pair => pair.Key.TenantId == tenantId).Select(pair => pair.Value)];
 
+        /// <summary>Whether an account has one kind of difference now.</summary>
+        /// <param name="tenantId">The household.</param>
+        /// <param name="accountId">The account.</param>
+        /// <param name="kind">The kind (a <see cref="BreachRules"/> name).</param>
+        /// <returns>True while the difference stands.</returns>
+        public bool Has(Guid tenantId, Guid accountId, string kind) => this.found.ContainsKey((tenantId, accountId, kind));
+
         /// <summary>Sets, or clears, one kind of difference on an account.</summary>
         /// <param name="tenantId">The household.</param>
         /// <param name="accountId">The account.</param>

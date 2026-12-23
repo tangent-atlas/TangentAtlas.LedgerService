@@ -30,9 +30,10 @@ namespace AtlasLedger.Server.Brokers
 
         /// <summary>
         /// Gets or sets when, after the close, each account's positions and cash are compared with its broker's, once a market
-        /// day: by then the day's fills, dividends and splits are in.
+        /// day: by then the day's fills, dividends and splits are in
+        /// (Play Money settles an hour after the close).
         /// </summary>
-        public TimeSpan ComparisonTime { get; set; } = TimeSpan.FromMinutes(30);
+        public TimeSpan ComparisonTime { get; set; } = TimeSpan.FromMinutes(90);
 
         /// <summary>
         /// Gets or sets the Play Money Brokerage's address (its own service, <c>broker-design.md</c> §4).  With none, Play

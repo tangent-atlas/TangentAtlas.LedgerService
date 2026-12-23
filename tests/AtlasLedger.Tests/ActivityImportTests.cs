@@ -63,12 +63,12 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public async Task AfterTheCloseADifferenceFromTheBrokerIsAnAlert()
+        public async Task AfterTheCloseADifferenceFromTheBrokerIsAnAlertUntilTheyAgree()
         {
             // The comparison is moved to the morning, so it runs while the test does.
             var cancellationToken = TestContext.Current.CancellationToken;
             var brokerage = new TestBrokerage(new MarketHoursClock(), ("AAA", 100m));
-            await using var server = ServerFixture.With(["--Services:StartOn=rules,broker", "--Broker:PollInterval=00:00:00.100", "--Broker:ComparisonTime=-08:00:00"], services => brokerage.AddTo(services));
+            await using var server = ServerFixture.With(["--Services:StartOn=rules,broker", "--Broker:PollInterval=00:00:00.100", "--Broker:ImportInterval=00:00:00.200", "--Broker:ComparisonTime=-08:00:00"], services => brokerage.AddTo(services));
             var (tool, tenantId) = await HouseholdAsync(server, cancellationToken);
 
             // A deposit the broker never had, written straight into the log.
@@ -82,6 +82,13 @@ namespace AtlasLedger.Tests
                 found => found is not null);
             Assert.Equal((Joe10Account.AccountId, AlertSeverity.Error), (alert!.NodeId, alert.Severity));
             Assert.StartsWith("Cash: the broker has ", alert.Detail, StringComparison.Ordinal);
+
+            // Put right the same day, to within a fraction of a cent: the alert goes at the next pass, not the next market day.
+            var correction = deposit with { Items = [new ActivityItem(Joe10Account.DollarId, -499.996m, -499.996m)] };
+            await tool.CommitTransactionsAsync(tenantId, [new TransactionMessage { TransactionId = Guid.NewGuid(), Events = [EventMessages.From(correction, Guid.NewGuid(), EventSource.Operator, "put-right", now, now)] }], cancellationToken);
+            await OrderRoutingTests.WaitForAsync(
+                async () => (await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken)).Any(item => item.Rule == alert.Rule),
+                shown => !shown);
         }
 
         /// <summary>

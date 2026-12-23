@@ -16,7 +16,7 @@ namespace AtlasLedger.Server.Trading
     /// largest share in stocks whose blend with the reserve asset runs at or under the volatility target, from the last 21
     /// daily total returns of the stocks the pool held (each day's return on the holdings at the close before, as the
     /// backtests and the forward test measure them; the members at their weights on a day nothing was held) and of the
-    /// reserve.  It reads closes and the posted lines, so it changes once a close or a fill.
+    /// reserve.  It changes once a close or a fill, and at the run, when the day's prices stand in for its closes.
     /// </summary>
     public static class InvestedShares
     {
@@ -101,6 +101,25 @@ namespace AtlasLedger.Server.Trading
                     Rounded(correlation),
                     true)
                 : new InvestedShare(portfolioId, currency, share, measured, last[^1].Date, null, Rounded(reserveVolatility), Rounded(correlation), false);
+        }
+
+        /// <summary>The closes, with a day's prices standing in for its closes until they are published.</summary>
+        /// <param name="closes">Closing prices.</param>
+        /// <param name="days">The day's prices, if the run is due.</param>
+        /// <returns>The closes to measure.</returns>
+        public static IReadOnlyCollection<ClosingPriceFact> WithDayPrices(IEnumerable<ClosingPriceFact> closes, IEnumerable<DayPrices> days)
+        {
+            ArgumentNullException.ThrowIfNull(closes);
+            ArgumentNullException.ThrowIfNull(days);
+            var published = closes as IReadOnlyCollection<ClosingPriceFact> ?? closes.ToArray();
+            var standIns = days.SelectMany(day => day.Closes).ToArray();
+            if (standIns.Length == 0)
+            {
+                return published;
+            }
+
+            var known = published.Where(close => close.Date == standIns[0].Date).Select(close => (close.Scheme, close.Code, close.Currency)).ToHashSet();
+            return [.. published, .. standIns.Where(price => !known.Contains((price.Scheme, price.Code, price.Currency)))];
         }
 
         /// <summary>

@@ -31,7 +31,7 @@ namespace AtlasLedger.Tests
             new PositionOverrideEvent { AccountId = Account, TradeDate = new DateOnly(2026, 11, 2), ExpiresTime = DateTimeOffset.UnixEpoch, Items = [new ActivityItem(Asset, 2_500m, null)] },
             new CorrectionEvent { AccountId = Account, TradeDate = new DateOnly(2026, 11, 2), Corrects = Guid.NewGuid(), Items = [] },
             new OrderPlacedEvent { OrderId = Guid.NewGuid(), Origin = OrderOrigin.Rule, RuleName = "Thermostat", Link = new OrderLink(OrderLinkType.OneCancelsOther, [Guid.NewGuid()]), Legs = [new OrderLeg(1, Asset, Instruction.SellShort, [new AllocationItem(Account, 5m)], PositionEffect.Opening)] },
-            new OrderReplacedEvent { OrderId = Guid.NewGuid(), Replaces = Guid.NewGuid(), Origin = OrderOrigin.Manual, Legs = [new OrderLeg(1, Asset, Instruction.Buy, [new AllocationItem(Account, 5m)])] },
+            new OrderReplacedEvent { OrderId = Guid.NewGuid(), Replaces = Guid.NewGuid(), Origin = OrderOrigin.Manual, Legs = [new OrderLeg(1, Asset, Instruction.Buy, [new AllocationItem(Account, 5m)], SizingPrice: 185.2175m)] },
             new CancelRequestedEvent { OrderId = Guid.NewGuid() },
             new BrokerOrderSentEvent { OrderId = Guid.NewGuid(), BrokerOrderId = Guid.NewGuid(), AccountId = Account, Legs = [new BrokerLeg(1, 5m)], OrderType = OrderType.Limit, LimitPrice = 99.5m, TimeInForce = TimeInForce.GoodTillCancelled },
             new OrderAcceptedEvent { OrderId = Guid.NewGuid(), BrokerOrderId = Guid.NewGuid(), ReportTime = DateTimeOffset.UnixEpoch },
@@ -60,6 +60,14 @@ namespace AtlasLedger.Tests
         {
             var sampled = Samples.Select(row => EventCodec.TypeOf(row.Data)).ToHashSet();
             Assert.Equal(Enum.GetValues<EventType>().Order(), sampled.Order());
+        }
+
+        [Fact]
+        public void AnOrderFromBeforeSizingPricesWereKeptStillReads()
+        {
+            var payload = $"{{\"orderId\":\"{Guid.NewGuid()}\",\"origin\":\"Rebalance\",\"ruleName\":null,\"legs\":[{{\"legId\":1,\"assetId\":\"{Asset}\",\"instruction\":\"Buy\",\"allocations\":[{{\"accountId\":\"{Account}\",\"quantity\":5}}],\"positionEffect\":null}}],\"link\":null}}";
+            var order = (OrderPlacedEvent)EventCodec.Decode(Envelope(EventType.OrderPlaced), payload);
+            Assert.Equal((5m, null), (order.Legs[0].Quantity, order.Legs[0].SizingPrice));
         }
 
         [Fact]

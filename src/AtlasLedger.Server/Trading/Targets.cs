@@ -26,6 +26,7 @@ namespace AtlasLedger.Server.Trading
         /// <param name="assets">The assets, by ID.</param>
         /// <param name="isRestricted">Whether an asset is restricted for the portfolio.</param>
         /// <param name="reserveAssetId">The portfolio's reserve asset.</param>
+        /// <param name="cushion">The move to the close the trades are sized for; null for the band.</param>
         /// <returns>The targets; null when the model names nothing in the currency, so it is left alone.</returns>
         public static TargetSet? For(
             TradingAccount trading,
@@ -35,7 +36,8 @@ namespace AtlasLedger.Server.Trading
             IEnumerable<Guid> held,
             IReadOnlyDictionary<Guid, AssetFact> assets,
             Func<Guid, bool> isRestricted,
-            Guid? reserveAssetId)
+            Guid? reserveAssetId,
+            decimal? cushion = null)
         {
             ArgumentNullException.ThrowIfNull(trading);
             ArgumentNullException.ThrowIfNull(lines);
@@ -58,7 +60,7 @@ namespace AtlasLedger.Server.Trading
                 }
                 else if (line.Fraction is { } fraction && line.AssetId != reserveAssetId)
                 {
-                    targets[line.AssetId] = new TargetWeight(trading.PortfolioId, line.AssetId, trading.Currency, isRestricted(line.AssetId) ? 0m : fraction * share, band, false);
+                    targets[line.AssetId] = new TargetWeight(trading.PortfolioId, line.AssetId, trading.Currency, isRestricted(line.AssetId) ? 0m : fraction * share, band, false, cushion);
                 }
             }
 
@@ -67,14 +69,14 @@ namespace AtlasLedger.Server.Trading
             {
                 if (!namedIds.Contains(assetId) && assetId != reserveAssetId && assets.TryGetValue(assetId, out var asset) && asset.AssetType != AssetType.Cash && asset.QuoteCurrency == trading.Currency)
                 {
-                    targets[assetId] = new TargetWeight(trading.PortfolioId, assetId, trading.Currency, 0m, band, false);
+                    targets[assetId] = new TargetWeight(trading.PortfolioId, assetId, trading.Currency, 0m, band, false, cushion);
                 }
             }
 
             if (reserveAssetId is { } reserveId && reserveId != trading.SettlementAssetId && assets.TryGetValue(reserveId, out var reserve) && reserve.AssetType != AssetType.Cash && reserve.QuoteCurrency == trading.Currency)
             {
                 var remainder = isRestricted(reserveId) ? 0m : Math.Max(0m, 1m - targets.Values.Sum(target => target.Fraction) - cash);
-                targets[reserveId] = new TargetWeight(trading.PortfolioId, reserveId, trading.Currency, remainder, band, true);
+                targets[reserveId] = new TargetWeight(trading.PortfolioId, reserveId, trading.Currency, remainder, band, true, cushion);
             }
 
             return new TargetSet(trading.PortfolioId, trading.Currency, [.. targets.Values.OrderBy(target => target.AssetId)]);

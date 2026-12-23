@@ -21,8 +21,9 @@ namespace AtlasLedger.Server.Trading
         /// <param name="key">What the order is for.</param>
         /// <param name="orderId">Its key.</param>
         /// <param name="quantity">The shares.</param>
+        /// <param name="price">One share's value when it was sized, kept with the order.</param>
         /// <param name="now">The time.</param>
-        public static void Write(LedgerTransaction transaction, OrderKey key, Guid orderId, decimal quantity, DateTimeOffset now)
+        public static void Write(LedgerTransaction transaction, OrderKey key, Guid orderId, decimal quantity, decimal price, DateTimeOffset now)
         {
             ArgumentNullException.ThrowIfNull(key);
             var brokerOrderId = SecurityKeys.Named("BrokerOrder", orderId);
@@ -31,7 +32,7 @@ namespace AtlasLedger.Server.Trading
             {
                 OrderId = orderId,
                 Origin = OrderOrigin.Rebalance,
-                Legs = [new OrderLeg(1, key.AssetId, key.Side == OrderSide.Buy ? Instruction.Buy : Instruction.Sell, [new AllocationItem(key.AccountId, quantity)])],
+                Legs = [new OrderLeg(1, key.AssetId, key.Side == OrderSide.Buy ? Instruction.Buy : Instruction.Sell, [new AllocationItem(key.AccountId, quantity)], SizingPrice: price)],
             };
             transaction.InsertEvent(EventRows.Row(placed, orderId, EventSource.Rules, orderId.ToString("N"), now, correlationId: orderId, transactionId: transactionId));
             var sent = new BrokerOrderSentEvent

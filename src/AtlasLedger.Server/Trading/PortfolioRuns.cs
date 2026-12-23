@@ -228,7 +228,7 @@ namespace AtlasLedger.Server.Trading
             foreach (var decided in changes.Inserted)
             {
                 transaction.InsertTradeAllocation(decided.Allocation);
-                OrderRule.Write(transaction, decided.Key, decided.Allocation.OrderId, decided.Allocation.Quantity, now);
+                OrderRule.Write(transaction, decided.Key, decided.Allocation.OrderId, decided.Allocation.Quantity, decided.Allocation.Price, now);
             }
         }
 

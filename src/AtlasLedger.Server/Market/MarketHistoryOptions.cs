@@ -26,8 +26,11 @@ namespace AtlasLedger.Server.Market
         /// <summary>Gets or sets the Treasury's address (its daily bill rates).</summary>
         public Uri TreasuryAddress { get; set; } = new Uri("https://home.treasury.gov/");
 
-        /// <summary>Gets or sets the time of day in New York after which a day's closes are expected from the vendor.</summary>
-        public TimeOnly ClosesPublishedAfter { get; set; } = new TimeOnly(16, 30);
+        /// <summary>
+        /// Gets or sets the time of day in New York after which a day's closes are expected from the vendor: when the Play Money
+        /// broker settles at them.  Earlier, the vendor may answer with the last trade in place of the official close.
+        /// </summary>
+        public TimeOnly ClosesPublishedAfter { get; set; } = new TimeOnly(17, 0);
 
         /// <summary>Gets or sets how often the service looks for what's missing (the vendor is asked only for what is).</summary>
         public TimeSpan RefreshInterval { get; set; } = TimeSpan.FromMinutes(1);

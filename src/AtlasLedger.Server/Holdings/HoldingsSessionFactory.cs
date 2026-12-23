@@ -7,6 +7,7 @@ namespace AtlasLedger.Server.Holdings
     using System;
     using System.Collections.Generic;
     using System.Linq;
+    using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
     using Bellerophon.Rules;
     using Bellerophon.Rules.NRules;
@@ -71,6 +72,8 @@ namespace AtlasLedger.Server.Holdings
             private readonly HoldingsSessionFactory factory;
 
             private readonly LedgerRuleActions actions;
+
+            private readonly Trading.RunMoves moves = new Trading.RunMoves();
 
             private ClockFact? clock;
 
@@ -143,14 +146,14 @@ namespace AtlasLedger.Server.Holdings
 
                 // A personal index's weights, as the rules settled on them, written into its model.  A portfolio whose model
                 // changes in this cycle doesn't run on the rows it replaces: it runs in the next cycle, on the new ones.
-                var rewritten = session.Query<Trading.IndexModelWeightsDecision>().ToArray();
-                if (rewritten.Length > 0)
+                var rewritten = this.moves.Take(session.Query<Trading.IndexModelWeightsDecision>());
+                if (rewritten.Count > 0)
                 {
                     this.actions.Add(transaction =>
                     {
                         foreach (var decision in rewritten)
                         {
-                            Trading.IndexModelWeights.Write(transaction, decision.Model, decision.Wanted, decision.Stored, now);
+                            Trading.IndexModelWeights.Write(transaction, decision.Model, decision.Wanted, decision.Stored, decision.RebalanceDay ?? MarketCalendar.NextCloseDay(now));
                         }
                     });
                 }
@@ -195,14 +198,16 @@ namespace AtlasLedger.Server.Holdings
                     this.inner.Session.Update(this.clock);
                 }
 
-                // The window changes twice a day, and when the trading switch turns: only then do the rules that read it fire.
-                var window = new Trading.TradingWindowFact(Trading.TradingWindow.DayOf(now), minute, this.factory.trading.IsOn && this.factory.schedule.IsAnyOpen(now));
+                // The window changes at each broker's run and cutoff, and when the trading switch turns: only then do the rules
+                // that read it fire.
+                var isOn = this.factory.trading.IsOn;
+                var window = new Trading.TradingWindowFact(Trading.TradingWindow.DayOf(now), minute, isOn && this.factory.schedule.IsAnyOpen(now)) { OpenBrokers = isOn ? this.factory.schedule.OpenAt(now) : [] };
                 if (this.window is null)
                 {
                     this.window = window;
                     this.inner.Session.Insert(window);
                 }
-                else if (this.window.TradingDay != window.TradingDay || this.window.IsOpen != window.IsOpen)
+                else if (!this.window.IsSameAs(window))
                 {
                     this.inner.Session.Retract(this.window);
                     this.window = window;

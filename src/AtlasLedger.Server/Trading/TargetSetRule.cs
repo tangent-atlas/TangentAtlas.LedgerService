@@ -17,7 +17,8 @@ namespace AtlasLedger.Server.Trading
     /// A pool's targets in each currency its primary broker trades, from its model's Weight rows and nothing else (founder,
     /// December 11, 2026): every kind of model meets here as saved rows, whoever wrote them (the customer, or the ledger for a
     /// personal index), and nothing after this knows which kind it was.  It never reads a ranking, the thermostat or a price.
-    /// On the model's rebalance day, until its run is over, every holding is traded to its weight, whatever the band.
+    /// On the model's rebalance day, until its run is over, every holding is traded to its weight, whatever the band;
+    /// the band is still the cushion its trades are sized with.
     /// </summary>
     [Name("Trading.TargetSet")]
     public sealed class TargetSetRule : Rule
@@ -50,11 +51,14 @@ namespace AtlasLedger.Server.Trading
             ArgumentNullException.ThrowIfNull(portfolio);
             ArgumentNullException.ThrowIfNull(model);
             ArgumentNullException.ThrowIfNull(restricted);
+
+            // On a rebalance day no trade is too small, but each is still sized to be paid for at the close (pre-registration §12:
+            // the cushion holds on every day, rebalance days included).
             var band = TradingWindow.IsRebalanceDue(model.RebalanceDay, window) ? 0m : model.Band;
             var accounts = members.Select(member => member.AccountId).ToHashSet();
             var held = positions.Where(position => accounts.Contains(position.AccountId) && position.Quantity != 0m).Select(position => position.AssetId).Distinct();
             var restrictedAssets = tickers.Where(symbol => restricted.Keys.Contains(RestrictedSetRule.KeyOf(symbol.Scheme, symbol.Code))).Select(symbol => symbol.NodeId).ToHashSet();
-            return Targets.For(trading, band, lines, 1m, held, assets.ToDictionary(asset => asset.AssetId), restrictedAssets.Contains, portfolio.ReserveAssetId);
+            return Targets.For(trading, band, lines, 1m, held, assets.ToDictionary(asset => asset.AssetId), restrictedAssets.Contains, portfolio.ReserveAssetId, model.Band);
         }
 
         /// <inheritdoc/>

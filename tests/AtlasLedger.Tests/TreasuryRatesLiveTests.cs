@@ -32,7 +32,7 @@ namespace AtlasLedger.Tests
         public async Task TheVendorReadsFiveYearsOfRates()
         {
             using var http = LedgerClient();
-            var vendor = new EodhdTreasurySource(http, Options.Create(new MarketHistoryOptions()));
+            var vendor = new EodhdTreasurySource(http, Options.Create(new MarketHistoryOptions()), TimeProvider.System);
 
             var rates = await Report(() => vendor.GetRatesAsync(MarketHistoryOptions.RiskFreeRate, From, Cancel));
 
@@ -43,7 +43,7 @@ namespace AtlasLedger.Tests
         public async Task TheStoredSourceReadsFiveYearsOfRates()
         {
             using var http = LedgerClient();
-            var vendor = new EodhdTreasurySource(http, Options.Create(new MarketHistoryOptions()));
+            var vendor = new EodhdTreasurySource(http, Options.Create(new MarketHistoryOptions()), TimeProvider.System);
             var source = new StoredMarketHistorySource(vendor, new InMemoryMarketHistoryStore(), TimeProvider.System, NullLogger<StoredMarketHistorySource>.Instance);
 
             var rates = await Report(() => source.GetRatesAsync(MarketHistoryOptions.RiskFreeRate, From, Cancel));

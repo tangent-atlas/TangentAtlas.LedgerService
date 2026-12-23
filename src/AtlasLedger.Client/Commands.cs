@@ -465,14 +465,15 @@ namespace AtlasLedger.Client
                 {
                     output.WriteLine(string.Format(
                         english,
-                        "  {0} {1:#,0.######} {2}  filled {3:#,0.######}, placed {4:#,0.######}, unplaced {5:#,0.######}{6}",
+                        "  {0} {1:#,0.######} {2}  filled {3:#,0.######}, placed {4:#,0.######}, unplaced {5:#,0.######}{6}{7}",
                         leg.Instruction,
                         leg.Quantity,
                         Name(leg.AssetId),
                         leg.Filled,
                         leg.Placed,
                         leg.Unplaced,
-                        leg.Unallocated > 0m ? string.Format(english, "  unallocated {0:#,0.######}", leg.Unallocated) : string.Empty));
+                        leg.Unallocated > 0m ? string.Format(english, "  unallocated {0:#,0.######}", leg.Unallocated) : string.Empty,
+                        leg.SizingPrice is { } sizing ? string.Format(english, ", sized at {0:#,0.00####}", sizing) : string.Empty));
                     foreach (var allocation in leg.Allocations)
                     {
                         output.WriteLine(string.Format(english, "    for {0,-24} {1,14:#,0.######} filled {2,14:#,0.######}", Name(allocation.AccountId), allocation.Quantity, allocation.Filled));

@@ -47,16 +47,19 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public async Task TheNextDayAsksOnlyForTheNewClose()
+        public async Task TheNextDayAsksForTheNewCloseAndTheRecentOnesAgain()
         {
             var (vendor, store, clock) = Parts();
             await Source(vendor, store, clock).GetClosesAsync("SPY", Start, Day(Monday), Cancel);
 
+            // The vendor has corrected Monday's close since (SPY's, December 22, 2026: 14 cents off the official one).
+            vendor.Corrections[Day(Monday)] = 728.70m;
             clock.Now = Monday.AddDays(1);
             var closes = await Source(vendor, store, clock).GetClosesAsync("SPY", Start, Day(clock.Now), Cancel);
 
-            Assert.Equal((Day(Monday).AddDays(1), Day(clock.Now)), vendor.Requests("SPY")[^1]);
+            Assert.Equal((Day(Monday).AddDays(-StoredMarketHistorySource.RecentCloseDays), Day(clock.Now)), vendor.Requests("SPY")[^1]);
             Assert.Equal(Day(clock.Now), closes[^1].Date);
+            Assert.Equal(728.70m, closes[^2].Close);
         }
 
         [Fact]

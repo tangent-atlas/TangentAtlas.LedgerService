@@ -7,7 +7,6 @@ namespace AtlasLedger.Server.Trading
     using System;
     using System.Collections.Generic;
     using System.Linq;
-    using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
 
     /// <summary>
@@ -16,7 +15,7 @@ namespace AtlasLedger.Server.Trading
     /// the members times the thermostat's share in stocks, a share of the whole portfolio; a restricted company is an
     /// explicit zero; the reserve asset's row is the rest, so the rows sum to one.  The rows are rewritten only when the
     /// members or their weights change (a commit, a restriction, the quarterly rebalance) or the thermostat moves past its
-    /// band; inside the band they stay as written.  While the thermostat has no share the model holds no rows, so nothing
+    /// band at the run, on the day's own prices (<see cref="CanMove"/>); inside the band they stay as written.  While the thermostat has no share the model holds no rows, so nothing
     /// trades.
     /// </summary>
     public static class IndexModelWeights
@@ -34,8 +33,9 @@ namespace AtlasLedger.Server.Trading
         /// <param name="stored">The model's Weight rows now.</param>
         /// <param name="restricted">Assets restricted for the portfolio, in the members' currency, that aren't members.</param>
         /// <param name="reserveAssetId">The portfolio's reserve asset.</param>
+        /// <param name="canMove">Whether the thermostat may move the rows now (<see cref="CanMove"/>).</param>
         /// <returns>The rows; empty to hold none; null to change nothing.</returns>
-        public static IReadOnlyList<Weight>? Wanted(Guid modelId, IReadOnlyList<IndexMember> members, InvestedShare share, IEnumerable<WeightFact> stored, IEnumerable<Guid> restricted, Guid? reserveAssetId)
+        public static IReadOnlyList<Weight>? Wanted(Guid modelId, IReadOnlyList<IndexMember> members, InvestedShare share, IEnumerable<WeightFact> stored, IEnumerable<Guid> restricted, Guid? reserveAssetId, bool canMove = true)
         {
             ArgumentNullException.ThrowIfNull(members);
             ArgumentNullException.ThrowIfNull(share);
@@ -56,7 +56,7 @@ namespace AtlasLedger.Server.Trading
             {
                 var written = members.Sum(member => rows[member.AssetId]!.Value);
                 Weight[] same = Rows(modelId, members, written, zeros, reserve);
-                var pastBand = share.TradeAll && share.Measured == decided && Math.Abs(written - decided) > Tolerance;
+                var pastBand = canMove && share.TradeAll && share.Measured == decided && Math.Abs(written - decided) > Tolerance;
                 if (!pastBand && SameAs(same, rows, Tolerance, reserve))
                 {
                     return null;
@@ -67,13 +67,32 @@ namespace AtlasLedger.Server.Trading
             return SameAs(wanted, rows, 0m, reserve) ? null : wanted;
         }
 
+        /// <summary>
+        /// Whether the thermostat may move the rows: at the run, once it has measured the day's own prices (pre-registration §12).
+        /// The evening's closes don't move them: the day has been decided, and the next is decided on its own prices.  Settings
+        /// saved since the rows were written (a new target) show at once, though never between the day's run and its closes,
+        /// when the measure is still the day before's.
+        /// </summary>
+        /// <param name="share">The thermostat's decision.</param>
+        /// <param name="due">The portfolio's run, if it is due.</param>
+        /// <param name="ran">The day of its last run, if any.</param>
+        /// <param name="isNewlySaved">Whether the index's settings were saved after its rows.</param>
+        /// <returns>True when it may.</returns>
+        public static bool CanMove(InvestedShare share, RunDue? due, DateOnly? ran, bool isNewlySaved)
+        {
+            ArgumentNullException.ThrowIfNull(share);
+
+            // Nothing was measured for a target of zero: it needs no prices.
+            return share.Through is not { } through || (due is not null ? through >= due.Day : isNewlySaved && !(through < ran));
+        }
+
         /// <summary>Writes the rows in the cycle's transaction, and the model's rebalance day when it holds any.</summary>
         /// <param name="transaction">The cycle's transaction.</param>
         /// <param name="model">The model.</param>
         /// <param name="wanted">The rows it should hold.</param>
         /// <param name="stored">Its rows now.</param>
-        /// <param name="now">The time.</param>
-        public static void Write(LedgerTransaction transaction, ModelFact model, IReadOnlyList<Weight> wanted, IEnumerable<WeightFact> stored, DateTimeOffset now)
+        /// <param name="rebalanceDay">The day every holding is traded to them.</param>
+        public static void Write(LedgerTransaction transaction, ModelFact model, IReadOnlyList<Weight> wanted, IEnumerable<WeightFact> stored, DateOnly rebalanceDay)
         {
             ArgumentNullException.ThrowIfNull(model);
             ArgumentNullException.ThrowIfNull(wanted);
@@ -99,7 +118,7 @@ namespace AtlasLedger.Server.Trading
 
             if (wanted.Count > 0)
             {
-                // Every holding is traded to its new weight at the next close, whatever its band.
+                // Every holding is traded to its new weight that day, whatever its band.
                 transaction.UpdateModel(new Model
                 {
                     ModelId = model.ModelId,
@@ -108,7 +127,7 @@ namespace AtlasLedger.Server.Trading
                     CashRule = model.CashRule,
                     ModelKind = model.ModelKind,
                     Name = model.Name,
-                    RebalanceDay = MarketCalendar.NextCloseDay(now),
+                    RebalanceDay = rebalanceDay,
                     RowVersion = model.RowVersion,
                 });
             }

@@ -184,7 +184,7 @@ namespace AtlasLedger.Server
             builder.Services.Configure<MarketHistoryOptions>(configuration.GetSection(MarketHistoryOptions.SectionName));
             builder.Services.AddHttpClient<EodhdTreasurySource>(client =>
             {
-                client.Timeout = TimeSpan.FromSeconds(30);
+                client.Timeout = TimeSpan.FromSeconds(60);   // a day's whole exchange in one file
                 client.DefaultRequestHeaders.UserAgent.ParseAdd("TangentAtlas-Ledger/1.0");   // some public data sites stall requests that name no agent
             });
             if (configuration.GetConnectionString(PersistenceOptions.ConnectionName) is { Length: > 0 } marketConnection)

@@ -215,6 +215,60 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public void TheThermostatMovesTheRowsOnlyAtTheRunOnTheDaysOwnPrices()
+        {
+            var today = new DateOnly(2026, 12, 23);
+            var yesterday = today.AddDays(-1);
+            var due = new RunDue(PortfolioId, "USD", today, DateTimeOffset.UnixEpoch);
+            var asOfYesterday = Share(0.56m, 0.56m, tradeAll: true) with { Through = yesterday };
+            var asOfToday = asOfYesterday with { Through = today };
+
+            // At the run: on today's prices, not while one is missing and the measure is still yesterday's.
+            Assert.True(IndexModelWeights.CanMove(asOfToday, due, yesterday, isNewlySaved: false));
+            Assert.False(IndexModelWeights.CanMove(asOfYesterday, due, yesterday, isNewlySaved: true));
+
+            // In the evening, on the day's closes: the day is decided.
+            Assert.False(IndexModelWeights.CanMove(asOfToday, null, today, isNewlySaved: false));
+
+            // New settings show at once, but not on yesterday's measure once today has been traded.
+            Assert.True(IndexModelWeights.CanMove(asOfYesterday, null, yesterday, isNewlySaved: true));
+            Assert.True(IndexModelWeights.CanMove(asOfToday, null, today, isNewlySaved: true));
+            Assert.False(IndexModelWeights.CanMove(asOfYesterday, null, today, isNewlySaved: true));
+
+            // A target of zero measures nothing, and needs no prices.
+            Assert.True(IndexModelWeights.CanMove(asOfToday with { Through = null }, null, today, isNewlySaved: false));
+
+            // Not allowed to move, the rows stay as written past the band; a new member is still written.
+            var model = Guid.NewGuid();
+            var stored = Stored(model, (Aaa, 0.3m), (Bbb, 0.2m), (Bills, 0.5m));
+            Assert.Null(IndexModelWeights.Wanted(model, Members((Aaa, 0.6m), (Bbb, 0.4m)), asOfToday, stored, [], Bills, canMove: false));
+            Assert.NotNull(IndexModelWeights.Wanted(model, Members((Aaa, 0.6m), (Ccc, 0.4m)), asOfToday, stored, [], Bills, canMove: false));
+        }
+
+        [Fact]
+        public void TheThermostatMovesTheRowsOnceForARun()
+        {
+            var modelId = Guid.NewGuid();
+            var model = new ModelFact(new ModelDto { ModelId = modelId, Name = "Joe 2 at 15%", ModelKind = ModelKind.ConstantWeightIndex, CashRule = CashRule.None, Band = 0.005m, RowVersion = 1 });
+            var today = new DateOnly(2026, 12, 23);
+            var before = Stored(modelId, (Aaa, 0.3m));
+            var move = new IndexModelWeightsDecision(PortfolioId, model, [new Weight { ModelId = modelId, AssetId = Aaa, Fraction = 0.4m }], before, today, IsRunMove: true);
+            var moves = new RunMoves();
+            Assert.Single(moves.Take([move]));
+
+            // The write failed, so the rows are as they were: taken again.
+            Assert.Single(moves.Take([move]));
+
+            // Written; a quote later the measure is a hair away: the rows stand, and the run trades them.
+            var hair = move with { Wanted = [new Weight { ModelId = modelId, AssetId = Aaa, Fraction = 0.4001m }], Stored = Stored(modelId, (Aaa, 0.4m)) };
+            Assert.Empty(moves.Take([hair]));
+
+            // Anything else (a restriction) is still written, and so is the next day's move.
+            Assert.Single(moves.Take([hair with { IsRunMove = false }]));
+            Assert.Single(moves.Take([hair with { RebalanceDay = today.AddDays(1) }]));
+        }
+
+        [Fact]
         public void TheGapIsTheTargetLessWhatThePoolHoldsBoughtAsIfThePriceRoseHalfAPercent()
         {
             // $1,000,000 pool, AAA at $100 with a 30% target: 3,000 shares; 1,000 held in the trading account, 500 in another.
@@ -229,6 +283,10 @@ namespace AtlasLedger.Tests
             Assert.Equal(-2_513m, Balancing.Of(target with { Fraction = 0.05m }, Trading, 1_000_000m, 100m, [Position(AccountId, Aaa, 3_000m)], [])!.Quantity);
 
             // A 2% band is a 2% cushion: 1,500 at $102, 1,470.6, rounded down.
+            // On a rebalance day the band is zero, so no trade is too small, and the cushion stays (pre-registration §12).
+            var rebalance = Balancing.Of(target with { Band = 0m, Cushion = 0.005m }, Trading, 1_000_000m, 100m, [Position(AccountId, Aaa, 1_500m)], [])!;
+            Assert.Equal((1_492m, 0m), (rebalance.Quantity, rebalance.Minimum));
+
             Assert.Equal(1_470m, Balancing.Of(target with { Band = 0.02m }, Trading, 1_000_000m, 100m, [Position(AccountId, Aaa, 1_500m)], [])!.Quantity);
         }
 

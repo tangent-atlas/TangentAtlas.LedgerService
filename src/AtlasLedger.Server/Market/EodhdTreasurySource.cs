@@ -11,17 +11,35 @@ namespace AtlasLedger.Server.Market
     using System.Linq;
     using System.Net.Http;
     using System.Net.Http.Json;
+    using System.Text.Json;
     using System.Text.Json.Serialization;
     using System.Threading;
     using System.Threading.Tasks;
+    using AtlasLedger.Model;
     using Microsoft.Extensions.Options;
 
     /// <summary>
     /// Market history from EODHD (closes, dividends and splits of US tickers) and the US Treasury (bill rates).  EODHD's
     /// <c>close</c> is the price as traded that day, which is what the books need; splits and dividends are applied as events.
+    /// The latest days' closes are taken from its whole-exchange file, the one the Play Money broker settles at: a ticker's own
+    /// history can differ from it for days (SPY by 14 cents on December 22, 2026), and an account must be valued at the
+    /// closes its orders filled at.
     /// </summary>
     public sealed class EodhdTreasurySource : IMarketHistorySource
     {
+        /// <summary>How long today's whole-exchange file is kept before it is asked for again: it may not hold every ticker yet.</summary>
+        private static readonly TimeSpan TodayKept = TimeSpan.FromMinutes(15);
+
+        /// <summary>How long an earlier day's is.</summary>
+        private static readonly TimeSpan EarlierKept = TimeSpan.FromHours(12);
+
+        /// <summary>How long a failed or empty answer stands, so one outage isn't asked about once for every ticker.</summary>
+        private static readonly TimeSpan NoAnswerKept = TimeSpan.FromMinutes(1);
+
+        private readonly Dictionary<DateOnly, (DateTimeOffset At, Task<Dictionary<string, decimal>> Closes)> exchangeDays = [];
+
+        private readonly TimeProvider timeProvider;
+
         private readonly HttpClient httpClient;
 
         private readonly MarketHistoryOptions options;
@@ -31,8 +49,10 @@ namespace AtlasLedger.Server.Market
         /// </summary>
         /// <param name="httpClient">The HTTP client.</param>
         /// <param name="options">The options: the EODHD token and the addresses.</param>
-        public EodhdTreasurySource(HttpClient httpClient, IOptions<MarketHistoryOptions> options)
+        /// <param name="timeProvider">The clock.</param>
+        public EodhdTreasurySource(HttpClient httpClient, IOptions<MarketHistoryOptions> options, TimeProvider timeProvider)
         {
+            this.timeProvider = timeProvider;
             ArgumentNullException.ThrowIfNull(options);
             this.httpClient = httpClient;
             this.options = options.Value;
@@ -103,7 +123,30 @@ namespace AtlasLedger.Server.Market
         public async Task<IReadOnlyList<DailyClose>> GetClosesAsync(string ticker, DateOnly from, DateOnly through, CancellationToken cancellationToken)
         {
             var rows = await this.GetEodhdAsync<EodRow>($"eod/{VendorSymbol(ticker)}", $"from={Day(from)}&to={Day(through)}", cancellationToken).ConfigureAwait(false);
-            return rows.Where(row => row.Close is > 0m).Select(row => new DailyClose(DateOnly.Parse(row.Date, CultureInfo.InvariantCulture), row.Close!.Value)).OrderBy(close => close.Date).ToArray();
+            var closes = rows.Where(row => row.Close is > 0m).ToDictionary(row => DateOnly.Parse(row.Date, CultureInfo.InvariantCulture), row => row.Close!.Value);
+
+            var today = Trading.TradingWindow.DayOf(this.timeProvider.GetUtcNow());
+            var recent = today.AddDays(-StoredMarketHistorySource.RecentCloseDays);
+            var code = ticker.Replace('.', '-');
+            for (var day = from > recent ? from : recent; day <= through && day <= today; day = day.AddDays(1))
+            {
+                if (!MarketCalendar.IsMarketDay(day))
+                {
+                    continue;
+                }
+
+                var exchange = await this.ExchangeClosesAsync(day, today, cancellationToken).ConfigureAwait(false);
+                if (exchange.TryGetValue(code, out var close))
+                {
+                    closes[day] = close;
+                }
+                else if (day == today && exchange.Count == 0)
+                {
+                    closes.Remove(day);   // the day's official closes aren't out: asked for again later
+                }
+            }
+
+            return closes.OrderBy(pair => pair.Key).Select(pair => new DailyClose(pair.Key, pair.Value)).ToArray();
         }
 
         /// <inheritdoc/>
@@ -174,6 +217,53 @@ namespace AtlasLedger.Server.Market
 
             return await response.Content.ReadFromJsonAsync<List<T>>(cancellationToken).ConfigureAwait(false) ?? [];
         }
+
+        /// <summary>Every US security's close on a day, from the vendor's whole-exchange file: one request for all the tickers.</summary>
+        private Task<Dictionary<string, decimal>> ExchangeClosesAsync(DateOnly day, DateOnly today, CancellationToken cancellationToken)
+        {
+            lock (this.exchangeDays)
+            {
+                var now = this.timeProvider.GetUtcNow();
+                if (this.exchangeDays.TryGetValue(day, out var held) && now - held.At < KeptFor(held.Closes, day == today))
+                {
+                    return held.Closes.WaitAsync(cancellationToken);
+                }
+
+                foreach (var old in this.exchangeDays.Keys.Where(key => key < today.AddDays(-StoredMarketHistorySource.RecentCloseDays)).ToArray())
+                {
+                    this.exchangeDays.Remove(old);
+                }
+
+                // Shared by whoever asks meanwhile, so no one caller's cancellation ends it; the client's timeout does.
+                var closes = FetchAsync();
+                this.exchangeDays[day] = (now, closes);
+                return closes.WaitAsync(cancellationToken);
+            }
+
+            static TimeSpan KeptFor(Task<Dictionary<string, decimal>> closes, bool isToday) =>
+                closes.IsFaulted || closes.IsCanceled || (closes.IsCompletedSuccessfully && closes.Result.Count == 0) ? NoAnswerKept : isToday ? TodayKept : EarlierKept;
+
+            async Task<Dictionary<string, decimal>> FetchAsync()
+            {
+                var rows = await this.GetEodhdAsync<ExchangeRow>("eod-bulk-last-day/US", $"date={Day(day)}", CancellationToken.None).ConfigureAwait(false);
+                var closes = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+                foreach (var row in rows)
+                {
+                    // One security's unreadable row is skipped, not the file.
+                    if (row.Code is { } code && row.Date == Day(day) && row.Close is { ValueKind: JsonValueKind.Number } number && number.TryGetDecimal(out var close) && close > 0m)
+                    {
+                        closes[code] = close;
+                    }
+                }
+
+                return closes;
+            }
+        }
+
+        private sealed record ExchangeRow(
+            [property: JsonPropertyName("code")] string? Code,
+            [property: JsonPropertyName("date")] string? Date,
+            [property: JsonPropertyName("close")] JsonElement? Close);
 
         private sealed record EodRow([property: JsonPropertyName("date")] string Date, [property: JsonPropertyName("close")] decimal? Close);
 

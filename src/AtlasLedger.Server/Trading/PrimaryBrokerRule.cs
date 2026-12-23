@@ -47,7 +47,7 @@ namespace AtlasLedger.Server.Trading
                 .Match(() => settlement, candidate => candidate.AssetId == institution.SettlementAssetId);
 
             this.Then()
-                .Yield(_ => new PrimaryBroker(portfolio.PortfolioId, account.AccountId, settlement.AssetId, settlement.CurrencyCode));
+                .Yield(_ => new PrimaryBroker(portfolio.PortfolioId, account.AccountId, settlement.AssetId, settlement.CurrencyCode, institution.Source));
         }
     }
 }

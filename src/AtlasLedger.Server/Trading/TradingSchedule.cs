@@ -66,6 +66,11 @@ namespace AtlasLedger.Server.Trading
         /// <returns>True from a broker's run to its cutoff.</returns>
         public bool IsAnyOpen(DateTimeOffset now) => this.Schedules().Any(schedule => IsOpen(schedule, now));
 
+        /// <summary>The brokers whose window is open.</summary>
+        /// <param name="now">The time.</param>
+        /// <returns>The brokers between their run and their cutoff.</returns>
+        public IReadOnlyList<EventSource> OpenAt(DateTimeOffset now) => [.. Enum.GetValues<EventSource>().Where(source => this.PhaseOf(source, now).Phase == Phase.Open)];
+
         /// <summary>The next run or cutoff of any broker after a time: when the rules must look again.</summary>
         /// <param name="now">The time.</param>
         /// <returns>The next change.</returns>

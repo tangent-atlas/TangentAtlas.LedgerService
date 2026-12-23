@@ -14,7 +14,8 @@ namespace AtlasLedger.Server.Trading
     /// <summary>
     /// The thermostat's measure (pre-registration §20): a personal index's share in stocks in its currency, from the last 21
     /// daily returns of the stocks its pool actually held (the members at their weights before it held any), and of its
-    /// reserve.  It reads closes, the members and the posted lines, never prices, so a tick doesn't touch it.
+    /// reserve.  It reads closes, the members and the posted lines; and, while the portfolio's run is due, the day's prices
+    /// standing in for that day's closes (<see cref="DayPrices"/>).  At any other time a tick doesn't touch it.
     /// </summary>
     [Name("Trading.ThermostatMeasure")]
     public sealed class ThermostatMeasureRule : Rule
@@ -34,6 +35,7 @@ namespace AtlasLedger.Server.Trading
             IEnumerable<PoolMember> members = default!;
             IEnumerable<AssetFact> assets = default!;
             IEnumerable<PostedLines> posted = default!;
+            IEnumerable<DayPrices> today = default!;
             InvestedShare measured = default!;
 
             this.When()
@@ -49,13 +51,14 @@ namespace AtlasLedger.Server.Trading
                 .Query(() => members, query => query.Match<PoolMember>(member => member.PortfolioId == set.PortfolioId).Collect())
                 .Query(() => assets, query => query.Match<AssetFact>(asset => asset.QuoteCurrency == primary.SettlementCurrency, asset => asset.AssetType != AssetType.Cash).Collect())
                 .Query(() => posted, query => query.Match<PostedLines>().Collect())
+                .Query(() => today, query => query.Match<DayPrices>(prices => prices.PortfolioId == set.PortfolioId, prices => prices.Closes.Count > 0).Collect())
                 .Let(() => measured, () => InvestedShares.Measure(
                     set.PortfolioId,
                     primary.SettlementCurrency,
                     index.VolatilityTarget,
                     TickersOf(set),
                     ReserveTickerOf(reserves, tickers, primary.SettlementCurrency),
-                    closes,
+                    InvestedShares.WithDayPrices(closes, today),
                     dividends,
                     splits,
                     InvestedShares.HeldOf(posted, members, assets, tickers, portfolio.ReserveAssetId)));

@@ -16,7 +16,9 @@ namespace AtlasLedger.Model
     /// <param name="Instruction">What to do.</param>
     /// <param name="Allocations">Each account's share; the leg's quantity is their sum.</param>
     /// <param name="PositionEffect">Whether it opens or closes.</param>
-    public sealed record OrderLeg(int LegId, Guid AssetId, Instruction Instruction, IReadOnlyList<AllocationItem> Allocations, PositionEffect? PositionEffect = null)
+    /// <param name="SizingPrice">One share's value when the ledger sized the leg, from its broker's quote then; null for an order
+    /// the rules didn't size, and for one from before December 23, 2026.  A record of the decision, never a limit.</param>
+    public sealed record OrderLeg(int LegId, Guid AssetId, Instruction Instruction, IReadOnlyList<AllocationItem> Allocations, PositionEffect? PositionEffect = null, decimal? SizingPrice = null)
     {
         /// <summary>Gets the leg's quantity.</summary>
         [JsonIgnore]

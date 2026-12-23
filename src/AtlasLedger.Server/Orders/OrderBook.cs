@@ -114,7 +114,8 @@ namespace AtlasLedger.Server.Orders
                     filledTotal,
                     allocated.Sum(fill => fill.Unallocated),
                     allocated.SelectMany(fill => fill.Shares).Sum(share => share.Fees),
-                    allocations);
+                    allocations,
+                    leg.SizingPrice);
             }).ToArray();
 
             var isCancelRequested = list.OfType<CancelRequestedEvent>().Any(cancel => cancel.BrokerOrderId is null);

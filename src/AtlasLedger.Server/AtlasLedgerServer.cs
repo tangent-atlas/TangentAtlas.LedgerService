@@ -11,10 +11,12 @@ namespace AtlasLedger.Server
     using AtlasLedger.Model;
     using AtlasLedger.Model.Primary;
     using AtlasLedger.Server.Brokers;
+    using AtlasLedger.Server.Community;
     using AtlasLedger.Server.Compliance;
     using AtlasLedger.Server.Holdings;
     using AtlasLedger.Server.Jobs;
     using AtlasLedger.Server.Market;
+    using AtlasLedger.Server.People;
     using AtlasLedger.Server.Persistence;
     using AtlasLedger.Server.Security;
     using AtlasLedger.Server.Switches;
@@ -24,6 +26,7 @@ namespace AtlasLedger.Server
     using Microsoft.AspNetCore.Authentication;
     using Microsoft.AspNetCore.Authentication.JwtBearer;
     using Microsoft.AspNetCore.Builder;
+    using Microsoft.AspNetCore.DataProtection;
     using Microsoft.Extensions.Configuration;
     using Microsoft.Extensions.Configuration.Json;
     using Microsoft.Extensions.DependencyInjection;
@@ -103,8 +106,19 @@ namespace AtlasLedger.Server
 
             // Only tools write to the event log; what a person may do has a request of its own (Customers).
             builder.Services.AddEventWritesForToolsOnly();
+
+            // Public profiles and the leaderboard: the only routes for people that are outside a tenant.
+            builder.Services.AddCommunityAccess();
+
+            // People's own details, for the identity checks a broker must make: encrypted here before they are kept.  The keys
+            // are the platform's own ring, under a name of ours so they don't depend on where the server is installed.
+            builder.Services.AddDataProtection().SetApplicationName("AtlasLedger");
+            builder.Services.Configure<PersonDetailsOptions>(configuration.GetSection(PersonDetailsOptions.SectionName));
+            builder.Services.AddSingleton<PersonDetailsService>();
             builder.Services.Configure<BatchOptions>(configuration.GetSection(BatchOptions.SectionName));
-            builder.Services.AddControllers().AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+
+            // Nor may a person change what a security already is: its symbols and factors decide what it is worth.
+            builder.Services.AddControllers(options => options.Filters.Add<SecurityWriteAccess>()).AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
             builder.Services.AddHealthChecks();
 
             // Persistence: SQL Server when a connection string is configured, otherwise a database in memory. Recovery is the
@@ -177,11 +191,15 @@ namespace AtlasLedger.Server
             {
                 builder.Services.AddSingleton<IMarketHistoryStore>(new SqlMarketHistoryStore(marketConnection));
                 builder.Services.AddSingleton<Ranking.IRankingStore>(new Ranking.SqlRankingStore(marketConnection));
+                builder.Services.AddSingleton<ICommunityStore>(new SqlCommunityStore(marketConnection));
+                builder.Services.AddSingleton<IPersonDetailsStore>(new SqlPersonDetailsStore(marketConnection));
             }
             else
             {
                 builder.Services.AddSingleton<IMarketHistoryStore, InMemoryMarketHistoryStore>();
                 builder.Services.AddSingleton<Ranking.IRankingStore, Ranking.InMemoryRankingStore>();
+                builder.Services.AddSingleton<ICommunityStore, InMemoryCommunityStore>();
+                builder.Services.AddSingleton<IPersonDetailsStore, InMemoryPersonDetailsStore>();
             }
 
             builder.Services.AddSingleton<IMarketHistorySource>(services => new StoredMarketHistorySource(
@@ -237,6 +255,14 @@ namespace AtlasLedger.Server
             {
                 builder.Services.AddSingleton<ForwardTest.IForwardTestSink>(new ForwardTest.BlobForwardTestSink(forwardTestContainer));
                 builder.Services.AddHostedService<ForwardTest.ForwardTestRecorder>();
+            }
+
+            // The leaderboard's scores, collected after each close from the portfolios people have published.  Off until
+            // Leaderboard:Enabled is set.
+            builder.Services.Configure<LeaderboardOptions>(configuration.GetSection(LeaderboardOptions.SectionName));
+            if (configuration.GetSection(LeaderboardOptions.SectionName).Get<LeaderboardOptions>() is { Enabled: true })
+            {
+                builder.Services.AddHostedService<LeaderboardService>();
             }
 
             builder.Services.AddHostedService<SecurityListService>();

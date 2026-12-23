@@ -226,6 +226,28 @@ namespace AtlasLedger.Client.Api
             ?? throw new InvalidOperationException("The server returned no result.");
 
         /// <summary>
+        /// Puts a made-up person on the leaderboard, with their name and picture.  Only an allowed tool may.
+        /// </summary>
+        /// <param name="tenantId">Their household.</param>
+        /// <param name="subject">The subject of their identity (<see cref="SampleIdentity"/>).</param>
+        /// <param name="request">What others see, and the portfolio.</param>
+        /// <param name="cancellationToken">Cancels the request.</param>
+        /// <returns>The entry.  The server answers 404 for anyone who isn't one of the household's made-up people.</returns>
+        public async Task<LeaderboardEntry> PublishSampleAsync(Guid tenantId, string subject, SampleEntryRequest request, CancellationToken cancellationToken = default) =>
+            await this.SendAsync<LeaderboardEntry>(HttpMethod.Put, SamplePath(tenantId, subject), request, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The server returned no entry.");
+
+        /// <summary>
+        /// Takes a made-up person off the leaderboard; does nothing if they aren't on it.  Only an allowed tool may.
+        /// </summary>
+        /// <param name="tenantId">Their household.</param>
+        /// <param name="subject">The subject of their identity.</param>
+        /// <param name="cancellationToken">Cancels the request.</param>
+        /// <returns>A task that ends once they are off it.</returns>
+        public Task RemoveSampleAsync(Guid tenantId, string subject, CancellationToken cancellationToken = default) =>
+            this.SendAsync<object>(HttpMethod.Delete, SamplePath(tenantId, subject), null, cancellationToken);
+
+        /// <summary>
         /// Clears a trade that didn't fill; the rules then discard it, both legs.
         /// </summary>
         /// <param name="tenantId">The tenant.</param>
@@ -503,6 +525,8 @@ namespace AtlasLedger.Client.Api
         /// <returns>The sync client.</returns>
         public AtlasLedger.Model.Replica.LedgerSyncClient Sync(Ledger ledger, Guid tenantId, IEnumerable<string>? tables = null) =>
             new AtlasLedger.Model.Replica.LedgerSyncClient(this.httpClient, ledger, tenantId, tables, this.AuthorizeAsync, SerializerOptions);
+
+        private static string SamplePath(Guid tenantId, string subject) => $"v1/tenants/{tenantId}/sample-entries/{Uri.EscapeDataString(subject)}";
 
         private static string EventsPath(Guid tenantId) => $"v1/tenants/{tenantId}/events";
 

@@ -27,6 +27,8 @@ namespace AtlasLedger.Server.Holdings
     /// <param name="Allocations">Every allocation the rules hold: what each model still calls for, placed or not.</param>
     /// <param name="Breaches">Every breach the rules hold now.</param>
     /// <param name="Problems">Every event the log holds that is left out of what is derived, and why.</param>
+    /// <param name="Histories">Every account's history, in each currency it holds.</param>
+    /// <param name="Portfolios">Every portfolio's books, in each currency its accounts are measured in.</param>
     public sealed record HoldingsSnapshot(
         Guid TenantId,
         DateTimeOffset AsOf,
@@ -43,5 +45,6 @@ namespace AtlasLedger.Server.Holdings
         IReadOnlyList<Trading.Allocation> Allocations,
         IReadOnlyList<Trading.Breach> Breaches,
         IReadOnlyList<EventProblem> Problems,
-        IReadOnlyList<AccountHistory> Histories);
+        IReadOnlyList<AccountHistory> Histories,
+        IReadOnlyList<Accounting.PortfolioBooksSet> Portfolios);
 }

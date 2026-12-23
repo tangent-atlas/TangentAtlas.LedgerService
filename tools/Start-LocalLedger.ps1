@@ -46,6 +46,10 @@
 .PARAMETER PrepareOnly
     Build, update the database and keep the settings for Visual Studio; don't run the server.
 
+.PARAMETER SampleLeaderboard
+    Add puts ten made-up people on the leaderboard, so it can be seen full; Remove takes them off.  Only in the database
+    named by -Connection, which must be on this computer.
+
 .PARAMETER ReplaceToken
     Ask for the EODHD token again and keep the new one (after it changes at EODHD).
 
@@ -64,9 +68,17 @@ param(
     [string]$Connection = 'Server=localhost;Database=AtlasLedger;Trusted_Connection=True;TrustServerCertificate=True',
     [switch]$InMemory,
     [switch]$PrepareOnly,
+    [ValidateSet('Add', 'Remove')][string]$SampleLeaderboard,
     [switch]$ReplaceToken
 )
 if ($PrepareOnly -and $InMemory) { throw '-PrepareOnly prepares the database: it can''t be used with -InMemory.' }
+if ($SampleLeaderboard) {
+    if ($InMemory) { throw '-SampleLeaderboard needs the database: it can''t be used with -InMemory.' }
+    $source = [System.Data.SqlClient.SqlConnectionStringBuilder]::new($Connection).DataSource
+    if (($source -replace '^tcp:', '' -split '[\\,]')[0] -notin 'localhost', '127.0.0.1', '.', '(local)', '(localdb)', $env:COMPUTERNAME) {
+        throw "-SampleLeaderboard is only for a database on this computer, not $source."
+    }
+}
 
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path $PSScriptRoot -Parent
@@ -98,6 +110,8 @@ $environment = [ordered]@{
     Tools__ClientIds__0 = $settings.operatorClientId
     Tools__ClientIds__1 = $settings.scriptLoaderClientId
     Services__StartOn = 'rules,broker,trading,market-feed'
+    Leaderboard__Enabled = 'true'
+    PersonDetails__Enabled = 'true'   # encrypted with keys Windows keeps for you alone on this computer
     Broker__PlayMoneyOperatorKey = & (Join-Path $PSScriptRoot 'Get-PlayMoneyOperatorKey.ps1')
 }
 if ($MarketHistory) {
@@ -130,9 +144,10 @@ if (-not $InMemory) {
     try {
         dotnet tool restore | Out-Null
         $env:LEDGER_SCHEMA_CONNECTION = $Connection
-        # Three schemas: the ledger's tables; our market tables (the market schema, no TenantId); and the market archive,
-        # EODHD's data as it came (the eodhd schema, its own migrations; a fresh start leaves it).
-        foreach ($context in 'LedgerDbContext', 'MarketDbContext', 'EodhdDbContext') {
+        # Five schemas: the ledger's tables; our market tables (the market schema, no TenantId); the market archive,
+        # EODHD's data as it came (the eodhd schema, its own migrations; a fresh start leaves it); what people choose to
+        # make public (the community schema: profiles and leaderboard entries); and their own details, encrypted (person).
+        foreach ($context in 'LedgerDbContext', 'MarketDbContext', 'EodhdDbContext', 'CommunityDbContext', 'PersonDbContext') {
             dotnet ef database update --project (Join-Path $repository 'src/AtlasLedger.Schema') --context $context
             if ($LASTEXITCODE -ne 0) { throw "Applying the migrations ($context) failed: is SQL Server running, and can you sign in to it?  ($Connection)" }
         }
@@ -143,6 +158,20 @@ if (-not $InMemory) {
     dotnet run --project (Join-Path $repository 'src/AtlasLedger.Server') --no-build --no-launch-profile -- prepare-database --ConnectionStrings:Ledger=$Connection
     if ($LASTEXITCODE -ne 0) { throw 'Preparing the database failed.' }
     $environment.ConnectionStrings__Ledger = $Connection
+
+    if ($SampleLeaderboard) {
+        $database = [System.Data.SqlClient.SqlConnection]::new($Connection)
+        try {
+            $database.Open()
+            $command = $database.CreateCommand()
+            $command.CommandText = Get-Content (Join-Path $PSScriptRoot 'Sample-Leaderboard.sql') -Raw
+            [void]$command.Parameters.AddWithValue('@add', [int]($SampleLeaderboard -eq 'Add'))
+            [void]$command.ExecuteNonQuery()
+        } finally {
+            $database.Dispose()
+        }
+        Write-Host "The leaderboard's sample people: $(if ($SampleLeaderboard -eq 'Add') { 'added' } else { 'removed' })." -ForegroundColor Cyan
+    }
 }
 
 if ($PrepareOnly) {

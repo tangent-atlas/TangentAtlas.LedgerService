@@ -7,11 +7,14 @@ namespace AtlasLedger.ScriptLoader
     using System;
     using System.Collections.Generic;
     using System.IO;
+    using System.Linq;
     using System.Net.Http;
     using System.Threading;
     using System.Threading.Tasks;
     using AtlasLedger.Client;
     using AtlasLedger.Client.Api;
+    using AtlasLedger.Client.TestData;
+    using AtlasLedger.Model;
 
     /// <summary>
     /// script-loader: loads a JSON script into a tenant.
@@ -20,6 +23,7 @@ namespace AtlasLedger.ScriptLoader
     {
         private const string Usage = """
             Usage: script-loader <tenant> <script.json> [--pause <seconds>] [--server <url>]
+                   script-loader sample-people load|publish|unpublish [--only <name>]... [--server <url>]
 
             Reads the script and sends it to the server, into the tenant. A table script goes in as one batch
             (several, if it is larger than the server's batch limit): every operation commits, or none does. A
@@ -33,6 +37,11 @@ namespace AtlasLedger.ScriptLoader
                                 one transaction per line).
               --pause <seconds> For a transaction script, wait between transactions, to watch each arrive in
                                 the website (default 0).
+
+            sample-people is ten made-up people, each with a household, a portfolio and a Play Money account of their own
+            (AtlasLedger.Client's SamplePeople): load makes them, and can be run again; publish puts them on the
+            leaderboard, and unpublish takes them off, leaving their households trading.  --only names one of them
+            ("Quiet Tern"); it can be given more than once.
 
               --server <url>    The server (default: ATLAS_LEDGER_SERVER, else the settings file's, else
                                 http://127.0.0.1:5180).
@@ -49,6 +58,7 @@ namespace AtlasLedger.ScriptLoader
         {
             string? server = null;
             var pause = TimeSpan.Zero;
+            var only = new List<string>();
             var positional = new List<string>();
             for (var index = 0; index < args.Length; index++)
             {
@@ -59,12 +69,16 @@ namespace AtlasLedger.ScriptLoader
                         pause = TimeSpan.FromSeconds(seconds);
                         index++;
                         break;
+                    case "--only" when index + 1 < args.Length: only.Add(args[++index]); break;
                     case "--help" or "-h" or "-?": Console.WriteLine(Usage); return 0;
                     default: positional.Add(args[index]); break;
                 }
             }
 
-            if (positional.Count != 2 || !Guid.TryParse(positional[0], out var tenantId))
+            var tenantId = Guid.Empty;
+            var isSample = positional is ["sample-people", "load" or "publish" or "unpublish"];
+            var people = SamplePeople.All.Where(person => only.Count == 0 || only.Contains(person.DisplayName, StringComparer.OrdinalIgnoreCase)).ToArray();
+            if (isSample ? only.Count > 0 && people.Length != only.Distinct(StringComparer.OrdinalIgnoreCase).Count() : only.Count > 0 || positional.Count != 2 || !Guid.TryParse(positional[0], out tenantId))
             {
                 Console.Error.WriteLine(Usage);
                 return 2;
@@ -80,6 +94,17 @@ namespace AtlasLedger.ScriptLoader
             try
             {
                 using var connection = ClientConnection.Open(ClientProgram.ScriptLoader, server);
+                if (isSample)
+                {
+                    await (positional[1] switch
+                    {
+                        "load" => SamplePeople.LoadAsync(connection.Api, people, DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, MarketCalendar.Zone).DateTime), Console.Out, cancellation.Token),
+                        "publish" => SamplePeople.PublishAsync(connection.Api, people, Console.Out, cancellation.Token),
+                        _ => SamplePeople.UnpublishAsync(connection.Api, people, Console.Out, cancellation.Token),
+                    }).ConfigureAwait(false);
+                    return 0;
+                }
+
                 await Commands.LoadAsync(connection.Api, tenantId, positional[1], Console.Out, cancellation.Token, pause).ConfigureAwait(false);
                 return 0;
             }

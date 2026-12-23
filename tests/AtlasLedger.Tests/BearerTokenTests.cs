@@ -37,13 +37,13 @@ namespace AtlasLedger.Tests
     /// </summary>
     public sealed class BearerTokenTests : IClassFixture<BearerTokenTests.Server>
     {
-        private const string Authority = "https://00000000-0000-0000-0000-00000000c1a0.ciamlogin.com/00000000-0000-0000-0000-00000000c1a0/v2.0";
+        internal const string Authority = "https://00000000-0000-0000-0000-00000000c1a0.ciamlogin.com/00000000-0000-0000-0000-00000000c1a0/v2.0";
+
+        internal const string ToolClientId = "00000000-0000-0000-0000-0000000000b2";
+
+        internal const string LoaderClientId = "00000000-0000-0000-0000-0000000000b3";
 
         private const string ApiClientId = "00000000-0000-0000-0000-0000000000a1";
-
-        private const string ToolClientId = "00000000-0000-0000-0000-0000000000b2";
-
-        private const string LoaderClientId = "00000000-0000-0000-0000-0000000000b3";
 
         private const string OperatorClientId = "00000000-0000-0000-0000-0000000000b4";
 
@@ -270,6 +270,11 @@ namespace AtlasLedger.Tests
             private WebApplication? application;
 
             /// <summary>
+            /// Gets the running server's services, for what a test looks at from the inside.
+            /// </summary>
+            public IServiceProvider Services => this.application!.Services;
+
+            /// <summary>
             /// Gets the server's address.
             /// </summary>
             public Uri BaseAddress { get; private set; } = new Uri("http://127.0.0.1/");
@@ -327,6 +332,7 @@ namespace AtlasLedger.Tests
                     $"--IdentityProvider:Authority={Authority}",
                     $"--IdentityProvider:Audiences:0={ApiClientId}",
                     $"--Tools:ClientIds:0={ToolClientId}",
+                    "--PersonDetails:Enabled=true",
                     $"--Tools:ClientIds:1={LoaderClientId}",
                     $"--Tools:ClientIds:2={OperatorClientId}",
                     "--MarketFeed:TickInterval=00:00:00.300",

@@ -1,22 +1,22 @@
--- Ten made-up portfolios on the leaderboard, so it can be seen full before anyone has three closes behind them.  For a
+-- Ten made-up people on the leaderboard, so it can be seen full before anyone has three closes behind them.  For a
 -- developer's own database only: Start-LocalLedger.ps1 -SampleLeaderboard Add (or Remove) runs it, with @add 1 or 0.
 -- Their households don't exist, so the ledger leaves their entries and days as they are, and scores them as it does anyone's.
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 BEGIN TRANSACTION;
 
-DECLARE @people TABLE (Number int PRIMARY KEY, PublicName nvarchar(32), Days int, Mean float, Deviation float);
+DECLARE @people TABLE (Number int PRIMARY KEY, DisplayName nvarchar(24), Days int, Mean float, Deviation float);
 INSERT @people VALUES
-    (1, N'Steady 30', 23, 0.0011, 0.0043),
-    (2, N'Low and slow', 22, 0.0008, 0.0037),
-    (3, N'Big fifty', 19, 0.0016, 0.0083),
-    (4, N'Personal index', 23, 0.0009, 0.0072),
-    (5, N'Index minus energy', 21, 0.0006, 0.0069),
-    (6, N'Hundred names', 14, 0.0005, 0.0052),
-    (7, N'Sleep well', 23, 0.0002, 0.0026),
-    (8, N'Bold', 11, -0.0012, 0.0110),
-    (9, N'First try', 1, 0.0030, 0.0040),
-    (10, N'All cash', 6, 0, 0);
+    (1, N'Quiet Tern', 23, 0.0011, 0.0043),
+    (2, N'Marsh Wren', 22, 0.0008, 0.0037),
+    (3, N'Bluebill', 19, 0.0016, 0.0083),
+    (4, N'Old Compass', 23, 0.0009, 0.0072),
+    (5, N'Tall Pines', 21, 0.0006, 0.0069),
+    (6, N'Harbor Light', 14, 0.0005, 0.0052),
+    (7, N'North Fork', 23, 0.0002, 0.0026),
+    (8, N'Second Wind', 11, -0.0012, 0.0110),
+    (9, N'Paper Kite', 1, 0.0030, 0.0040),
+    (10, N'Dry Creek', 6, 0, 0);
 
 DECLARE @ids TABLE (Number int PRIMARY KEY, ProfileId uniqueidentifier);
 INSERT @ids SELECT Number, CONVERT(uniqueidentifier, HASHBYTES('MD5', CONCAT('tangent-atlas/sample-leaderboard/', Number))) FROM @people;
@@ -31,10 +31,9 @@ IF @add = 1
 BEGIN
     DECLARE @now datetimeoffset = SYSDATETIMEOFFSET();
     DECLARE @today date = CONVERT(date, @now AT TIME ZONE 'Eastern Standard Time');
-    INSERT community.Profile (ProfileId, AvatarId, CreatedAt) SELECT ProfileId, NULL, @now FROM @ids;
+    INSERT community.Profile (ProfileId, DisplayName, AvatarId, CreatedAt) SELECT ids.ProfileId, people.DisplayName, NULL, @now FROM @people AS people JOIN @ids AS ids ON ids.Number = people.Number;
     INSERT community.ProfileIdentity (Issuer, Subject, ProfileId) SELECT N'sample', CONVERT(nvarchar(36), ProfileId), ProfileId FROM @ids;
-    INSERT community.Entry (ProfileId, TenantId, PortfolioId, PublicName, PublishedAt)
-        SELECT ids.ProfileId, NEWID(), NEWID(), people.PublicName, DATEADD(day, -40, @now) FROM @people AS people JOIN @ids AS ids ON ids.Number = people.Number;
+    INSERT community.Entry (ProfileId, TenantId, PortfolioId, PublishedAt) SELECT ProfileId, NEWID(), NEWID(), DATEADD(day, -40, @now) FROM @ids;
 
     -- Each one's latest weekdays before today.  The returns look random and are the same every time for a given day.
     WITH Back AS (SELECT 1 AS Offset UNION ALL SELECT Offset + 1 FROM Back WHERE Offset < 60),

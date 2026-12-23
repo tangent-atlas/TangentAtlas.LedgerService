@@ -22,6 +22,14 @@ namespace AtlasLedger.Server.Community
         /// <returns>The profile; null if they have none.</returns>
         Task<StoredProfile?> FindProfileAsync(PersonIdentity person, CancellationToken cancellationToken);
 
+        /// <summary>Sets a person's display name, making their profile if they have none.  The name they had is then free.</summary>
+        /// <param name="person">The person.</param>
+        /// <param name="displayName">The name, cleaned and allowed (<see cref="DisplayNameRules"/>).</param>
+        /// <param name="now">The time.</param>
+        /// <param name="cancellationToken">Cancels the write.</param>
+        /// <returns>The profile as it now is; null if someone else has the name, or one that looks like it.</returns>
+        Task<StoredProfile?> SetDisplayNameAsync(PersonIdentity person, string displayName, DateTimeOffset now, CancellationToken cancellationToken);
+
         /// <summary>Replaces a person's picture, deleting the one before, and making their profile if they have none.</summary>
         /// <param name="person">The person.</param>
         /// <param name="png">The picture, made by the server; null for none.</param>
@@ -42,7 +50,7 @@ namespace AtlasLedger.Server.Community
         /// <returns>The entry; null if they have none.</returns>
         Task<LeaderboardEntry?> FindEntryAsync(PersonIdentity person, CancellationToken cancellationToken);
 
-        /// <summary>Publishes a portfolio in place of whatever the person had published, making their profile if they have none.  The caller has checked that it is theirs to publish.</summary>
+        /// <summary>Publishes a portfolio in place of whatever the person had published.  The caller has checked that it is theirs to publish.</summary>
         /// <param name="person">The person.</param>
         /// <param name="requested">The entry, published now.</param>
         /// <param name="wording">The version of the wording they agreed to.</param>
@@ -81,7 +89,7 @@ namespace AtlasLedger.Server.Community
 
         /// <summary>Reads the latest board, with the entries published since.</summary>
         /// <param name="cancellationToken">Cancels the read.</param>
-        /// <returns>Which board it is (null before the first), and every entry, in no order.</returns>
+        /// <returns>Which board it is (null before the first), and every entry whose person has a display name, in no order.</returns>
         Task<(BoardDay? Board, IReadOnlyList<Standing> Standings)> ReadBoardAsync(CancellationToken cancellationToken);
     }
 }

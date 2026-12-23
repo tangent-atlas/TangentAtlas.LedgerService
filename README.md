@@ -50,7 +50,7 @@ dotnet ef database update --project src/AtlasLedger.Schema --context PersonDbCon
 
 The second is the market history kept in our own database (the `market` schema: daily closes, dividends, splits and the
 risk-free rate, the same for every tenant): fetched from the vendor once, then only what is new each day. The third is what
-people choose to show one another (the `community` schema: pictures, and the portfolio each has published to
+people choose to show one another (the `community` schema: display names, pictures and the portfolio each has published to
 the leaderboard); it belongs to people and not to a tenant. The fourth is what a person tells us about themselves, for the
 identity checks a broker must make (the `person` schema): encrypted by the server and read by nobody else. It is off unless
 `PersonDetails:Enabled` is set, which only `tools/Start-LocalLedger.ps1` does.

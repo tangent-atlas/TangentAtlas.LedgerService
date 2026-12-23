@@ -16,7 +16,7 @@ partial class CommunityDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261222230549_PortfolioNamesOnly";
+    public override string LastMigrationId => "20261223175634_DisplayNames";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -83,11 +83,6 @@ partial class CommunityDbContextModelSnapshot : ModelSnapshot
                 b.Property<Guid>("ProfileId")
                     .HasColumnType("uniqueidentifier");
 
-                b.Property<string>("PublicName")
-                    .IsRequired()
-                    .HasMaxLength(32)
-                    .HasColumnType("nvarchar(32)");
-
                 b.Property<Guid>("TenantId")
                     .HasColumnType("uniqueidentifier");
 
@@ -107,11 +102,6 @@ partial class CommunityDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<Guid>("PortfolioId")
                     .HasColumnType("uniqueidentifier");
-
-                b.Property<string>("PublicName")
-                    .IsRequired()
-                    .HasMaxLength(32)
-                    .HasColumnType("nvarchar(32)");
 
                 b.Property<DateTimeOffset>("PublishedAt")
                     .HasColumnType("datetimeoffset");
@@ -145,6 +135,21 @@ partial class CommunityDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("EntryDay", "community");
             });
 
+        modelBuilder.Entity("AtlasLedger.Schema.Community.CommunityNameClaim", b =>
+            {
+                b.Property<string>("NameKey")
+                    .HasMaxLength(48)
+                    .HasColumnType("nvarchar(48)")
+                    .UseCollation("Latin1_General_BIN2");
+
+                b.Property<Guid>("ProfileId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.HasKey("NameKey");
+
+                b.ToTable("NameClaim", "community");
+            });
+
         modelBuilder.Entity("AtlasLedger.Schema.Community.CommunityProfile", b =>
             {
                 b.Property<Guid>("ProfileId")
@@ -155,6 +160,10 @@ partial class CommunityDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<DateTimeOffset>("CreatedAt")
                     .HasColumnType("datetimeoffset");
+
+                b.Property<string>("DisplayName")
+                    .HasMaxLength(24)
+                    .HasColumnType("nvarchar(24)");
 
                 b.HasKey("ProfileId");
 

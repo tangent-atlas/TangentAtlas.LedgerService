@@ -54,12 +54,12 @@ namespace AtlasLedger.Tests
             using var ann = this.Client(this.server.PersonToken(id, "Ledger.Read Ledger.Write"));
             Assert.Equal(new PersonDetails(), await ann.GetFromJsonAsync<PersonDetails>(Path, Token));
 
-            using var saved = await ann.PutAsJsonAsync(Path, new PersonDetails { DisplayName = " Annie ", FirstName = "Ann", MiddleName = " ", LastName = "Smith", TaxIdType = "Ssn", TaxId = Ssn, DateOfBirth = new DateOnly(1980, 2, 29) }, Token);
+            using var saved = await ann.PutAsJsonAsync(Path, new PersonDetails { FirstName = " Ann ", MiddleName = " ", LastName = "Smith", TaxIdType = "Ssn", TaxId = Ssn, DateOfBirth = new DateOnly(1980, 2, 29) }, Token);
             Assert.True(saved.Headers.CacheControl!.NoStore);
             var text = await saved.Content.ReadAsStringAsync(Token);
             Assert.DoesNotContain("219", text, StringComparison.Ordinal);
             var details = (await ann.GetFromJsonAsync<PersonDetails>(Path, Token))!;
-            Assert.Equal((1, "Annie", null, null, "9999"), (details.Version, details.DisplayName, details.MiddleName, details.TaxId, details.TaxIdEnding));
+            Assert.Equal((1, "Ann", null, null, "9999"), (details.Version, details.FirstName, details.MiddleName, details.TaxId, details.TaxIdEnding));
 
             // Where it is kept, it says nothing.
             var row = await this.server.Services.GetRequiredService<IPersonDetailsStore>().FindAsync(new PersonIdentity(BearerTokenTests.Authority, id), Token);

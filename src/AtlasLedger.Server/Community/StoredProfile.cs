@@ -8,6 +8,7 @@ namespace AtlasLedger.Server.Community
 
     /// <summary>A public profile as it is stored.</summary>
     /// <param name="ProfileId">The profile's public key.</param>
+    /// <param name="DisplayName">The name others see; null until they choose one.</param>
     /// <param name="AvatarId">The picture, or null.</param>
-    public sealed record StoredProfile(Guid ProfileId, Guid? AvatarId);
+    public sealed record StoredProfile(Guid ProfileId, string? DisplayName, Guid? AvatarId);
 }

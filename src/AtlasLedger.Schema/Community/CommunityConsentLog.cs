@@ -29,9 +29,6 @@ namespace AtlasLedger.Schema.Community
         /// <summary>Gets or sets the portfolio.</summary>
         public Guid PortfolioId { get; set; }
 
-        /// <summary>Gets or sets its display name then.</summary>
-        public string PublicName { get; set; } = string.Empty;
-
         /// <summary>Gets or sets which version of the switch's wording they agreed to; null for a removal.</summary>
         public string? Wording { get; set; }
     }

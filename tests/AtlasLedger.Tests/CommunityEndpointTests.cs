@@ -41,6 +41,24 @@ namespace AtlasLedger.Tests
         private static CancellationToken Token => TestContext.Current.CancellationToken;
 
         [Fact]
+        public async Task ADisplayNameIsOnePersonsAndCanBeChanged()
+        {
+            using var ann = this.Person(Guid.NewGuid());
+            using var bob = this.Person(Guid.NewGuid());
+            using var named = await NameAsync(ann, "  Snowy   Owl ");
+            Assert.Equal(HttpStatusCode.OK, named.StatusCode);
+            var profile = (await named.Content.ReadFromJsonAsync<PublicProfile>(Token))!;
+            Assert.Equal("Snowy Owl", profile.DisplayName);
+            Assert.Equal(profile, await ann.GetFromJsonAsync<PublicProfile>("v1/me/profile", Token));
+
+            Assert.Equal(HttpStatusCode.Conflict, await StatusAsync(NameAsync(bob, "sn0wy.owl")));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, await StatusAsync(NameAsync(bob, "Tangent Atlas")));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, await StatusAsync(NameAsync(ann, string.Empty)));
+            Assert.Equal(HttpStatusCode.OK, await StatusAsync(NameAsync(ann, "Barn Owl")));
+            Assert.Equal(HttpStatusCode.OK, await StatusAsync(NameAsync(bob, "Snowy Owl")));
+        }
+
+        [Fact]
         public async Task OnlyAPictureOfTheRightKindIsKeptAndItIsMadeAnew()
         {
             using var ann = this.Person(Guid.NewGuid());
@@ -76,13 +94,12 @@ namespace AtlasLedger.Tests
         public async Task AMemberPublishesOnePortfolioAndTakesItDownEvenAfterLeaving()
         {
             Guid ann = Guid.NewGuid(), bob = Guid.NewGuid(), annsUser = Guid.NewGuid();
-            Guid growth = Guid.NewGuid(), income = Guid.NewGuid(), closed = Guid.NewGuid(), rude = Guid.NewGuid(), account = Guid.NewGuid();
+            Guid growth = Guid.NewGuid(), income = Guid.NewGuid(), closed = Guid.NewGuid(), account = Guid.NewGuid();
             Guid home = Guid.NewGuid(), elsewhere = Guid.NewGuid();
             var tool = this.Tool();
             await tool.ApplyAsync(
                 home,
                 Household(growth, income)
-                    .Insert("Node", Node(rude, NodeType.Portfolio, name: "Shit List"))
                     .Insert("Node", Node(closed, NodeType.Portfolio, NodeStatus.Closed))
                     .Insert("Node", Node(account, NodeType.Account))
                     .Insert("User", new UserDto { UserId = annsUser, IdentityIssuer = BearerTokenTests.Authority, IdentitySubject = ann.ToString() })
@@ -93,10 +110,15 @@ namespace AtlasLedger.Tests
             using var annsClient = this.Person(ann);
             using var bobsClient = this.Person(bob);
 
+            // Nobody is on the board without a name.
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, await StatusAsync(PublishAsync(annsClient, home, growth)));
+            Assert.Equal(HttpStatusCode.OK, await StatusAsync(NameAsync(annsClient, "Green Heron")));
+            Assert.Equal(HttpStatusCode.OK, await StatusAsync(NameAsync(bobsClient, "Bittern")));
+
             using var published = await PublishAsync(annsClient, home, growth);
             Assert.Equal(HttpStatusCode.OK, published.StatusCode);
             var entry = await published.Content.ReadFromJsonAsync<LeaderboardEntry>(Token);
-            Assert.Equal((home, growth, "Green Heron"), (entry!.TenantId, entry.PortfolioId, entry.PublicName));
+            Assert.Equal((home, growth), (entry!.TenantId, entry.PortfolioId));
             Assert.Equal(entry, await annsClient.GetFromJsonAsync<LeaderboardEntry>("v1/me/leaderboard-entry", Token));
             Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(bobsClient.GetAsync("v1/me/leaderboard-entry", Token)));
             Assert.Equal(HttpStatusCode.Conflict, await StatusAsync(PublishAsync(bobsClient, home, growth)));
@@ -104,31 +126,25 @@ namespace AtlasLedger.Tests
             // On the board at once, with no figures yet, and nothing that says where it came from.
             var text = await bobsClient.GetStringAsync("v1/leaderboard", Token);
             Assert.Contains("Green Heron", text, StringComparison.Ordinal);
-            foreach (var secret in new[] { home.ToString(), growth.ToString(), annsUser.ToString(), ann.ToString(), "Smith" })
+            foreach (var secret in new[] { home.ToString(), growth.ToString(), annsUser.ToString(), ann.ToString(), "Smith", "Retirement" })
             {
                 Assert.DoesNotContain(secret, text, StringComparison.OrdinalIgnoreCase);
             }
 
             var yours = (await annsClient.GetFromJsonAsync<Leaderboard>("v1/leaderboard?page=2", Token))!;
             Assert.Empty(yours.Rows);
-            Assert.Equal(("Green Heron", null, null, 0), (yours.Yours!.PublicName, yours.Yours.Rank, yours.Yours.SharpeRatio, yours.Yours.Days));
+            Assert.Equal(("Green Heron", null, null, 0), (yours.Yours!.DisplayName, yours.Yours.Rank, yours.Yours.SharpeRatio, yours.Yours.Days));
             Assert.Null((await bobsClient.GetFromJsonAsync<Leaderboard>("v1/leaderboard", Token))!.Yours);
 
-            // Renamed in the ledger, it is renamed on the board, unless others can't be shown the new name.
-            foreach (var (name, shown) in new[] { ("  Grey  Heron", "Grey Heron"), ("Tangent Atlas", "Green Heron"), ("Green Heron", "Green Heron") })
-            {
-                var node = await tool.GetAsync<NodeDto>(home, "Node", growth.ToString(), Token);
-                node.DisplayName = name;
-                await tool.ApplyAsync(home, new LedgerScript().Update("Node", new { node.NodeId }, node), Token);
-                Assert.Equal(shown, (await annsClient.GetFromJsonAsync<Leaderboard>("v1/leaderboard", Token))!.Yours!.PublicName);
-            }
+            // Under a new name at once, and still without the portfolio's.
+            Assert.Equal(HttpStatusCode.OK, await StatusAsync(NameAsync(annsClient, "Grey Heron")));
+            Assert.Equal("Grey Heron", (await annsClient.GetFromJsonAsync<Leaderboard>("v1/leaderboard", Token))!.Yours!.DisplayName);
 
-            // Not a household of theirs, not a portfolio of this one, not a portfolio, not open, and not a name others can be shown.
+            // Not a household of theirs, not a portfolio of this one, not a portfolio, and not open.
             Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(PublishAsync(annsClient, elsewhere, theirs)));
             Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(PublishAsync(annsClient, home, theirs)));
             Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(PublishAsync(annsClient, home, account)));
             Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(PublishAsync(annsClient, home, closed)));
-            Assert.Equal(HttpStatusCode.UnprocessableEntity, await StatusAsync(PublishAsync(annsClient, home, rude)));
             Assert.Equal(HttpStatusCode.UnprocessableEntity, await StatusAsync(PublishAsync(annsClient, home, income, wording: " ")));
             Assert.Equal(entry, await annsClient.GetFromJsonAsync<LeaderboardEntry>("v1/me/leaderboard-entry", Token));
 
@@ -218,12 +234,14 @@ namespace AtlasLedger.Tests
             Assert.Equal(HttpStatusCode.OK, await StatusAsync(reader.GetAsync("v1/leaderboard", Token)));
             Assert.Equal(HttpStatusCode.BadRequest, await StatusAsync(reader.GetAsync("v1/leaderboard?page=0", Token)));
 
+            Assert.Equal(HttpStatusCode.Forbidden, await StatusAsync(NameAsync(reader, "Green Heron")));
             Assert.Equal(HttpStatusCode.Forbidden, await StatusAsync(PutPictureAsync(reader, Square(256))));
             Assert.Equal(HttpStatusCode.Forbidden, await StatusAsync(reader.DeleteAsync("v1/me/leaderboard-entry", Token)));
 
             // A tool acting as itself is nobody: it has no profile, and can't publish for a person.
             var (home, portfolio) = (Guid.NewGuid(), Guid.NewGuid());
             await this.Tool().ApplyAsync(home, Household(portfolio), Token);
+            Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(NameAsync(tool, "Green Heron")));
             Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(PutPictureAsync(tool, Square(256))));
             Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(PublishAsync(tool, home, portfolio)));
         }
@@ -231,8 +249,8 @@ namespace AtlasLedger.Tests
         private static LedgerScript Household(params Guid[] portfolios) =>
             portfolios.Aggregate(new LedgerScript(), (script, portfolio) => script.Insert("Node", Node(portfolio, NodeType.Portfolio)));
 
-        private static NodeDto Node(Guid nodeId, NodeType type, NodeStatus status = NodeStatus.Active, string name = "Green Heron") =>
-            new() { NodeId = nodeId, DisplayName = name, FullName = "Smith Family IRA", NodeType = type, NodeStatus = status };
+        private static NodeDto Node(Guid nodeId, NodeType type, NodeStatus status = NodeStatus.Active) =>
+            new() { NodeId = nodeId, DisplayName = "Retirement", FullName = "Smith Family IRA", NodeType = type, NodeStatus = status };
 
         private static byte[] Square(int side) => new PngPicture(side, side, [.. Enumerable.Range(0, side * side * 4).Select(index => (byte)(index / 16))]).Encode();
 
@@ -244,6 +262,9 @@ namespace AtlasLedger.Tests
 
         private static Task<HttpResponseMessage> PublishAsync(HttpClient person, Guid tenantId, Guid portfolioId, string wording = "2026-12-22") =>
             person.PutAsJsonAsync($"v1/tenants/{tenantId}/leaderboard-entry", new PublishPortfolioRequest(portfolioId, wording), Token);
+
+        private static Task<HttpResponseMessage> NameAsync(HttpClient person, string displayName) =>
+            person.PutAsJsonAsync("v1/me/profile", new DisplayNameRequest(displayName), Token);
 
         private static async Task<HttpResponseMessage> PutPictureAsync(HttpClient person, byte[] picture, string type = "image/png")
         {

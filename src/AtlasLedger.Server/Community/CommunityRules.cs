@@ -33,8 +33,8 @@ namespace AtlasLedger.Server.Community
                 return (requested, [new ConsentRecord(ConsentAction.Removed, current, now, null), new ConsentRecord(ConsentAction.Published, requested, now, wording)]);
             }
 
-            // The same portfolio keeps its publish time: a new name, or publishing it again, is not a new start for the score.
-            return (current with { PublicName = requested.PublicName }, []);
+            // Publishing the same portfolio again is not a new start for its score.
+            return (current, []);
         }
     }
 }

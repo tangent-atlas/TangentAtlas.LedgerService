@@ -12,7 +12,7 @@ namespace AtlasLedger.Server.Community
     using Microsoft.AspNetCore.Http;
     using Microsoft.AspNetCore.Mvc;
 
-    /// <summary>A person's own public profile: the picture others see.  Nobody can read or change another's here.</summary>
+    /// <summary>A person's own public profile: the name and picture others see.  Nobody can read or change another's here.</summary>
     [ApiController]
     [Authorize]
     [Route("v1/me/profile")]
@@ -46,6 +46,31 @@ namespace AtlasLedger.Server.Community
             this.User.TryGetPerson(out var person) && await this.store.FindProfileAsync(person.Value, cancellationToken).ConfigureAwait(false) is { } profile
                 ? ToPublic(profile)
                 : this.NotFound();
+
+        /// <summary>Sets the caller's display name, making their profile the first time.</summary>
+        /// <param name="request">The name.</param>
+        /// <param name="cancellationToken">Cancels the request.</param>
+        /// <returns>The profile; 409 for a name someone else has; 422, with the reasons, for one that isn't allowed.</returns>
+        [HttpPut]
+        [Authorize(Policy = CommunityAccess.Write)]
+        public async Task<ActionResult<PublicProfile>> SetDisplayNameAsync([FromBody] DisplayNameRequest request, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            if (!this.User.TryGetPerson(out var person))
+            {
+                return this.NotFound();
+            }
+
+            var name = DisplayNameRules.Clean(request.DisplayName);
+            if (DisplayNameRules.ProblemsWith(name) is { Count: > 0 } problems)
+            {
+                return this.NotAllowed(problems);
+            }
+
+            return await this.store.SetDisplayNameAsync(person.Value, name, this.timeProvider.GetUtcNow(), cancellationToken).ConfigureAwait(false) is { } profile
+                ? ToPublic(profile)
+                : this.Problem(statusCode: StatusCodes.Status409Conflict, title: "That name is taken.", detail: "Someone has that name, or one that looks like it.");
+        }
 
         /// <summary>
         /// Replaces the caller's picture.  What is kept is a new file made from the picture's pixels, so nothing else in the
@@ -95,6 +120,6 @@ namespace AtlasLedger.Server.Community
             return this.NoContent();
         }
 
-        private static PublicProfile ToPublic(StoredProfile profile) => new(profile.ProfileId, profile.AvatarId);
+        private static PublicProfile ToPublic(StoredProfile profile) => new(profile.ProfileId, profile.DisplayName, profile.AvatarId);
     }
 }

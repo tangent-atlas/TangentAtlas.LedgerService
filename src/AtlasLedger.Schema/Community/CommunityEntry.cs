@@ -20,9 +20,6 @@ namespace AtlasLedger.Schema.Community
         /// <summary>Gets or sets the portfolio; never shown to anyone else.</summary>
         public Guid PortfolioId { get; set; }
 
-        /// <summary>Gets or sets the portfolio's display name when it was published; the leaderboard shows the one it has now.</summary>
-        public string PublicName { get; set; } = string.Empty;
-
         /// <summary>Gets or sets when it was published; its score counts from the first close after this.</summary>
         public DateTimeOffset PublishedAt { get; set; }
     }

@@ -18,6 +18,8 @@ namespace AtlasLedger.Server.Community
 
         private readonly Dictionary<PersonIdentity, StoredProfile> profiles = [];
 
+        private readonly Dictionary<string, Guid> claims = new(StringComparer.Ordinal);
+
         private readonly Dictionary<Guid, byte[]> avatars = [];
 
         private readonly Dictionary<Guid, LeaderboardEntry> entries = [];
@@ -32,6 +34,29 @@ namespace AtlasLedger.Server.Community
             lock (this.gate)
             {
                 return Task.FromResult(this.profiles.GetValueOrDefault(person));
+            }
+        }
+
+        /// <inheritdoc/>
+        public Task<StoredProfile?> SetDisplayNameAsync(PersonIdentity person, string displayName, DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            lock (this.gate)
+            {
+                var key = DisplayNameRules.KeyOf(displayName);
+                if (this.claims.TryGetValue(key, out var holder) && holder != this.profiles.GetValueOrDefault(person)?.ProfileId)
+                {
+                    return Task.FromResult<StoredProfile?>(null);
+                }
+
+                var profile = this.ProfileOf(person);
+                if (profile.DisplayName != null)
+                {
+                    this.claims.Remove(DisplayNameRules.KeyOf(profile.DisplayName));
+                }
+
+                this.claims[key] = profile.ProfileId;
+                this.profiles[person] = profile = profile with { DisplayName = displayName };
+                return Task.FromResult<StoredProfile?>(profile);
             }
         }
 
@@ -86,7 +111,11 @@ namespace AtlasLedger.Server.Community
             ArgumentNullException.ThrowIfNull(requested);
             lock (this.gate)
             {
-                var profile = this.ProfileOf(person);
+                if (this.profiles.GetValueOrDefault(person) is not { DisplayName: not null } profile)
+                {
+                    return Task.FromResult((PublishOutcome.NoDisplayName, (LeaderboardEntry?)null));
+                }
+
                 if (this.entries.Any(other => other.Key != profile.ProfileId && other.Value.TenantId == requested.TenantId && other.Value.PortfolioId == requested.PortfolioId))
                 {
                     return Task.FromResult((PublishOutcome.PublishedByAnother, (LeaderboardEntry?)null));
@@ -187,7 +216,6 @@ namespace AtlasLedger.Server.Community
                     from entry in this.entries
                     select new Standing(
                         this.profiles.Values.First(profile => profile.ProfileId == entry.Key),
-                        entry.Value,
                         figures.GetValueOrDefault(entry.Key) ?? LeaderboardRules.Score([]),
                         before?.GetValueOrDefault(entry.Key)?.SharpeRatio);
                 return Task.FromResult<(BoardDay?, IReadOnlyList<Standing>)>((board, [.. standings]));
@@ -198,14 +226,14 @@ namespace AtlasLedger.Server.Community
         {
             if (!this.profiles.TryGetValue(person, out var profile))
             {
-                this.profiles[person] = profile = new StoredProfile(Guid.NewGuid(), null);
+                this.profiles[person] = profile = new StoredProfile(Guid.NewGuid(), null, null);
             }
 
             return profile;
         }
 
         private bool IsUnchanged(PublishedEntry listed) =>
-            this.entries.TryGetValue(listed.ProfileId, out var entry) && entry with { PublicName = listed.Entry.PublicName } == listed.Entry;
+            this.entries.TryGetValue(listed.ProfileId, out var entry) && entry == listed.Entry;
 
         private void RemoveScore(Guid profileId)
         {

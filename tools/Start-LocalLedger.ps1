@@ -47,7 +47,7 @@
     Build, update the database and keep the settings for Visual Studio; don't run the server.
 
 .PARAMETER SampleLeaderboard
-    Add puts ten made-up portfolios on the leaderboard, so it can be seen full; Remove takes them off.  Only in the database
+    Add puts ten made-up people on the leaderboard, so it can be seen full; Remove takes them off.  Only in the database
     named by -Connection, which must be on this computer.
 
 .PARAMETER ReplaceToken
@@ -170,7 +170,7 @@ if (-not $InMemory) {
         } finally {
             $database.Dispose()
         }
-        Write-Host "The leaderboard's sample portfolios: $(if ($SampleLeaderboard -eq 'Add') { 'added' } else { 'removed' })." -ForegroundColor Cyan
+        Write-Host "The leaderboard's sample people: $(if ($SampleLeaderboard -eq 'Add') { 'added' } else { 'removed' })." -ForegroundColor Cyan
     }
 }
 

@@ -20,11 +20,6 @@ namespace AtlasLedger.Server.People
         /// <summary>Gets or sets which change of them this is: 0 before the first.  A change names the one it was made from.</summary>
         public int Version { get; set; }
 
-        // What the site calls them.
-
-        /// <summary>Gets or sets what the site calls them; others never see it.</summary>
-        public string? DisplayName { get; set; }
-
         // Who they are.
 
         /// <summary>Gets or sets their legal first name.</summary>

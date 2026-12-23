@@ -10,6 +10,9 @@ namespace AtlasLedger.Server.Community
         /// <summary>It is published.</summary>
         Published,
 
+        /// <summary>The person has no display name for the leaderboard to show.</summary>
+        NoDisplayName,
+
         /// <summary>Someone else in the household has published it.</summary>
         PublishedByAnother,
     }

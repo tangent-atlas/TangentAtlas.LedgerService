@@ -97,7 +97,7 @@ The Play Money Brokerage is its own program (`src/TangentAtlas.PlayMoney.Service
 database; the ledger reaches it at `Broker:PlayMoneyAddress` (`http://127.0.0.1:5190` in `appsettings.json`) as its
 operator, with the key in `Broker__PlayMoneyOperatorKey` (the environment only).  Each household is a customer there.  A
 Play Money brokerage account's opening balance and holdings, entered on the website, are sent there and come back as its
-records.  On this computer: `tools/Start-LocalPlayMoney.ps1`, then `tools/Start-LocalLedger.ps1`.
+records.  On this computer: `tools/Start-LocalPlayMoney.ps1` (`-NoDelayedPrices` saves EODHD calls, and trades nothing), then `tools/Start-LocalLedger.ps1`.
 
 ```
 dotnet run --project src/AtlasLedger.Operator -- services                  # which are on, and until when

@@ -7,16 +7,17 @@
     it) keeps its books in this computer's SQL Server (database PlayMoney: it applies its own migrations at start).  It is
     given the operator key (Get-PlayMoneyOperatorKey.ps1) and, if there is one, the EODHD token, in its process's
     environment only.  With the token, each market morning at 8:00 it loads the securities list, the closes, the
-    dividends and the splits.  Each price stays at the last official close unless -DelayedPrices.  Without the token,
-    nothing is listed until it is given.  Ctrl+C stops it.
+    dividends and the splits; then it reads every US price once a minute, 9:46 to 4:15 New York time (1:15 on a 1:00 close),
+    sixteen minutes behind the market, so the ledger plans and makes trades as production's does.  -NoDelayedPrices leaves
+    each price at the last official close.  Without the token, nothing is listed until it is given.  Ctrl+C stops it.
 
     The EODHD token comes from the EODHD_API_TOKEN environment variable if it is set; otherwise from
     %APPDATA%\TangentAtlas\eodhd-token.xml, which Start-LocalLedger.ps1 -MarketHistory keeps.
 
-.PARAMETER DelayedPrices
-    Read every US price from EODHD once a minute, 9:46 to 4:15 New York time, sixteen minutes behind the market.  A
-    whole day costs 39,000 of the 100,000 calls the token has, which production's Brokerage shares: use it for part of a
-    day.  Without it the ledger has no prices from today, so it trades nothing.
+.PARAMETER NoDelayedPrices
+    Don't read the day's prices.  They cost 100 EODHD calls a minute, 39,000 for a whole day, of the 100,000 a day the token
+    has, and production's Brokerage uses the same token for another 39,000.  Without them the ledger has no prices from
+    today, so on a market day it plans and trades nothing.
 
 .PARAMETER NoBuild
     Run the Brokerage as last built.
@@ -27,7 +28,7 @@
 #>
 [CmdletBinding()]
 param(
-    [switch]$DelayedPrices,
+    [switch]$NoDelayedPrices,
     [switch]$NoBuild
 )
 
@@ -39,8 +40,8 @@ $folder = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'TangentAt
 $environment = [ordered]@{
     ASPNETCORE_ENVIRONMENT = 'Development'
     PlayMoney__OperatorKey = & (Join-Path $PSScriptRoot 'Get-PlayMoneyOperatorKey.ps1')
+    PlayMoney__Market__ReadDelayedPrices = if ($NoDelayedPrices) { 'false' } else { 'true' }   # Development's settings turn them off
 }
-if ($DelayedPrices) { $environment.PlayMoney__Market__ReadDelayedPrices = 'true' }
 $tokenPath = Join-Path $folder 'eodhd-token.xml'
 if ($env:EODHD_API_TOKEN) {
     Write-Host 'The EODHD token: from the EODHD_API_TOKEN environment variable.' -ForegroundColor Cyan
@@ -62,6 +63,7 @@ foreach ($name in $environment.Keys) {
 }
 try {
     Write-Host 'The Play Money Brokerage at http://127.0.0.1:5190 (database PlayMoney).  Ctrl+C stops it.' -ForegroundColor Green
+    if ($NoDelayedPrices) { Write-Host 'No prices from today (-NoDelayedPrices): the ledger plans and trades nothing on a market day.' -ForegroundColor Yellow }
     dotnet run --project $project --no-build --no-launch-profile
 } finally {
     # Put each variable back as it was; one that wasn't set is removed, not left empty.

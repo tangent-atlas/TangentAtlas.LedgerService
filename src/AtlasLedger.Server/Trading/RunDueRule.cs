@@ -24,7 +24,7 @@ namespace AtlasLedger.Server.Trading
                 .Not<PortfolioRunFact>(run => run.PortfolioId == primary.PortfolioId, run => run.Currency == primary.SettlementCurrency, run => run.TradingDay == window.TradingDay);
 
             this.Then()
-                .Yield(_ => new RunDue(primary.PortfolioId, primary.SettlementCurrency, window.TradingDay, window.QuotesSince));
+                .Yield(_ => new RunDue(primary.PortfolioId, primary.SettlementCurrency, window.TradingDay));
         }
     }
 }

@@ -16,8 +16,8 @@
 
 .PARAMETER NoDelayedPrices
     Don't read the day's prices.  They cost 100 EODHD calls a minute, 39,000 for a whole day, of the 100,000 a day the token
-    has, and production's Brokerage uses the same token for another 39,000.  Without them the ledger has no prices from
-    today, so on a market day it plans and trades nothing.
+    has, and production's Brokerage uses the same token for another 39,000.  Without them the ledger
+    plans, and trades, at the last official close, and from 10:00 on a market day it warns that prices are stale.
 
 .PARAMETER NoBuild
     Run the Brokerage as last built.
@@ -63,7 +63,7 @@ foreach ($name in $environment.Keys) {
 }
 try {
     Write-Host 'The Play Money Brokerage at http://127.0.0.1:5190 (database PlayMoney).  Ctrl+C stops it.' -ForegroundColor Green
-    if ($NoDelayedPrices) { Write-Host 'No prices from today (-NoDelayedPrices): the ledger plans and trades nothing on a market day.' -ForegroundColor Yellow }
+    if ($NoDelayedPrices) { Write-Host 'No prices from today (-NoDelayedPrices): the ledger plans and trades at the last official close, and warns that prices are stale.' -ForegroundColor Yellow }
     dotnet run --project $project --no-build --no-launch-profile
 } finally {
     # Put each variable back as it was; one that wasn't set is removed, not left empty.

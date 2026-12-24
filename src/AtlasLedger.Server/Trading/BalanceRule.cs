@@ -15,9 +15,9 @@ namespace AtlasLedger.Server.Trading
 
     /// <summary>
     /// The balancing rule (state-machine design §4), one per portfolio and asset: how far the asset is from its target in
-    /// whole shares.  It fires whenever the target, the price, the pool's value, the holdings or the open orders change, and
-    /// only on a current pool and an asset with a quote from the current market day (on a weekend, Friday's close; on a
-    /// market day, that day's quotes: never last night's close at the run, nor a quote that has gone stale by then).
+    /// whole shares, at the latest price in the price table, whatever its time (founder, December 24).  It fires whenever the
+    /// target, the price, the pool's value, the holdings or the open orders change.  A price's age is never its concern: stale
+    /// prices are an alert (<see cref="StalePricesBreachRule"/>).
     /// </summary>
     [Name("Trading.Balance")]
     public sealed class BalanceRule : Rule
@@ -30,7 +30,6 @@ namespace AtlasLedger.Server.Trading
             PoolValue pool = default!;
             AssetFact asset = default!;
             EffectivePrice price = default!;
-            TradingWindowFact window = default!;
             IEnumerable<PoolMember> members = default!;
             IEnumerable<PositionState> positions = default!;
             IEnumerable<OrderState> orders = default!;
@@ -40,10 +39,9 @@ namespace AtlasLedger.Server.Trading
             this.When()
                 .Query(() => target, query => query.Match<TargetSet>().SelectMany(set => set.Targets))
                 .Match(() => trading, candidate => candidate.PortfolioId == target.PortfolioId, candidate => candidate.Currency == target.Currency)
-                .Match(() => pool, candidate => candidate.PortfolioId == target.PortfolioId, candidate => candidate.Currency == target.Currency, candidate => candidate.IsCurrent)
+                .Match(() => pool, candidate => candidate.PortfolioId == target.PortfolioId, candidate => candidate.Currency == target.Currency)
                 .Match(() => asset, candidate => candidate.AssetId == target.AssetId)
-                .Match(() => window)
-                .Match(() => price, candidate => candidate.AssetId == target.AssetId, candidate => candidate.Source == PriceSource.Market, candidate => candidate.AsOf >= window.QuotesSince)
+                .Match(() => price, candidate => candidate.AssetId == target.AssetId, candidate => candidate.Source == PriceSource.Market)
                 .Query(() => members, query => query.Match<PoolMember>(member => member.PortfolioId == target.PortfolioId).Collect())
                 .Query(() => positions, query => query.Match<PositionState>(position => position.AssetId == target.AssetId).Collect())
                 .Query(() => orders, query => query.Match<OrderState>(order => order.Legs.Any(leg => leg.AssetId == target.AssetId)).Collect())

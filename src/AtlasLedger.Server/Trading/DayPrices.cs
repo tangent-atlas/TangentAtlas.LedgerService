@@ -29,7 +29,7 @@ namespace AtlasLedger.Server.Trading
         /// <param name="held">What the pool's accounts hold.</param>
         /// <param name="tickers">The ticker symbols.</param>
         /// <param name="prices">The market prices in the currency, whatever their time.</param>
-        /// <returns>The prices; null unless each has one recent enough.</returns>
+        /// <returns>The prices; null unless each has one.</returns>
         public static DayPrices? Of(RunDue due, IReadOnlyList<IndexMember> members, IEnumerable<AssetFact> reserves, IEnumerable<PositionState> held, IEnumerable<SymbolFact> tickers, IEnumerable<EffectivePrice> prices)
         {
             ArgumentNullException.ThrowIfNull(due);
@@ -37,7 +37,7 @@ namespace AtlasLedger.Server.Trading
             ArgumentNullException.ThrowIfNull(reserves);
             ArgumentNullException.ThrowIfNull(held);
             var codes = tickers.GroupBy(symbol => symbol.NodeId).ToDictionary(group => group.Key, group => group.Min(symbol => symbol.Code)!);
-            var recent = prices.Where(price => price.AsOf >= due.QuotesSince).ToDictionary(price => price.AssetId);
+            var latest = prices.ToDictionary(price => price.AssetId);
             var needed = members.ToDictionary(member => member.AssetId, member => member.Code);
             foreach (var assetId in reserves.Where(asset => asset.QuoteCurrency == due.Currency).Select(asset => asset.AssetId)
                 .Concat(held.Where(position => position.Quantity != 0m).Select(position => position.AssetId)))
@@ -49,7 +49,7 @@ namespace AtlasLedger.Server.Trading
                 }
             }
 
-            if (needed.Keys.Any(assetId => !recent.ContainsKey(assetId)))
+            if (needed.Keys.Any(assetId => !latest.ContainsKey(assetId)))
             {
                 return null;
             }
@@ -57,7 +57,7 @@ namespace AtlasLedger.Server.Trading
             return new DayPrices(
                 due.PortfolioId,
                 due.Day,
-                [.. needed.OrderBy(pair => pair.Key).Select(pair => new ClosingPriceFact(new ClosingPrice { Scheme = SymbolScheme.Ticker, Code = pair.Value, Currency = due.Currency, Date = due.Day, Close = recent[pair.Key].Price, AsOf = recent[pair.Key].AsOf }))]);
+                [.. needed.OrderBy(pair => pair.Key).Select(pair => new ClosingPriceFact(new ClosingPrice { Scheme = SymbolScheme.Ticker, Code = pair.Value, Currency = due.Currency, Date = due.Day, Close = latest[pair.Key].Price, AsOf = latest[pair.Key].AsOf }))]);
         }
     }
 }

@@ -223,7 +223,7 @@ namespace AtlasLedger.Tests
         {
             var today = new DateOnly(2026, 12, 23);
             var yesterday = today.AddDays(-1);
-            var due = new RunDue(PortfolioId, "USD", today, DateTimeOffset.UnixEpoch);
+            var due = new RunDue(PortfolioId, "USD", today);
             var asOfYesterday = Share(0.56m, 0.56m, tradeAll: true) with { Through = yesterday };
             var asOfToday = asOfYesterday with { Through = today };
 

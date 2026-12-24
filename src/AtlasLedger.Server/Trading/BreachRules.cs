@@ -17,6 +17,9 @@ namespace AtlasLedger.Server.Trading
         /// <summary>A currency of a pool waits for prices.</summary>
         public const string CurrencyWaits = "CurrencyWaits";
 
+        /// <summary>The household's prices have stopped moving while the market's have.</summary>
+        public const string StalePrices = "StalePrices";
+
         /// <summary>Several tradable accounts and none named.</summary>
         public const string NoPrimaryBroker = "NoPrimaryBroker";
 

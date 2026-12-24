@@ -143,7 +143,7 @@ namespace AtlasLedger.Server.Trading
                     continue;
                 }
 
-                // Every holding it targets must have a price from the window: its trades come from one set of prices.  A
+                // Every holding it targets must have a price, whatever its time: without one its shares can't be figured.  A
                 // portfolio that targets nothing yet (no weights, no ranking) isn't ready to decide.
                 var targets = facts.Targets.FirstOrDefault(set => set.PortfolioId == trading.PortfolioId && set.Currency == trading.Currency)?.Targets.Where(target => target.Fraction > 0m).ToArray() ?? [];
                 if (targets.Length == 0 || targets.Any(target => !priced.Contains((trading.PortfolioId, trading.Currency, target.AssetId))))

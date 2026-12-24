@@ -47,6 +47,21 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public async Task AskedForTheSameSeriesAtOnceTheVendorIsAskedOnce()
+        {
+            var (vendor, store, clock) = Parts();
+            vendor.Answers = new TaskCompletionSource();
+            var source = Source(vendor, store, clock);
+
+            var asked = Enumerable.Range(0, 5).Select(_ => source.GetClosesAsync("SPY", Start, Day(Monday), Cancel)).ToArray();
+            vendor.Answers.SetResult();
+            var answers = await Task.WhenAll(asked);
+
+            Assert.Single(vendor.Requests("SPY"));
+            Assert.All(answers, closes => Assert.Equal(answers[0], closes));
+        }
+
+        [Fact]
         public async Task TheNextDayAsksForTheNewCloseAndTheRecentOnesAgain()
         {
             var (vendor, store, clock) = Parts();
@@ -152,20 +167,28 @@ namespace AtlasLedger.Tests
 
             public bool IsDown { get; set; }
 
+            /// <summary>Gets or sets what its closes wait for; null: they are answered at once.</summary>
+            public TaskCompletionSource? Answers { get; set; }
+
             public static List<DateOnly> Days(DateOnly from, DateOnly through) =>
                 Enumerable.Range(0, through.DayNumber - from.DayNumber + 1).Select(from.AddDays).Where(day => day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)).ToList();
 
             public List<(DateOnly From, DateOnly Through)> Requests(string ticker) =>
                 this.closeRequests.Where(request => request.Ticker == ticker).Select(request => (request.From, request.Through)).ToList();
 
-            public Task<IReadOnlyList<DailyClose>> GetClosesAsync(string ticker, DateOnly from, DateOnly through, CancellationToken cancellationToken)
+            public async Task<IReadOnlyList<DailyClose>> GetClosesAsync(string ticker, DateOnly from, DateOnly through, CancellationToken cancellationToken)
             {
                 this.ThrowIfDown();
                 this.closeRequests.Add((ticker, from, through));
-                return Task.FromResult<IReadOnlyList<DailyClose>>(Days(from, through)
+                if (this.Answers is { } answers)
+                {
+                    await answers.Task.WaitAsync(cancellationToken);
+                }
+
+                return Days(from, through)
                     .Where(day => !this.Missing.Contains(day))
                     .Select(day => new DailyClose(day, this.Corrections.TryGetValue(day, out var corrected) ? corrected : 100m + (day.DayNumber % 50)))
-                    .ToArray());
+                    .ToArray();
             }
 
             public Task<IReadOnlyList<CashDividend>> GetDividendsAsync(string ticker, DateOnly from, CancellationToken cancellationToken)

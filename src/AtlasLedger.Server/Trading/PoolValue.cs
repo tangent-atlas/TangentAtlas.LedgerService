@@ -13,7 +13,5 @@ namespace AtlasLedger.Server.Trading
     /// <param name="PortfolioId">The governing portfolio.</param>
     /// <param name="Currency">The currency.</param>
     /// <param name="Value">The value.</param>
-    /// <param name="IsCurrent">Whether every holding it trades is priced by a quote from the current market day: only then
-    /// does anything in the currency trade.</param>
-    public sealed record PoolValue(Guid PortfolioId, string Currency, decimal Value, bool IsCurrent = true);
+    public sealed record PoolValue(Guid PortfolioId, string Currency, decimal Value);
 }

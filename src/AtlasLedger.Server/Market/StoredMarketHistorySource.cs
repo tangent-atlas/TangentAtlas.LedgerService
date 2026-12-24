@@ -5,6 +5,7 @@
 namespace AtlasLedger.Server.Market
 {
     using System;
+    using System.Collections.Concurrent;
     using System.Collections.Generic;
     using System.Linq;
     using System.Net.Http;
@@ -48,6 +49,12 @@ namespace AtlasLedger.Server.Market
         private readonly RepeatedProblems problems;
 
         /// <summary>
+        /// One at a time for a series: whoever asks for it meanwhile waits, then finds it stored, so the vendor is asked once
+        /// and two saves never insert the same rows.  Kept for the process's life: one small object a series.
+        /// </summary>
+        private readonly ConcurrentDictionary<(MarketSeriesKind Kind, string Code), SemaphoreSlim> gates = new();
+
+        /// <summary>
         /// Initializes a new instance of the <see cref="StoredMarketHistorySource"/> class.
         /// </summary>
         /// <param name="vendor">The vendor (EODHD, and the Treasury's rates).</param>
@@ -77,50 +84,9 @@ namespace AtlasLedger.Server.Market
         public async Task<IReadOnlyList<DailyClose>> GetClosesAsync(string ticker, DateOnly from, DateOnly through, CancellationToken cancellationToken)
         {
             ArgumentException.ThrowIfNullOrEmpty(ticker);
-            var now = this.timeProvider.GetUtcNow();
-            var coverage = await this.store.GetCoverageAsync(MarketSeriesKind.Closes, ticker, cancellationToken).ConfigureAwait(false);
-            try
+            using (await this.EnterAsync(MarketSeriesKind.Closes, ticker, cancellationToken).ConfigureAwait(false))
             {
-                if (coverage is null || now - coverage.VerifiedAt >= VerifyInterval)
-                {
-                    // Whole: the first time, or the weekly check for corrections.
-                    var start = coverage is null ? from : Min(from, coverage.From);
-                    var end = coverage is null ? through : Max(through, coverage.Through);
-                    var fetched = await this.vendor.GetClosesAsync(ticker, start, end, cancellationToken).ConfigureAwait(false);
-                    var last = fetched.Count > 0 ? fetched.Max(close => close.Date) : (DateOnly?)null;
-                    var covered = new SeriesCoverage(start, Max(last ?? start.AddDays(-1), coverage?.Through ?? start.AddDays(-1)), now, now);
-                    await this.SaveAsync(MarketSeriesKind.Closes, ticker, new MarketRows(Closes: fetched), covered, fetched.Count > 0 ? (start, last!.Value) : null, cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    var covered = coverage;
-                    if (from < covered.From)
-                    {
-                        // Needed from further back than stored: only the earlier part.
-                        var earlier = await this.vendor.GetClosesAsync(ticker, from, covered.From.AddDays(-1), cancellationToken).ConfigureAwait(false);
-                        covered = covered with { From = from, FetchedAt = now };
-                        await this.SaveAsync(MarketSeriesKind.Closes, ticker, new MarketRows(Closes: earlier), covered, null, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    if (covered.Through < through)
-                    {
-                        // The days since the last stored close, and those just before it again: the daily delta.  Nothing is
-                        // stored until a new day is out.
-                        var newer = await this.vendor.GetClosesAsync(ticker, Max(covered.From, covered.Through.AddDays(-RecentCloseDays)), through, cancellationToken).ConfigureAwait(false);
-                        if (newer.Any(close => close.Date > covered.Through))
-                        {
-                            covered = covered with { Through = Max(covered.Through, newer.Max(close => close.Date)), FetchedAt = now };
-                            await this.SaveAsync(MarketSeriesKind.Closes, ticker, new MarketRows(Closes: newer), covered, null, cancellationToken).ConfigureAwait(false);
-                        }
-                    }
-                }
-            }
-            catch (Exception exception) when (IsVendorFailure(exception, cancellationToken) && coverage is not null)
-            {
-                if (this.logger.IsEnabled(LogLevel.Warning) && this.problems.ShouldLog(ProblemKey(MarketSeriesKind.Closes)))
-                {
-                    this.LogUsingStored(ticker, "closes", Reason(exception));
-                }
+                await this.RefreshClosesAsync(ticker, from, through, cancellationToken).ConfigureAwait(false);
             }
 
             return await this.store.ReadClosesAsync(ticker, from, through, cancellationToken).ConfigureAwait(false);
@@ -175,12 +141,63 @@ namespace AtlasLedger.Server.Market
             exception is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException
             || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested);
 
+        /// <summary>A ticker's closes: whole the first time and at the weekly check; otherwise only what is new, or earlier.</summary>
+        private async Task RefreshClosesAsync(string ticker, DateOnly from, DateOnly through, CancellationToken cancellationToken)
+        {
+            var now = this.timeProvider.GetUtcNow();
+            var coverage = await this.store.GetCoverageAsync(MarketSeriesKind.Closes, ticker, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (coverage is null || now - coverage.VerifiedAt >= VerifyInterval)
+                {
+                    // Whole: the first time, or the weekly check for corrections.
+                    var start = coverage is null ? from : Min(from, coverage.From);
+                    var end = coverage is null ? through : Max(through, coverage.Through);
+                    var fetched = await this.vendor.GetClosesAsync(ticker, start, end, cancellationToken).ConfigureAwait(false);
+                    var last = fetched.Count > 0 ? fetched.Max(close => close.Date) : (DateOnly?)null;
+                    var covered = new SeriesCoverage(start, Max(last ?? start.AddDays(-1), coverage?.Through ?? start.AddDays(-1)), now, now);
+                    await this.SaveAsync(MarketSeriesKind.Closes, ticker, new MarketRows(Closes: fetched), covered, fetched.Count > 0 ? (start, last!.Value) : null, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    var covered = coverage;
+                    if (from < covered.From)
+                    {
+                        // Needed from further back than stored: only the earlier part.
+                        var earlier = await this.vendor.GetClosesAsync(ticker, from, covered.From.AddDays(-1), cancellationToken).ConfigureAwait(false);
+                        covered = covered with { From = from, FetchedAt = now };
+                        await this.SaveAsync(MarketSeriesKind.Closes, ticker, new MarketRows(Closes: earlier), covered, null, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    if (covered.Through < through)
+                    {
+                        // The days since the last stored close, and those just before it again: the daily delta.  Nothing is
+                        // stored until a new day is out.
+                        var newer = await this.vendor.GetClosesAsync(ticker, Max(covered.From, covered.Through.AddDays(-RecentCloseDays)), through, cancellationToken).ConfigureAwait(false);
+                        if (newer.Any(close => close.Date > covered.Through))
+                        {
+                            covered = covered with { Through = Max(covered.Through, newer.Max(close => close.Date)), FetchedAt = now };
+                            await this.SaveAsync(MarketSeriesKind.Closes, ticker, new MarketRows(Closes: newer), covered, null, cancellationToken).ConfigureAwait(false);
+                        }
+                    }
+                }
+            }
+            catch (Exception exception) when (IsVendorFailure(exception, cancellationToken) && coverage is not null)
+            {
+                if (this.logger.IsEnabled(LogLevel.Warning) && this.problems.ShouldLog(ProblemKey(MarketSeriesKind.Closes)))
+                {
+                    this.LogUsingStored(ticker, "closes", Reason(exception));
+                }
+            }
+        }
+
         /// <summary>
         /// A series the vendor gives from a day on (dividends, splits, a rate): whole the first time, when needed from
         /// further back, or at the weekly check; otherwise, once a day, only its recent weeks.
         /// </summary>
         private async Task RefreshWholeFromAsync(MarketSeriesKind kind, string code, DateOnly from, Func<DateOnly, Task<MarketRows>> fetch, Func<MarketRows, IEnumerable<DateOnly>> dates, CancellationToken cancellationToken)
         {
+            using var entered = await this.EnterAsync(kind, code, cancellationToken).ConfigureAwait(false);
             var now = this.timeProvider.GetUtcNow();
             var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(now, MarketCalendar.Zone).DateTime);
             var coverage = await this.store.GetCoverageAsync(kind, code, cancellationToken).ConfigureAwait(false);
@@ -209,6 +226,13 @@ namespace AtlasLedger.Server.Market
             }
         }
 
+        private async Task<Gate> EnterAsync(MarketSeriesKind kind, string code, CancellationToken cancellationToken)
+        {
+            var gate = this.gates.GetOrAdd((kind, code.ToUpperInvariant()), _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return new Gate(gate);
+        }
+
         private Task SaveAsync(MarketSeriesKind kind, string code, MarketRows rows, SeriesCoverage coverage, (DateOnly From, DateOnly Through)? replace, CancellationToken cancellationToken)
         {
             if (this.logger.IsEnabled(LogLevel.Debug))
@@ -235,5 +259,11 @@ namespace AtlasLedger.Server.Market
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Market history: the vendor answers again ({Problem}).")]
         private partial void LogVendorBack(string problem);
+
+        /// <summary>A series entered; disposing lets the next one in.</summary>
+        private readonly record struct Gate(SemaphoreSlim Semaphore) : IDisposable
+        {
+            public void Dispose() => this.Semaphore.Release();
+        }
     }
 }

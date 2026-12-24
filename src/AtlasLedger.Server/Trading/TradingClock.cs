@@ -11,8 +11,8 @@ namespace AtlasLedger.Server.Trading
     using Microsoft.Extensions.Hosting;
 
     /// <summary>
-    /// Wakes every tenant's rules at each broker's run and cutoff (<see cref="TradingSchedule"/>), and when the trading switch
-    /// turns: the window is a clock fact, and the run is taken only in a cycle.  No job: the run is the moment its facts hold.
+    /// Wakes every tenant's rules at each broker's run and cutoff (<see cref="TradingSchedule"/>), when the trading switch
+    /// turns, and every five minutes, for prices that have stopped (a feed that stops wakes nothing): the window is a clock fact, and the run is taken only in a cycle.  No job: the run is the moment its facts hold.
     /// </summary>
     internal sealed class TradingClock : BackgroundService
     {
@@ -39,7 +39,9 @@ namespace AtlasLedger.Server.Trading
                 while (!stoppingToken.IsCancellationRequested)
                 {
                     var now = this.time.GetUtcNow();
-                    var wait = this.schedule.NextChange(now) - now + TimeSpan.FromSeconds(1);
+                    var change = this.schedule.NextChange(now) - now;
+                    var check = TradingWindow.PriceCheck - TimeSpan.FromTicks(now.UtcTicks % TradingWindow.PriceCheck.Ticks);
+                    var wait = (change < check ? change : check) + TimeSpan.FromSeconds(1);
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                     await Task.WhenAny(this.trading.WaitForChangeAsync(linked.Token), Task.Delay(wait, this.time, linked.Token)).ConfigureAwait(false);
                     await linked.CancelAsync().ConfigureAwait(false);

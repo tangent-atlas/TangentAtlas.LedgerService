@@ -36,6 +36,9 @@ namespace AtlasLedger.Server.Market
         /// <summary>How long a failed or empty answer stands, so one outage isn't asked about once for every ticker.</summary>
         private static readonly TimeSpan NoAnswerKept = TimeSpan.FromMinutes(1);
 
+        /// <summary>A few whole-exchange files at once: each holds every US security, so all of them at once would take much memory.</summary>
+        private static readonly SemaphoreSlim ExchangeFiles = new(3, 3);
+
         private readonly Dictionary<DateOnly, (DateTimeOffset At, Task<Dictionary<string, decimal>> Closes)> exchangeDays = [];
 
         private readonly TimeProvider timeProvider;
@@ -128,14 +131,19 @@ namespace AtlasLedger.Server.Market
             var today = Trading.TradingWindow.DayOf(this.timeProvider.GetUtcNow());
             var recent = today.AddDays(-StoredMarketHistorySource.RecentCloseDays);
             var code = ticker.Replace('.', '-');
+            var days = new List<DateOnly>();
             for (var day = from > recent ? from : recent; day <= through && day <= today; day = day.AddDays(1))
             {
-                if (!MarketCalendar.IsMarketDay(day))
+                if (MarketCalendar.IsMarketDay(day))
                 {
-                    continue;
+                    days.Add(day);
                 }
+            }
 
-                var exchange = await this.ExchangeClosesAsync(day, today, cancellationToken).ConfigureAwait(false);
+            // The days' files are asked for together, not one after another.
+            var exchanges = await Task.WhenAll(days.Select(day => this.ExchangeClosesAsync(day, today, cancellationToken))).ConfigureAwait(false);
+            foreach (var (day, exchange) in days.Zip(exchanges))
+            {
                 if (exchange.TryGetValue(code, out var close))
                 {
                     closes[day] = close;
@@ -180,9 +188,11 @@ namespace AtlasLedger.Server.Market
                 throw new InvalidOperationException($"Rate {code} isn't one the Treasury publishes here.");
             }
 
-            var rates = new List<DailyRate>();
             var today = DateOnly.FromDateTime(DateTime.UtcNow);
-            for (var year = from.Year; year <= today.Year; year++)
+            var years = await Task.WhenAll(Enumerable.Range(from.Year, Math.Max(0, today.Year - from.Year + 1)).Select(YearAsync)).ConfigureAwait(false);
+            return years.SelectMany(rates => rates).Where(rate => rate.Date >= from).OrderBy(rate => rate.Date).ToArray();
+
+            async Task<IReadOnlyList<DailyRate>> YearAsync(int year)
             {
                 var address = new Uri(this.options.TreasuryAddress, $"resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/{year}/all?type=daily_treasury_bill_rates&field_tdr_date_value={year}&page&_format=csv");
                 using var response = await this.httpClient.GetAsync(address, cancellationToken).ConfigureAwait(false);
@@ -192,10 +202,8 @@ namespace AtlasLedger.Server.Market
                 }
 
                 var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                rates.AddRange(ReadTreasuryBillRates(text).Where(rate => rate.Date >= from));
+                return ReadTreasuryBillRates(text);
             }
-
-            return rates.OrderBy(rate => rate.Date).ToArray();
         }
 
         private static string Day(DateOnly day) => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -245,18 +253,26 @@ namespace AtlasLedger.Server.Market
 
             async Task<Dictionary<string, decimal>> FetchAsync()
             {
-                var rows = await this.GetEodhdAsync<ExchangeRow>("eod-bulk-last-day/US", $"date={Day(day)}", CancellationToken.None).ConfigureAwait(false);
-                var closes = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
-                foreach (var row in rows)
+                await ExchangeFiles.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                try
                 {
-                    // One security's unreadable row is skipped, not the file.
-                    if (row.Code is { } code && row.Date == Day(day) && row.Close is { ValueKind: JsonValueKind.Number } number && number.TryGetDecimal(out var close) && close > 0m)
+                    var rows = await this.GetEodhdAsync<ExchangeRow>("eod-bulk-last-day/US", $"date={Day(day)}", CancellationToken.None).ConfigureAwait(false);
+                    var closes = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var row in rows)
                     {
-                        closes[code] = close;
+                        // One security's unreadable row is skipped, not the file.
+                        if (row.Code is { } code && row.Date == Day(day) && row.Close is { ValueKind: JsonValueKind.Number } number && number.TryGetDecimal(out var close) && close > 0m)
+                        {
+                            closes[code] = close;
+                        }
                     }
-                }
 
-                return closes;
+                    return closes;
+                }
+                finally
+                {
+                    ExchangeFiles.Release();
+                }
             }
         }
 

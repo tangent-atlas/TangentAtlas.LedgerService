@@ -35,6 +35,9 @@ namespace AtlasLedger.Server.Market
         /// <summary>The furthest back a request may start.</summary>
         public const int MaximumYears = 11;
 
+        /// <summary>How many tickers' histories are read at once.</summary>
+        private const int TickersAtOnce = 8;
+
         private readonly Ledger ledger;
 
         private readonly IMarketHistorySource source;
@@ -97,37 +100,29 @@ namespace AtlasLedger.Server.Market
                 return this.Problem(statusCode: StatusCodes.Status400BadRequest, title: "The start is out of range.", detail: $"From the last {MaximumYears} years.");
             }
 
-            var histories = new List<MarketTickerDto>();
+            // The rate and several tickers at once: a new personal index asks for dozens of tickers nobody has asked for yet, and
+            // one after another each waits on the vendor three times (almost a minute, December 23).
+            var ratesTask = this.source.GetRatesAsync(MarketHistoryOptions.RiskFreeRate, start, cancellationToken);
+            var found = new MarketTickerDto?[asked.Length];
+            var problems = new string?[asked.Length];
+            await Parallel.ForEachAsync(
+                Enumerable.Range(0, asked.Length),
+                new ParallelOptions { MaxDegreeOfParallelism = TickersAtOnce, CancellationToken = cancellationToken },
+                async (index, token) => (found[index], problems[index]) = await this.HistoryOfAsync(asked[index], start, through, token).ConfigureAwait(false)).ConfigureAwait(false);
+            var histories = found.OfType<MarketTickerDto>().ToList();
             var missing = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var ticker in asked)
+            for (var index = 0; index < asked.Length; index++)
             {
-                try
+                if (problems[index] is { } problem)
                 {
-                    var closes = await this.source.GetClosesAsync(ticker, start, through, cancellationToken).ConfigureAwait(false);
-                    if (closes.Count == 0)
-                    {
-                        missing[ticker] = "No closes for it in the period.";
-                        continue;
-                    }
-
-                    var dividends = await this.source.GetDividendsAsync(ticker, start, cancellationToken).ConfigureAwait(false);
-                    var splits = await this.source.GetSplitsAsync(ticker, start, cancellationToken).ConfigureAwait(false);
-                    histories.Add(new MarketTickerDto(
-                        ticker,
-                        closes.Select(close => new MarketCloseDto(close.Date, close.Close)).ToArray(),
-                        dividends.Select(dividend => new MarketDividendDto(dividend.ExDate, dividend.Amount)).ToArray(),
-                        splits.Select(split => new MarketSplitDto(split.Date, split.Ratio)).ToArray()));
-                }
-                catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested))
-                {
-                    missing[ticker] = "Its history couldn't be had from the market data vendor.";
+                    missing[asked[index]] = problem;
                 }
             }
 
             IReadOnlyList<DailyRate> rates;
             try
             {
-                rates = await this.source.GetRatesAsync(MarketHistoryOptions.RiskFreeRate, start, cancellationToken).ConfigureAwait(false);
+                rates = await ratesTask.ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested))
             {
@@ -151,6 +146,36 @@ namespace AtlasLedger.Server.Market
 
         [GeneratedRegex("^[A-Z0-9][A-Z0-9.\\-]{0,9}$")]
         private static partial Regex TickerPattern();
+
+        /// <summary>One ticker's history, or why it has none.</summary>
+        private async Task<(MarketTickerDto? History, string? Problem)> HistoryOfAsync(string ticker, DateOnly start, DateOnly through, CancellationToken cancellationToken)
+        {
+            try
+            {
+                var closes = await this.source.GetClosesAsync(ticker, start, through, cancellationToken).ConfigureAwait(false);
+                if (closes.Count == 0)
+                {
+                    return (null, "No closes for it in the period.");
+                }
+
+                var dividendsTask = this.source.GetDividendsAsync(ticker, start, cancellationToken);
+                var splitsTask = this.source.GetSplitsAsync(ticker, start, cancellationToken);
+                await Task.WhenAll(dividendsTask, splitsTask).ConfigureAwait(false);
+                var dividends = await dividendsTask.ConfigureAwait(false);
+                var splits = await splitsTask.ConfigureAwait(false);
+                return (
+                    new MarketTickerDto(
+                        ticker,
+                        closes.Select(close => new MarketCloseDto(close.Date, close.Close)).ToArray(),
+                        dividends.Select(dividend => new MarketDividendDto(dividend.ExDate, dividend.Amount)).ToArray(),
+                        splits.Select(split => new MarketSplitDto(split.Date, split.Ratio)).ToArray()),
+                    null);
+            }
+            catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or System.Text.Json.JsonException || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested))
+            {
+                return (null, "Its history couldn't be had from the market data vendor.");
+            }
+        }
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Market history: no risk-free rate from {From}; the Sharpe ratio counts it as zero. {Reason}")]
         private partial void LogNoRate(DateOnly from, string reason);

@@ -1,4 +1,4 @@
-﻿// <copyright file="LatestPriceTests.cs" company="Tangent Atlas">
+// <copyright file="LatestPriceTests.cs" company="Tangent Atlas">
 //    Copyright © Tangent Atlas. All rights reserved.
 // </copyright>
 // <author>Donald Airey</author>
@@ -15,6 +15,7 @@ namespace AtlasLedger.Tests
     using AtlasLedger.Model;
     using client::AtlasLedger.Client.Api;
     using client::AtlasLedger.Client.TestData;
+    using client::AtlasLedger.Model;
     using Microsoft.Extensions.DependencyInjection;
     using server::AtlasLedger.Server.Holdings;
     using server::AtlasLedger.Server.Market;
@@ -23,7 +24,8 @@ namespace AtlasLedger.Tests
 
     /// <summary>
     /// One latest price (founder, December 12): the ledger values at the latest price it has, whatever its time (on a weekend,
-    /// after a restart, last night's close), and trades only on a quote from the current market day.
+    /// after a restart, last night's close), and figures shares from it, and trades on it, all the same.  Prices
+    /// that have fallen behind the market are one alert (founder, December 24).
     /// </summary>
     public sealed class LatestPriceTests
     {
@@ -44,41 +46,50 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public void AHoldingPricedAtLastNightsCloseIsPricedButStaleOnlyOnTheNextMarketDay()
+        public void APriceIsStaleHalfAnHourBehindTheMarketAndNeverWhileTheMarketStandsStill()
         {
-            var accountId = Guid.NewGuid();
-            var assetId = Guid.NewGuid();
-            PoolMember[] members = [new(Guid.NewGuid(), Guid.NewGuid(), accountId, IsTradable: true)];
-            PositionState[] positions = [new(accountId, assetId, AssetType.Equity, "USD", 1m, 1m, 10m, null, false, DateTimeOffset.UnixEpoch, 1)];
             var friday = new DateOnly(2026, 12, 11);
-            EffectivePrice[] prices = [new(assetId, 100m, "USD", MarketCalendar.CloseTime(friday), PriceSource.Market)];
+            var monday = new DateOnly(2026, 12, 14);
+            var fridaysClose = MarketCalendar.CloseTime(friday);
 
-            Assert.Empty(PoolValueRule.WaitingOf("USD", members, positions, prices));
-            Assert.Empty(PoolValueRule.StaleOf("USD", members, positions, prices, Closed(friday)));
-            Assert.Empty(PoolValueRule.StaleOf("USD", members, positions, prices, Closed(new DateOnly(2026, 12, 12))));
-            Assert.Equal([assetId], PoolValueRule.StaleOf("USD", members, positions, prices, Closed(new DateOnly(2026, 12, 14))));
+            // Through the weekend and until half an hour after Monday's open, Friday's last half hour is current.
+            Assert.All(
+                new[] { At(friday, 17), At(friday.AddDays(1), 12), At(monday, 9), At(monday, 9).AddMinutes(59) },
+                now => Assert.Equal(fridaysClose.AddMinutes(-30), TradingWindow.PricesSince(now)));
 
-            // No price at all: waiting, whatever the day.
-            Assert.Equal([assetId], PoolValueRule.WaitingOf("USD", members, positions, []));
+            // Then it follows the market, in steps of five minutes, and stops at the close.
+            Assert.Equal(At(monday, 9).AddMinutes(30), TradingWindow.PricesSince(At(monday, 10)));
+            Assert.Equal(At(monday, 9).AddMinutes(30), TradingWindow.PricesSince(At(monday, 10).AddMinutes(4)));
+            Assert.Equal(At(monday, 15).AddMinutes(25), TradingWindow.PricesSince(At(monday, 15).AddMinutes(56)));
+            Assert.Equal(At(monday, 15).AddMinutes(30), TradingWindow.PricesSince(At(monday, 16).AddMinutes(5)));
+
+            // An early close (the day before Christmas), and Christmas.
+            Assert.Equal(At(new DateOnly(2026, 12, 24), 12).AddMinutes(30), TradingWindow.PricesSince(At(new DateOnly(2026, 12, 24), 15)));
+            Assert.Equal(At(new DateOnly(2026, 12, 24), 12).AddMinutes(30), TradingWindow.PricesSince(At(new DateOnly(2026, 12, 25), 12)));
         }
 
         [Fact]
-        public void WhileTheWindowIsOpenAQuoteThatHasGoneStaleIsNotTradedOn()
+        public void OnlyThePricesSharesAreFiguredFromCanBeStale()
         {
-            // Founder, December 16: the feed stopped at noon; the run at 3:55 must not size orders from its prices.
-            var day = new DateOnly(2026, 12, 14);
-            var run = MarketCalendar.CloseTime(day).AddMinutes(-5);
-            var accountId = Guid.NewGuid();
-            var assetId = Guid.NewGuid();
-            PoolMember[] members = [new(Guid.NewGuid(), Guid.NewGuid(), accountId, IsTradable: true)];
-            PositionState[] positions = [new(accountId, assetId, AssetType.Equity, "USD", 1m, 1m, 10m, null, false, DateTimeOffset.UnixEpoch, 1)];
-            var open = new TradingWindowFact(day, run, IsOpen: true);
+            var since = At(new DateOnly(2026, 12, 14), 12);
+            var (portfolioId, accountId, held, targeted) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+            TradingAccount[] tradings = [new(portfolioId, "USD", accountId, Guid.NewGuid())];
+            PoolMember[] members = [new(portfolioId, Guid.NewGuid(), accountId, IsTradable: true)];
+            PositionState[] positions = [new(accountId, held, AssetType.Equity, "USD", 1m, 1m, 10m, null, false, DateTimeOffset.UnixEpoch, 1)];
+            TargetSet[] targets = [new(portfolioId, "USD", [new TargetWeight(portfolioId, targeted, "USD", 0.5m, 0.005m, false)])];
 
-            Assert.Equal([assetId], PoolValueRule.StaleOf("USD", members, positions, [PricedAt(MarketCalendar.CloseTime(day).AddHours(-4))], open));
-            Assert.Empty(PoolValueRule.StaleOf("USD", members, positions, [PricedAt(run.AddMinutes(-15))], open));   // delayed, as it should be
-            Assert.Empty(PoolValueRule.StaleOf("USD", members, positions, [PricedAt(MarketCalendar.CloseTime(day).AddHours(-4))], Closed(day)));
+            Assert.False(Stale(Priced(held, 0), Priced(targeted, 0)));
+            Assert.True(Stale(Priced(held, 1), Priced(targeted, 0)));
+            Assert.True(Stale(Priced(held, 0), Priced(targeted, 1)));
+            Assert.False(Stale(Priced(held, 0), Priced(Guid.NewGuid(), 1)));   // followed, neither held nor targeted
 
-            EffectivePrice PricedAt(DateTimeOffset time) => new(assetId, 100m, "USD", time, PriceSource.Market);
+            // No price at all isn't an old one: the currency waits.
+            Assert.False(Stale());
+            Assert.Equal([held], PoolValueRule.WaitingOf("USD", members, positions, []));
+            Assert.Empty(PoolValueRule.WaitingOf("USD", members, positions, [Priced(held, 600)]));
+
+            bool Stale(params EffectivePrice[] prices) => StalePricesBreachRule.IsStale(since, tradings, members, positions, targets, prices);
+            EffectivePrice Priced(Guid assetId, int minutesTooOld) => new(assetId, 100m, "USD", since.AddMinutes(-minutesTooOld), PriceSource.Market);
         }
 
         [Fact]
@@ -86,7 +97,7 @@ namespace AtlasLedger.Tests
         {
             var cancellationToken = TestContext.Current.CancellationToken;
             var noon = At(Saturday, 12);
-            var (server, tool, tenantId) = await StartAsync(noon, MarketCalendar.CloseTime(MarketCalendar.PreviousMarketDay(Saturday)), cancellationToken);
+            var (server, tool, tenantId) = await StartAsync(Allocating, noon, MarketCalendar.CloseTime(MarketCalendar.PreviousMarketDay(Saturday)), cancellationToken);
             await using (server)
             {
                 // Valued at Friday's close, the pool balances: two buys, each a balanced pair, and nothing waits.
@@ -94,27 +105,43 @@ namespace AtlasLedger.Tests
                 Assert.Empty(found.Orders);
                 var holdings = await tool.GetHoldingsAsync(tenantId, cancellationToken);
                 Assert.False(holdings.Accounts.Single().IsWaiting);
+                Assert.Empty(await StaleAsync(tool, tenantId, cancellationToken));
             }
         }
 
         [Fact]
-        public async Task OnAMarketDayBeforeItsFirstQuoteThePortfolioIsValuedButNothingIsAllocated()
+        public async Task OnStalePricesTheSharesAreFiguredAllTheSameAndOneAlertSaysSo()
         {
+            // Founder, December 24: the shares come from the price table as it is; stale prices are one alert, never a decision.
             var cancellationToken = TestContext.Current.CancellationToken;
-            var monday = Saturday.AddDays(1);
-            while (!MarketCalendar.IsMarketDay(monday))
-            {
-                monday = monday.AddDays(1);
-            }
-
-            var (server, tool, tenantId) = await StartAsync(At(monday, 10), MarketCalendar.CloseTime(MarketCalendar.PreviousMarketDay(monday)), cancellationToken);
+            var monday = NextMarketDay();
+            var (server, tool, tenantId) = await StartAsync(Allocating, At(monday, 11), MarketCalendar.CloseTime(MarketCalendar.PreviousMarketDay(monday)), cancellationToken);
             await using (server)
             {
-                // Last night's close values the account, so nothing waits; but nothing is allocated until a quote from today.
-                var holdings = await OrderRoutingTests.WaitForAsync(() => tool.GetHoldingsAsync(tenantId, cancellationToken), found => !found.Holdings.Any(holding => holding.AssetType == AssetType.Equity) && found.Accounts.Count == 1);
-                Assert.False(holdings.Accounts.Single().IsWaiting);
-                await Task.Delay(1_500, cancellationToken);
-                Assert.Empty((await tool.GetOrdersAsync(tenantId, cancellationToken)).Allocations);
+                await OrderRoutingTests.WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Allocations.Count == 2);
+                var alert = Assert.Single(await OrderRoutingTests.WaitForAsync(() => StaleAsync(tool, tenantId, cancellationToken), found => found.Count > 0));
+                Assert.Equal((Joe10Account.HouseholdId, AlertSeverity.Warning, "Prices are stale."), (alert.NodeId, alert.Severity, alert.Message));
+                Assert.False((await tool.GetHoldingsAsync(tenantId, cancellationToken)).Accounts.Single().IsWaiting);
+
+                // It goes when every price is of the moment again.
+                Publish(server, tenantId, At(monday, 11));
+                await OrderRoutingTests.WaitForAsync(() => StaleAsync(tool, tenantId, cancellationToken), found => found.Count == 0);
+            }
+        }
+
+        [Fact]
+        public async Task AtTheRunStalePricesAreTradedOn()
+        {
+            // The feed stopped at noon; the run at 3:55 orders at noon's prices, and the alert stands.
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var monday = NextMarketDay();
+            var run = MarketCalendar.CloseTime(monday).AddMinutes(-4);
+            var (server, tool, tenantId) = await StartAsync(["--Services:StartOn=rules,trading"], run, run.AddHours(-3), cancellationToken);
+            await using (server)
+            {
+                var orders = await OrderRoutingTests.WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.Count == 2);
+                Assert.All(orders.Orders, order => Assert.Equal(100m, order.Legs.Single().SizingPrice));
+                Assert.Single(await OrderRoutingTests.WaitForAsync(() => StaleAsync(tool, tenantId, cancellationToken), found => found.Count > 0));
             }
         }
 
@@ -148,31 +175,48 @@ namespace AtlasLedger.Tests
             Assert.Equal((123.45m, quoted), (aaa.Last, aaa.AsOf));
         }
 
-        private static async Task<(ServerFixture Server, LedgerApiClient Tool, Guid TenantId)> StartAsync(DateTimeOffset now, DateTimeOffset pricedAt, CancellationToken cancellationToken)
+        private static async Task<(ServerFixture Server, LedgerApiClient Tool, Guid TenantId)> StartAsync(string[] args, DateTimeOffset now, DateTimeOffset pricedAt, CancellationToken cancellationToken)
         {
-            var server = ServerFixture.With(Allocating, services => services.AddSingleton<TimeProvider>(new Clock(now)));
+            var server = ServerFixture.With(args, services => services.AddSingleton<TimeProvider>(new Clock(now)));
             await server.InitializeAsync();
             var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
             var tenantId = Guid.NewGuid();
             var state = OrderRoutingTests.ReadState();
             await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
             await tool.CommitTransactionsAsync(tenantId, Joe10Account.Opening(state, 1_000_000m), cancellationToken);
-            var partition = server.Services.GetRequiredService<server::AtlasLedger.Model.Ledger>().GetPartition(tenantId);
-            foreach (var ticker in new[] { "AAA", "BBB" })
-            {
-                partition.PublishPrice(new server::AtlasLedger.Model.Primary.Price { Scheme = SymbolScheme.Ticker, Code = ticker, Currency = CurrencyCode.UnitedStatesDollar, Last = 100m, AsOf = pricedAt });
-            }
+            Publish(server, tenantId, pricedAt);
 
             await tool.ApplyAsync(tenantId, Joe10Account.Weights(state), cancellationToken);
             return (server, tool, tenantId);
         }
 
-        private static TradingWindowFact Closed(DateOnly day) => new(day, At(day, 12), IsOpen: false);
+        private static void Publish(ServerFixture server, Guid tenantId, DateTimeOffset pricedAt)
+        {
+            var partition = server.Services.GetRequiredService<server::AtlasLedger.Model.Ledger>().GetPartition(tenantId);
+            foreach (var ticker in new[] { "AAA", "BBB" })
+            {
+                partition.PublishPrice(new server::AtlasLedger.Model.Primary.Price { Scheme = SymbolScheme.Ticker, Code = ticker, Currency = CurrencyCode.UnitedStatesDollar, Last = 100m, AsOf = pricedAt });
+            }
+        }
+
+        private static async Task<IReadOnlyList<AlertDto>> StaleAsync(LedgerApiClient tool, Guid tenantId, CancellationToken cancellationToken) =>
+            [.. (await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken)).Where(alert => alert.Rule == BreachRules.StalePrices)];
 
         private static DateTimeOffset At(DateOnly day, int hour)
         {
             var local = day.ToDateTime(new TimeOnly(hour, 0));
             return new DateTimeOffset(local, MarketCalendar.Zone.GetUtcOffset(local));
+        }
+
+        private static DateOnly NextMarketDay()
+        {
+            var day = Saturday.AddDays(2);
+            while (!MarketCalendar.IsMarketDay(day) || MarketCalendar.EarlyCloses.Contains(day))
+            {
+                day = day.AddDays(1);
+            }
+
+            return day;
         }
 
         private static DateOnly NextSaturday()

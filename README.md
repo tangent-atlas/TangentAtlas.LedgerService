@@ -55,6 +55,10 @@ the leaderboard); it belongs to people and not to a tenant. The fourth is what a
 identity checks a broker must make (the `person` schema): encrypted by the server and read by nobody else. It is off unless
 `PersonDetails:Enabled` is set, which only `tools/Start-LocalLedger.ps1` does.
 
+Someone who signs up has no household. With `Households:Enabled` set, the website's first request for them
+(`PUT v1/me/household`) makes one: a tenant of their own, with the currencies and themselves as its user. It is off unless
+set.
+
 Sign-in: with `IdentityProvider:Authority` and `IdentityProvider:Audiences` set (TangentAtlas.Platform's
 `Deploy-EntraApplications.ps1` sets them in Azure), the server accepts bearer tokens from Entra External ID; otherwise it
 runs only in the Development environment, with development sign-in. The programs use real sign-in for the server in

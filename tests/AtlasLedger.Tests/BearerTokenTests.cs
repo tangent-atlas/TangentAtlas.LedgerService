@@ -43,13 +43,13 @@ namespace AtlasLedger.Tests
 
         internal const string LoaderClientId = "00000000-0000-0000-0000-0000000000b3";
 
+        internal const string MemberObjectId = "00000000-0000-0000-0000-0000000000c3";
+
         private const string ApiClientId = "00000000-0000-0000-0000-0000000000a1";
 
         private const string OperatorClientId = "00000000-0000-0000-0000-0000000000b4";
 
         private const string DevelopmentCallerToolClientId = "22222222-2222-2222-2222-222222222222";
-
-        private const string MemberObjectId = "00000000-0000-0000-0000-0000000000c3";
 
         private const string MembershipCategory = "Bellerophon.Runtime.TenantMembershipHandler";
 
@@ -333,6 +333,7 @@ namespace AtlasLedger.Tests
                     $"--IdentityProvider:Audiences:0={ApiClientId}",
                     $"--Tools:ClientIds:0={ToolClientId}",
                     "--PersonDetails:Enabled=true",
+                    "--Households:Enabled=true",
                     $"--Tools:ClientIds:1={LoaderClientId}",
                     $"--Tools:ClientIds:2={OperatorClientId}",
                     "--MarketFeed:TickInterval=00:00:00.300",

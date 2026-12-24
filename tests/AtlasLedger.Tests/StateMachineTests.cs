@@ -149,6 +149,10 @@ namespace AtlasLedger.Tests
             Assert.Equal([0.857143m, 0.142857m], set.Members.Select(member => Math.Round(member.Weight, 6)));
             Assert.Equal(SecurityKeys.ForCompany("320193", "PMD"), set.Members[0].AssetId);
             Assert.All(set.Members, member => Assert.Equal("PMD", member.Currency));
+
+            // The restricted company isn't held, but it has an asset made for it, so it is priced and can be followed.
+            Assert.Equal(("MSFT", 0m, SecurityKeys.ForCompany("789019", "PMD")), (set.PassedOver.Single().Code, set.PassedOver[0].Weight, set.PassedOver[0].AssetId));
+            Assert.Equal(["AAPL", "MSFT", "NVDA"], CompanyAssetsRule.MissingOf([set], [], []).Select(member => member.Code).Order());
         }
 
         [Fact]
@@ -219,7 +223,7 @@ namespace AtlasLedger.Tests
         {
             var today = new DateOnly(2026, 12, 23);
             var yesterday = today.AddDays(-1);
-            var due = new RunDue(PortfolioId, "USD", today, DateTimeOffset.UnixEpoch);
+            var due = new RunDue(PortfolioId, "USD", today);
             var asOfYesterday = Share(0.56m, 0.56m, tradeAll: true) with { Through = yesterday };
             var asOfToday = asOfYesterday with { Through = today };
 

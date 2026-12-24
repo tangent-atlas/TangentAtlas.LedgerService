@@ -115,6 +115,9 @@ namespace AtlasLedger.Server
             builder.Services.AddDataProtection().SetApplicationName("AtlasLedger");
             builder.Services.Configure<PersonDetailsOptions>(configuration.GetSection(PersonDetailsOptions.SectionName));
             builder.Services.AddSingleton<PersonDetailsService>();
+
+            // A household for each person who signs up.
+            builder.Services.Configure<HouseholdOptions>(configuration.GetSection(HouseholdOptions.SectionName));
             builder.Services.Configure<BatchOptions>(configuration.GetSection(BatchOptions.SectionName));
 
             // Nor may a person change what a security already is: its symbols and factors decide what it is worth.

@@ -12,7 +12,7 @@ namespace AtlasLedger.Server.Trading
     using NRules.Fluent.Dsl;
 
     /// <summary>
-    /// Creates the rows of a company an index holds that the household has no asset for yet: its node, asset, equity and
+    /// Creates the rows of a company an index holds, or passes over because it is restricted (it is priced all the same), that the household has no asset for yet: its node, asset, equity and
     /// ticker, keyed on its CIK and the currency (state-machine design §8).  Nothing is matched on the ticker: a listing whose
     /// ticker already names another asset is left alone, and a breach says so.  One decision for every company missing, so
     /// two portfolios holding the same company create it once.  It decides; the cycle writes what the rules settle on (rules
@@ -21,7 +21,7 @@ namespace AtlasLedger.Server.Trading
     [Name("Trading.CompanyAssets")]
     public sealed class CompanyAssetsRule : Rule
     {
-        /// <summary>The companies to create: members with no asset whose ticker names no other asset.</summary>
+        /// <summary>The companies to create: members, and restricted companies passed over, with no asset whose ticker names no other asset.</summary>
         /// <param name="sets">Every portfolio's members.</param>
         /// <param name="assets">The assets.</param>
         /// <param name="symbols">The ticker symbols.</param>
@@ -34,7 +34,7 @@ namespace AtlasLedger.Server.Trading
             var known = assets.Select(asset => asset.AssetId).ToHashSet();
             var taken = symbols.Select(symbol => (symbol.Code.ToUpperInvariant(), symbol.Currency)).ToHashSet();
             return sets
-                .SelectMany(set => set.Members)
+                .SelectMany(set => set.Members.Concat(set.PassedOver))
                 .Where(member => !known.Contains(member.AssetId) && !taken.Contains((member.Code.ToUpperInvariant(), member.Currency)))
                 .DistinctBy(member => member.AssetId)
                 .OrderBy(member => member.AssetId)

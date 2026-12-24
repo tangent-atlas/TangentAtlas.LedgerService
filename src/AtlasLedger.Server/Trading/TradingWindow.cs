@@ -16,6 +16,15 @@ namespace AtlasLedger.Server.Trading
         /// <summary>How long before the close the window opens.</summary>
         public static readonly TimeSpan BeforeClose = TimeSpan.FromMinutes(15);
 
+        /// <summary>
+        /// How far behind the market a price may be before it is stale: a delayed feed's fifteen minutes, and as long again
+        /// for it to have missed some.
+        /// </summary>
+        public static readonly TimeSpan PriceAge = TimeSpan.FromMinutes(30);
+
+        /// <summary>How often prices are looked at for having gone stale.</summary>
+        public static readonly TimeSpan PriceCheck = TimeSpan.FromMinutes(5);
+
         /// <summary>The market day a time falls on, in New York.</summary>
         /// <param name="now">The time.</param>
         /// <returns>The day.</returns>
@@ -33,6 +42,27 @@ namespace AtlasLedger.Server.Trading
         {
             var local = day.ToDateTime(TimeOnly.MinValue);
             return new DateTimeOffset(local, MarketCalendar.Zone.GetUtcOffset(local));
+        }
+
+        /// <summary>
+        /// The time a price is from, or later, unless it is stale: half an hour behind the market, which stands still from one
+        /// close to half an hour after the next open.  So last night's close is current overnight, on a weekend and on a holiday.
+        /// It moves every five minutes (<see cref="PriceCheck"/>).
+        /// </summary>
+        /// <param name="now">The time.</param>
+        /// <returns>The earliest a current price can be from.</returns>
+        public static DateTimeOffset PricesSince(DateTimeOffset now)
+        {
+            var day = DayOf(now);
+            var close = MarketCalendar.CloseTime(day);
+            var open = StartOf(day) + new TimeSpan(9, 30, 0);
+            if (!MarketCalendar.IsMarketDay(day) || now < open + PriceAge)
+            {
+                return MarketCalendar.CloseTime(MarketCalendar.PreviousMarketDay(day)) - PriceAge;
+            }
+
+            var market = now < close ? now : close;
+            return new DateTimeOffset(market.UtcTicks - (market.UtcTicks % PriceCheck.Ticks), TimeSpan.Zero) - PriceAge;
         }
 
         /// <summary>

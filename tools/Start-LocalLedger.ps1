@@ -111,6 +111,7 @@ $environment = [ordered]@{
     Tools__ClientIds__1 = $settings.scriptLoaderClientId
     Services__StartOn = 'rules,broker,trading,market-feed'
     Leaderboard__Enabled = 'true'
+    Households__Enabled = 'true'   # someone new who signs in gets a household
     PersonDetails__Enabled = 'true'   # encrypted with keys Windows keeps for you alone on this computer
     Broker__PlayMoneyOperatorKey = & (Join-Path $PSScriptRoot 'Get-PlayMoneyOperatorKey.ps1')
 }

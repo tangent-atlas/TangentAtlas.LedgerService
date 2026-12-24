@@ -346,9 +346,14 @@ namespace AtlasLedger.Tests
             Assert.Empty((await tool.GetOrdersAsync(tenantId, cancellationToken)).Orders);
 
             // By the run both have risen 20%: on the day's prices the stocks are far more volatile, and less goes into them today.
-            clock.MoveTo(new TimeOnly(15, 56));
+            // The run takes the prices the ledger has, so they are there before it opens.
             brokerage.Book.SetPrice("CCC", 120m);
             brokerage.Book.SetPrice("DDD", 120m);
+            var partition = server.Services.GetRequiredService<server::AtlasLedger.Model.Ledger>().GetPartition(tenantId);
+            await OrderRoutingTests.WaitForAsync(
+                () => Task.FromResult(new[] { "CCC", "DDD" }.Select(ticker => partition.FindPrice(SymbolScheme.Ticker, ticker, "USD")?.Last).ToArray()),
+                found => found.All(price => price == 120m));
+            clock.MoveTo(new TimeOnly(15, 56));
             server.Services.GetRequiredService<RulesWakeups>().WakeAll();
             var orders = await OrderRoutingTests.WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.Count == 2 && found.Orders.All(order => order.Status == "Filled"));
             var atTheRun = await RowsAsync(rows => rows.Count == 2);

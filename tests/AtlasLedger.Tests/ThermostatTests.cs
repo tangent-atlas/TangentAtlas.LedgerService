@@ -229,7 +229,7 @@ namespace AtlasLedger.Tests
             var closes = Closes("SPY", Zigzag(100m, 0.01m, 30)).ToArray();
             var today = Start.AddDays(30);
             var run = MarketCalendar.CloseTime(today).AddMinutes(-5);
-            var due = new RunDue(PortfolioId, "USD", today, run.AddMinutes(-30));
+            var due = new RunDue(PortfolioId, "USD", today);
             var spy = new IndexMember(PortfolioId, ModelId, "1", "SPY", "SPY", 1, 1m, "USD", Spy);
             server::AtlasLedger.Server.Holdings.EffectivePrice Price(Guid assetId, decimal price, int minutesOld) => new(assetId, price, "USD", run.AddMinutes(-minutesOld), PriceSource.Market);
             server::AtlasLedger.Server.Holdings.PositionState[] held = [new(Guid.NewGuid(), Qqq, AssetType.Fund, "USD", 1m, 1m, 10m, null, false, run, 1)];
@@ -245,8 +245,8 @@ namespace AtlasLedger.Tests
             Assert.Equal(atTheRun, InvestedShares.Measure(PortfolioId, "USD", 0.15m, [("SPY", 1m)], null, closed, [], []));
             Assert.Equal(closed.Length, InvestedShares.WithDayPrices(closed, [prices]).Count);
 
-            // A quote older than the run trades on, or a holding, a member or the reserve without one: the day isn't measured.
-            Assert.Null(DayPrices.Of(due, [spy], [], [], Symbols(), [Price(Spy, 100m, 31)]));
+            // A price stands in whatever its time; with a holding, a member or the reserve without one, the day isn't measured.
+            Assert.Equal(100m, DayPrices.Of(due, [spy], [], [], Symbols(), [Price(Spy, 100m, 240)])!.Closes.Single().Close);
             Assert.Null(DayPrices.Of(due, [spy], [], held, Symbols(), [Price(Spy, 100m, 15)]));
             Assert.Null(DayPrices.Of(due, [spy], Assets().Where(asset => asset.AssetId == Bills), [], Symbols(), [Price(Spy, 100m, 15)]));
             Assert.Equal(["QQQ", "SPY"], DayPrices.Of(due, [spy], [], held, Symbols(), [Price(Spy, 100m, 15), Price(Qqq, 50m, 15)])!.Closes.Select(close => close.Code).Order());

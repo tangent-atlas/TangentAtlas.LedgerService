@@ -13,5 +13,12 @@ namespace AtlasLedger.Server.Trading
     /// <param name="PortfolioId">The governing portfolio.</param>
     /// <param name="Members">The members, from the largest.</param>
     /// <param name="RebalanceDay">The ranking's rebalance day: every holding is traded to its weight at that close.</param>
-    public sealed record IndexMemberSet(Guid PortfolioId, IReadOnlyList<IndexMember> Members, DateOnly? RebalanceDay = null);
+    public sealed record IndexMemberSet(Guid PortfolioId, IReadOnlyList<IndexMember> Members, DateOnly? RebalanceDay = null)
+    {
+        /// <summary>
+        /// Gets the restricted companies the index passed over: never held, but known, so they have a price to follow (founder,
+        /// December 24).
+        /// </summary>
+        public IReadOnlyList<IndexMember> PassedOver { get; init; } = [];
+    }
 }

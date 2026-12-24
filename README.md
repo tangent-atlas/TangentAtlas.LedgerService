@@ -55,6 +55,10 @@ the leaderboard); it belongs to people and not to a tenant. The fourth is what a
 identity checks a broker must make (the `person` schema): encrypted by the server and read by nobody else. It is off unless
 `PersonDetails:Enabled` is set, which only `tools/Start-LocalLedger.ps1` does.
 
+Someone who signs up has no household. With `Households:Enabled` set, the website's first request for them
+(`PUT v1/me/household`) makes one: a tenant of their own, with the currencies and themselves as its user. It is off unless
+set.
+
 Sign-in: with `IdentityProvider:Authority` and `IdentityProvider:Audiences` set (TangentAtlas.Platform's
 `Deploy-EntraApplications.ps1` sets them in Azure), the server accepts bearer tokens from Entra External ID; otherwise it
 runs only in the Development environment, with development sign-in. The programs use real sign-in for the server in
@@ -80,8 +84,10 @@ other accounts are counted, never traded.  When its broker's trading window open
 3:55 pm New York on a market day for Play Money, whose prices are fifteen minutes behind; 3:40 for a real broker) and the
 `trading` switch is on, the rules write the allocations not yet placed as market-on-close orders in the cycle's
 transaction; nothing needs to be scheduled.  At that moment, and only then, the thermostat moves a personal index's
-weights: each holding's price stands in for that day's close.  Each order keeps the price it was sized from.  Each breach
-(a currency waiting for prices, no primary broker, a target the trading account can't reach, a restricted holding) is a derived fact, reconciled each cycle into one alert.  The `broker`
+weights: each holding's price stands in for that day's close.  Each order keeps the price it was sized from.  Shares
+are always figured, and traded, at the latest prices the ledger has, whatever their time.  Prices more than half an hour
+behind the market are one alert for the household (`StalePrices`), and never a reason not to trade.  Each breach
+(a currency with a holding that has no price at all, no primary broker, a target the trading account can't reach, a restricted holding) is a derived fact, reconciled each cycle into one alert.  The `broker`
 service is the order router: it sends broker orders to their brokers once they are durable and records what they report;
 nothing is sent to a broker while it is off.  The same service brings each account's records in from its broker
 (deposits, transfers, dividends, splits, the customer's own trades), and once a market day after the close compares the
@@ -93,7 +99,7 @@ The Play Money Brokerage is its own program (`src/TangentAtlas.PlayMoney.Service
 database; the ledger reaches it at `Broker:PlayMoneyAddress` (`http://127.0.0.1:5190` in `appsettings.json`) as its
 operator, with the key in `Broker__PlayMoneyOperatorKey` (the environment only).  Each household is a customer there.  A
 Play Money brokerage account's opening balance and holdings, entered on the website, are sent there and come back as its
-records.  On this computer: `tools/Start-LocalPlayMoney.ps1`, then `tools/Start-LocalLedger.ps1`.
+records.  On this computer: `tools/Start-LocalPlayMoney.ps1` (`-NoDelayedPrices` saves EODHD calls, and leaves every price at the last official close), then `tools/Start-LocalLedger.ps1`.
 
 ```
 dotnet run --project src/AtlasLedger.Operator -- services                  # which are on, and until when

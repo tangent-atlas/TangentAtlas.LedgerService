@@ -79,6 +79,8 @@ namespace AtlasLedger.Server.Holdings
 
             private Trading.TradingWindowFact? window;
 
+            private Trading.PriceClockFact? priceClock;
+
             private IReadOnlyList<Trading.RankedCompanyFact> ranked = [];
 
             public HoldingsSession(NRulesSession inner, Guid tenantId, LedgerRuleActions actions, HoldingsSessionFactory factory)
@@ -100,7 +102,10 @@ namespace AtlasLedger.Server.Holdings
                 var session = this.inner.Session;
 
                 // The rules' breaches, and what the brokers say that the log doesn't (their records, compared each day).
-                var breaches = session.Query<Trading.Breach>().Concat(this.factory.differences.For(this.tenantId)).ToArray();
+                // A broker that isn't answering already says that prices aren't updating: one cause, one alert.
+                var differences = this.factory.differences.For(this.tenantId);
+                var isUnreachable = differences.Any(breach => breach.Rule == Trading.BreachRules.Named(Trading.BreachRules.BrokerUnreachable, breach.NodeId));
+                var breaches = session.Query<Trading.Breach>().AsEnumerable().Where(breach => !isUnreachable || breach.Rule != Trading.BreachRules.StalePrices).Concat(differences).ToArray();
                 this.factory.store.Publish(new HoldingsSnapshot(
                     this.tenantId,
                     now,
@@ -197,6 +202,19 @@ namespace AtlasLedger.Server.Holdings
                 {
                     this.clock = new ClockFact(minute);
                     this.inner.Session.Update(this.clock);
+                }
+
+                // How old a price may be moves on every five minutes while the market is open, and only the stale prices alert reads it.
+                var priceClock = new Trading.PriceClockFact(Trading.TradingWindow.PricesSince(now));
+                if (this.priceClock != priceClock)
+                {
+                    if (this.priceClock is not null)
+                    {
+                        this.inner.Session.Retract(this.priceClock);
+                    }
+
+                    this.priceClock = priceClock;
+                    this.inner.Session.Insert(priceClock);
                 }
 
                 // The window changes at each broker's run and cutoff, and when the trading switch turns: only then do the rules

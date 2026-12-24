@@ -70,6 +70,23 @@ namespace AtlasLedger.Tests
             Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
         }
 
+        [Fact]
+        public async Task SeveralTickersAreAskedForAtOnceAndAnsweredInOrder()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var vendor = new Vendor { Together = 4 };
+            await using var server = ServerFixture.With([], services => services.AddSingleton<IMarketHistorySource>(vendor));
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(Joe10State.Generic(DateTimeOffset.UtcNow.AddDays(-3))), cancellationToken);
+
+            // The vendor answers none of T1 to T4 until all four have been asked for.
+            using var answer = await GetAsync(tool, server, $"v1/tenants/{tenantId}/market/history?tickers=T1,T2,T3,T4", cancellationToken);
+            using var json = JsonDocument.Parse(await answer.Content.ReadAsStringAsync(cancellationToken));
+            Assert.Equal(["T1", "T2", "T3", "T4"], json.RootElement.GetProperty("tickers").EnumerateArray().Select(ticker => ticker.GetProperty("ticker").GetString()));
+        }
+
         private static async Task<HttpResponseMessage> GetAsync(LedgerApiClient tool, ServerFixture server, string path, CancellationToken cancellationToken)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, path);
@@ -81,14 +98,33 @@ namespace AtlasLedger.Tests
         /// <summary>A vendor with every weekday's close, a quarterly dividend, and no NOPE.</summary>
         private sealed class Vendor : IMarketHistorySource
         {
-            public Task<IReadOnlyList<DailyClose>> GetClosesAsync(string ticker, DateOnly from, DateOnly through, CancellationToken cancellationToken) =>
-                ticker == "NOPE"
+            private readonly TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            private int asked;
+
+            /// <summary>Gets how many of the tickers T1, T2... must have been asked for before any is answered.</summary>
+            public int Together { get; init; }
+
+            public async Task<IReadOnlyList<DailyClose>> GetClosesAsync(string ticker, DateOnly from, DateOnly through, CancellationToken cancellationToken)
+            {
+                if (ticker.StartsWith('T') && this.Together > 0)
+                {
+                    if (Interlocked.Increment(ref this.asked) >= this.Together)
+                    {
+                        this.arrived.TrySetResult();
+                    }
+
+                    await this.arrived.Task.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
+                }
+
+                return ticker == "NOPE"
                     ? throw new HttpRequestException("404 from the vendor")
-                    : Task.FromResult<IReadOnlyList<DailyClose>>(Enumerable.Range(0, through.DayNumber - from.DayNumber + 1)
+                    : Enumerable.Range(0, through.DayNumber - from.DayNumber + 1)
                         .Select(from.AddDays)
                         .Where(day => day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday))
                         .Select(day => new DailyClose(day, 400m + (day.DayNumber % 30)))
-                        .ToArray());
+                        .ToArray();
+            }
 
             public Task<IReadOnlyList<CashDividend>> GetDividendsAsync(string ticker, DateOnly from, CancellationToken cancellationToken) =>
                 Task.FromResult<IReadOnlyList<CashDividend>>(Enumerable.Range(0, 21).Select(quarter => new CashDividend(from.AddMonths(3 * quarter).AddDays(10), null, 1.8m, "USD")).ToArray());

@@ -18,20 +18,8 @@ namespace AtlasLedger.Server.Trading
     /// <param name="IsOpen">Whether the window is open and the trading switch is on.</param>
     public sealed record TradingWindowFact(DateOnly TradingDay, DateTimeOffset Now, bool IsOpen)
     {
-        /// <summary>
-        /// How old a quote may be when the window opens and still size an order: a delayed feed's fifteen minutes, and as long
-        /// again for it to have missed some.
-        /// </summary>
-        public static readonly TimeSpan QuoteAge = TimeSpan.FromMinutes(30);
-
         /// <summary>Gets the brokers whose own window (from their run to their cutoff) is open; none while the switch is off.</summary>
         public IReadOnlyList<EventSource> OpenBrokers { get; init; } = [];
-
-        /// <summary>
-        /// Gets the time a quote must be from, or later, to trade on: any time in the current market day, and while the window
-        /// is open, lately (founder, December 16: a feed that stopped at noon must not size the close's orders).
-        /// </summary>
-        public DateTimeOffset QuotesSince => this.IsOpen ? this.Now - QuoteAge : TradingWindow.StartOf(TradingWindow.MarketDayOf(this.TradingDay));
 
         /// <summary>Whether another window is the same one: the same day, with the same brokers open.</summary>
         /// <param name="other">The other window.</param>

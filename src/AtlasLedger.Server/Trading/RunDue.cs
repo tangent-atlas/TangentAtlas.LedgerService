@@ -14,6 +14,5 @@ namespace AtlasLedger.Server.Trading
     /// <param name="PortfolioId">The portfolio.</param>
     /// <param name="Currency">The currency.</param>
     /// <param name="Day">The trading day.</param>
-    /// <param name="QuotesSince">The time a quote must be from, or later, to trade on.</param>
-    public sealed record RunDue(Guid PortfolioId, string Currency, DateOnly Day, DateTimeOffset QuotesSince);
+    public sealed record RunDue(Guid PortfolioId, string Currency, DateOnly Day);
 }

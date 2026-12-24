@@ -13,6 +13,7 @@ namespace TangentAtlas.Brokers.Tests
     using System.Threading.Tasks;
     using Microsoft.Extensions.Hosting;
     using Microsoft.Extensions.Logging.Abstractions;
+    using TangentAtlas.PlayMoney;
     using TangentAtlas.PlayMoney.Service.Market;
     using TangentAtlas.PlayMoney.Service.Storage;
     using Xunit;
@@ -37,6 +38,31 @@ namespace TangentAtlas.Brokers.Tests
 
             Assert.Equal(390, eodhd.PriceRequests.Count);
             Assert.Equal((new TimeOnly(9, 46), new TimeOnly(16, 15)), (eodhd.PriceRequests[0], eodhd.PriceRequests[^1]));
+        }
+
+        [Fact]
+        public async Task NoPricesAreReadOutsideTheDayOnAnEarlyCloseOrAHoliday()
+        {
+            // Founder, December 24: EODHD is never polled outside trading hours (sixteen minutes behind, as its prices are).
+            var day = new DateOnly(2026, 12, 8);
+            async Task<List<TimeOnly>> RequestsAsync(PlayMoneyOptions options)
+            {
+                var fixture = new PlayMoneyFixture(options);
+                var eodhd = new MadeUpEodhd(fixture.Today) { Clock = fixture.Clock };
+                var engine = Engine(fixture, null, null, feed: Feed(eodhd));
+                for (var minute = 0; minute < 24 * 60; minute++)
+                {
+                    fixture.SetTime(TimeOnly.MinValue.AddMinutes(minute));
+                    await engine.TickAsync(Token);
+                }
+
+                return eodhd.PriceRequests;
+            }
+
+            var early = await RequestsAsync(new PlayMoneyOptions { EarlyCloses = [day] });
+            Assert.Equal(210, early.Count);
+            Assert.Equal((new TimeOnly(9, 46), new TimeOnly(13, 15)), (early[0], early[^1]));
+            Assert.Empty(await RequestsAsync(new PlayMoneyOptions { Holidays = [day] }));
         }
 
         [Fact]

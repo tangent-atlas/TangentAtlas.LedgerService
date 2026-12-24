@@ -32,11 +32,14 @@ namespace AtlasLedger.Server.Trading
             ArgumentNullException.ThrowIfNull(index);
             ArgumentNullException.ThrowIfNull(ranked);
             ArgumentNullException.ThrowIfNull(restricted);
-            var (members, _) = IndexWeights.Choose(ranked.OrderBy(company => company.Rank), index.Companies, company => restricted.Contains(RestrictedSetRule.KeyOf(SymbolScheme.Ticker, company.Code)));
+            var (members, passed) = IndexWeights.Choose(ranked.OrderBy(company => company.Rank), index.Companies, company => restricted.Contains(RestrictedSetRule.KeyOf(SymbolScheme.Ticker, company.Code)));
             var weighed = IndexWeights.Weigh(members, company => company.RebalanceValue)
-                .Select(pair => new IndexMember(portfolioId, index.ModelId, pair.Member.Cik, pair.Member.Code, pair.Member.Name, pair.Member.Rank, pair.Weight, currency, SecurityKeys.ForCompany(pair.Member.Cik, currency)))
+                .Select(pair => MemberOf(pair.Member, pair.Weight))
                 .ToArray();
-            return new IndexMemberSet(portfolioId, weighed, ranked.Select(company => (DateOnly?)company.RebalanceDay).Max());
+            return new IndexMemberSet(portfolioId, weighed, ranked.Select(company => (DateOnly?)company.RebalanceDay).Max()) { PassedOver = [.. passed.Select(company => MemberOf(company, 0m))] };
+
+            IndexMember MemberOf(RankedCompanyFact company, decimal weight) =>
+                new IndexMember(portfolioId, index.ModelId, company.Cik, company.Code, company.Name, company.Rank, weight, currency, SecurityKeys.ForCompany(company.Cik, currency));
         }
 
         /// <inheritdoc/>

@@ -138,10 +138,9 @@ namespace AtlasLedger.Tests
             // keep our order ID, so the router finds it by what it is.  On the close, so nothing fills until the ledger has the
             // order: in life the ledger records an order as sent before the broker can have it, and a fill imported before
             // then is rightly the customer's own trade (a market order here was, now and then, on a slow machine: December 13).
-            var connection = await brokerage.Book.OpenCustomerAsync(tenantId.ToString("N"), cancellationToken);
             var account = new BrokerAccountId(Joe10Account.ExternalAccountNumber);
-            var previews = await brokerage.Book.PreviewAsync(connection, account, [new BrokerOrderRequest("lost", "AAA", BrokerSide.Buy, 10m, BrokerOrderType.MarketOnClose)], cancellationToken);
-            await brokerage.Book.PlaceAsync(connection, account, previews, cancellationToken);
+            var previews = await brokerage.AskAsync(tenantId, connection => brokerage.Book.PreviewAsync(connection, account, [new BrokerOrderRequest("lost", "AAA", BrokerSide.Buy, 10m, BrokerOrderType.MarketOnClose)], cancellationToken));
+            await brokerage.AskAsync(tenantId, connection => brokerage.Book.PlaceAsync(connection, account, previews, cancellationToken));
             var (orderId, known, fresh) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
             await tool.ApplyAsync(tenantId, ManualOrder(orderId, 20m, brokerOrders: [(known, 10m, OrderType.MarketOnClose, null), (fresh, 10m, OrderType.MarketOnClose, null)]), cancellationToken);
             await WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.SingleOrDefault()?.BrokerOrders is { Count: 2 } sent && sent.All(order => order.Status == "Working"));
@@ -339,13 +338,12 @@ namespace AtlasLedger.Tests
         /// <summary>The household's orders today at the Brokerage, as it has them.</summary>
         private static async Task<IReadOnlyList<BrokerOrder>> OrdersAtBrokerAsync(TestBrokerage brokerage, Guid tenantId, string accountNumber)
         {
-            var connection = await brokerage.Book.OpenCustomerAsync(tenantId.ToString("N"), CancellationToken.None);
             var today = brokerage.Book.Today;
             var orders = new List<BrokerOrder>();
             string? pageToken = null;
             do
             {
-                var page = await brokerage.Book.GetOrdersAsync(connection, new BrokerAccountId(accountNumber), BrokerDateRange.Of(today), pageToken, CancellationToken.None);
+                var page = await brokerage.AskAsync(tenantId, connection => brokerage.Book.GetOrdersAsync(connection, new BrokerAccountId(accountNumber), BrokerDateRange.Of(today), pageToken, CancellationToken.None));
                 orders.AddRange(page.Items);
                 pageToken = page.NextPageToken;
             }

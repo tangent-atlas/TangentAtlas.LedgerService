@@ -449,7 +449,7 @@ namespace AtlasLedger.Tests
 
             Assert.Equal(TransactionStatus.Committed, opened.Status);
             Assert.Equal(HttpStatusCode.OK, health.StatusCode);
-            Assert.Equal(1_000_000m, (await brokerage.Book.GetAccountStateAsync(await brokerage.Book.OpenCustomerAsync(tenantId.ToString("N"), cancellationToken), new TangentAtlas.Brokers.BrokerAccountId("PAPER-100010"), cancellationToken)).Cash);
+            Assert.Equal(1_000_000m, (await brokerage.AskAsync(tenantId, connection => brokerage.Book.GetAccountStateAsync(connection, new TangentAtlas.Brokers.BrokerAccountId("PAPER-100010"), cancellationToken))).Cash);
         }
 
         /// <summary>
@@ -486,7 +486,7 @@ namespace AtlasLedger.Tests
             // Each sign-in at the Brokerage replaces the one before, so the test signs in each time it looks.
             var opened = await tool.OpenBrokerAccountAsync(tenantId, accountId, cancellationToken);
             var again = await tool.OpenBrokerAccountAsync(tenantId, accountId, cancellationToken);
-            var empty = (await brokerage.Book.GetAccountStateAsync(await brokerage.Book.OpenCustomerAsync(tenantId.ToString("N"), cancellationToken), number, cancellationToken)).Cash;
+            var empty = (await brokerage.AskAsync(tenantId, connection => brokerage.Book.GetAccountStateAsync(connection, number, cancellationToken))).Cash;
             var cash = new HoldingsChangeRequest(Guid.NewGuid(), [], 1_000_000m);
             var funded = await tool.EnterHoldingsAsync(tenantId, accountId, cash, cancellationToken);
             var resent = await tool.EnterHoldingsAsync(tenantId, accountId, cash, cancellationToken);
@@ -496,7 +496,7 @@ namespace AtlasLedger.Tests
             Assert.Equal(0m, empty);
             Assert.Equal(TransactionStatus.Committed, funded.Status);
             Assert.Equal(TransactionStatus.AlreadyCommitted, resent.Status);
-            Assert.Equal(1_000_000m, (await brokerage.Book.GetAccountStateAsync(await brokerage.Book.OpenCustomerAsync(tenantId.ToString("N"), cancellationToken), number, cancellationToken)).Cash);
+            Assert.Equal(1_000_000m, (await brokerage.AskAsync(tenantId, connection => brokerage.Book.GetAccountStateAsync(connection, number, cancellationToken))).Cash);
         }
 
         /// <summary>

@@ -37,9 +37,9 @@ namespace AtlasLedger.Tests
             var source = Source(vendor);
             var closes = await source.GetClosesAsync("SPY", new DateOnly(2026, 12, 1), Tuesday, Cancel);
 
-            Assert.Equal(728.70m, closes.Single(close => close.Date == Tuesday).Close);
+            Assert.Equal(728.70m, closes.Single(close => close.Date == Tuesday).Close);   // 728.6961 in the file: whole cents, as the broker fills
             Assert.Equal(731.48m, closes.Single(close => close.Date == Tuesday.AddDays(-1)).Close);
-            Assert.Equal(700m, closes[0].Close);   // three weeks back: its own history
+            Assert.Equal(700m, closes[0].Close);   // three weeks back: its own history, in whole cents too
             Assert.Equal(closes.Select(close => close.Date).Order(), closes.Select(close => close.Date));
 
             // One file a day for every ticker, and only of market days; a class letter by the vendor's name.
@@ -89,7 +89,7 @@ namespace AtlasLedger.Tests
                 {
                     var day = DateOnly.Parse(query["date"], System.Globalization.CultureInfo.InvariantCulture);
                     this.Files.Add(day);
-                    var close = day == Tuesday ? "728.70" : day == Tuesday.AddDays(-1) ? "731.48" : "700";
+                    var close = day == Tuesday ? "728.6961" : day == Tuesday.AddDays(-1) ? "731.48" : "700";
                     body = day == Tuesday && !this.IsTodayOut
                         ? "[]"
                         : $"[{{\"code\":\"ODD\",\"date\":\"{day:yyyy-MM-dd}\",\"close\":\"NA\"}},{{\"code\":\"SPY\",\"date\":\"{day:yyyy-MM-dd}\",\"close\":{close}}},{{\"code\":\"BRK-B\",\"date\":\"{day:yyyy-MM-dd}\",\"close\":505.25}}]";
@@ -100,7 +100,7 @@ namespace AtlasLedger.Tests
                     var through = DateOnly.Parse(query["to"], System.Globalization.CultureInfo.InvariantCulture);
                     var rows = Enumerable.Range(0, through.DayNumber - from.DayNumber + 1).Select(from.AddDays)
                         .Where(AtlasLedger.Model.MarketCalendar.IsMarketDay)
-                        .Select(day => $"{{\"date\":\"{day:yyyy-MM-dd}\",\"close\":{(day == Tuesday ? "728.5656" : day == Tuesday.AddDays(-1) ? "731.6" : "700")}}}");
+                        .Select(day => $"{{\"date\":\"{day:yyyy-MM-dd}\",\"close\":{(day == Tuesday ? "728.5656" : day == Tuesday.AddDays(-1) ? "731.6" : "700.0049")}}}");
                     body = $"[{string.Join(',', rows)}]";
                 }
 

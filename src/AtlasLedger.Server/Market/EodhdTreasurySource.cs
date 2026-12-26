@@ -17,13 +17,14 @@ namespace AtlasLedger.Server.Market
     using System.Threading.Tasks;
     using AtlasLedger.Model;
     using Microsoft.Extensions.Options;
+    using TangentAtlas.Brokers;
 
     /// <summary>
     /// Market history from EODHD (closes, dividends and splits of US tickers) and the US Treasury (bill rates).  EODHD's
     /// <c>close</c> is the price as traded that day, which is what the books need; splits and dividends are applied as events.
     /// The latest days' closes are taken from its whole-exchange file, the one the Play Money broker settles at: a ticker's own
     /// history can differ from it for days (SPY by 14 cents on December 22, 2026), and an account must be valued at the
-    /// closes its orders filled at.
+    /// closes its orders filled at.  Every close is put on the exchange's step, whole cents, as the broker does.
     /// </summary>
     public sealed class EodhdTreasurySource : IMarketHistorySource
     {
@@ -126,7 +127,7 @@ namespace AtlasLedger.Server.Market
         public async Task<IReadOnlyList<DailyClose>> GetClosesAsync(string ticker, DateOnly from, DateOnly through, CancellationToken cancellationToken)
         {
             var rows = await this.GetEodhdAsync<EodRow>($"eod/{VendorSymbol(ticker)}", $"from={Day(from)}&to={Day(through)}", cancellationToken).ConfigureAwait(false);
-            var closes = rows.Where(row => row.Close is > 0m).ToDictionary(row => DateOnly.Parse(row.Date, CultureInfo.InvariantCulture), row => row.Close!.Value);
+            var closes = rows.Where(row => row.Close is > 0m).ToDictionary(row => DateOnly.Parse(row.Date, CultureInfo.InvariantCulture), row => BrokerPrice.AsTraded(row.Close!.Value));
 
             var today = Trading.TradingWindow.DayOf(this.timeProvider.GetUtcNow());
             var recent = today.AddDays(-StoredMarketHistorySource.RecentCloseDays);
@@ -263,7 +264,7 @@ namespace AtlasLedger.Server.Market
                         // One security's unreadable row is skipped, not the file.
                         if (row.Code is { } code && row.Date == Day(day) && row.Close is { ValueKind: JsonValueKind.Number } number && number.TryGetDecimal(out var close) && close > 0m)
                         {
-                            closes[code] = close;
+                            closes[code] = BrokerPrice.AsTraded(close);
                         }
                     }
 

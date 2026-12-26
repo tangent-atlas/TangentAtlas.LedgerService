@@ -16,7 +16,7 @@ partial class PlayMoneyDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261211161720_DailyVolume";
+    public override string LastMigrationId => "20261226165502_SettleToTheCent";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -78,6 +78,23 @@ partial class PlayMoneyDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("AccountNumber");
 
                 b.ToTable("Account");
+            });
+
+        modelBuilder.Entity("TangentAtlas.PlayMoney.Storage.CorporateActionRow", b =>
+            {
+                b.Property<string>("SecurityId")
+                    .HasMaxLength(64)
+                    .HasColumnType("nvarchar(64)");
+
+                b.Property<DateOnly>("Day")
+                    .HasColumnType("date");
+
+                b.Property<int>("Kind")
+                    .HasColumnType("int");
+
+                b.HasKey("SecurityId", "Day", "Kind");
+
+                b.ToTable("CorporateAction");
             });
 
         modelBuilder.Entity("TangentAtlas.PlayMoney.Storage.CounterRow", b =>

@@ -34,7 +34,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
 
         /// <summary>
         /// Runs the load for the Brokerage's day.  Everything is read before anything is applied, so a load that fails part way
-        /// (EODHD not reachable yet) can simply be run again: no split or dividend is applied twice.
+        /// (EODHD not reachable yet) can simply be run again.  The books apply each split and dividend once, so neither does a load after a restart repeat one.
         /// </summary>
         /// <param name="cancellationToken">Cancels the load.</param>
         /// <returns>A task that completes when it is done.</returns>
@@ -97,9 +97,10 @@ namespace TangentAtlas.PlayMoney.Service.Market
                 book.Split(split.Code, split.Value);
             }
 
-            foreach (var dividend in dividends)
+            // A special dividend can fall on the same day as a regular one: together they are the day's dividend.
+            foreach (var dividend in dividends.GroupBy(d => d.Code, StringComparer.Ordinal))
             {
-                book.PayDividend(dividend.Code, dividend.Value);
+                book.PayDividend(dividend.Key, dividend.Sum(d => d.Value));
             }
 
             LogLoaded(logger, today, listings.Count, latest.Count, splits.Count, dividends.Count);

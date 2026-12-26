@@ -39,10 +39,9 @@ namespace AtlasLedger.Tests
             await OrderRoutingTests.FundedAsync(tool, tenantId, 10_000m, cancellationToken);
 
             // The customer's own trade, made at the broker and not through the ledger; then a dividend and a two-for-one split.
-            var connection = await brokerage.Book.OpenCustomerAsync(tenantId.ToString("N"), cancellationToken);
             var account = new BrokerAccountId(Joe10Account.ExternalAccountNumber);
-            var previews = await brokerage.Book.PreviewAsync(connection, account, [new BrokerOrderRequest("by-the-customer", "BBB", BrokerSide.Buy, 20m, BrokerOrderType.Market)], cancellationToken);
-            await brokerage.Book.PlaceAsync(connection, account, previews, cancellationToken);
+            var previews = await brokerage.AskAsync(tenantId, connection => brokerage.Book.PreviewAsync(connection, account, [new BrokerOrderRequest("by-the-customer", "BBB", BrokerSide.Buy, 20m, BrokerOrderType.Market)], cancellationToken));
+            await brokerage.AskAsync(tenantId, connection => brokerage.Book.PlaceAsync(connection, account, previews, cancellationToken));
             brokerage.Book.PayDividend("AAA", 0.50m);
             brokerage.Book.Split("AAA", 2m);
 

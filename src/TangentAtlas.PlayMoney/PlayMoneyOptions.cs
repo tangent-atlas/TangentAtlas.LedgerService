@@ -23,6 +23,12 @@ namespace TangentAtlas.PlayMoney
         public TimeOnly MarketClose { get; init; } = new(16, 0);
 
         /// <summary>
+        /// Gets until when, on the next market day, an order waits for its own day's official close; then it expires (founder,
+        /// December 26).  The vendor can publish a close hours late, as it did on the early close of December 24, 2026.
+        /// </summary>
+        public TimeOnly LateCloseUntil { get; init; } = new(8, 0);
+
+        /// <summary>
         /// Gets the time of day from which no order is taken (or cancelled).  It is past the close because the prices are fifteen
         /// minutes behind: at 4:05 they are 3:50's, the exchanges' own cutoff (founder, December 16).  The day's official close
         /// is neither read nor shown until the day is settled, so nobody trades on it.

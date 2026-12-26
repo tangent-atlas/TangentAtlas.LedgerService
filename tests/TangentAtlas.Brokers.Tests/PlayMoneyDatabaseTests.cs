@@ -10,10 +10,15 @@ namespace TangentAtlas.Brokers.Tests
     using System.Threading;
     using System.Threading.Tasks;
     using Microsoft.AspNetCore.Builder;
+    using Microsoft.Data.SqlClient;
+    using Microsoft.EntityFrameworkCore;
+    using Microsoft.EntityFrameworkCore.Infrastructure;
+    using Microsoft.EntityFrameworkCore.Migrations;
     using Microsoft.Extensions.DependencyInjection;
     using TangentAtlas.Brokers.PlayMoney;
     using TangentAtlas.PlayMoney;
     using TangentAtlas.PlayMoney.Service;
+    using TangentAtlas.PlayMoney.Service.Storage;
     using TangentAtlas.Testing;
     using Xunit;
 
@@ -71,6 +76,56 @@ namespace TangentAtlas.Brokers.Tests
             var described = Assert.Single(await second.Broker.GetAccountsAsync(connection, Token));
             Assert.True(described.IsMargin);
             Assert.Equal(2_000m, described.MarginLimit);
+        }
+
+        [Fact]
+        public async Task WhatWasSavedWithFractionsOfACentIsPutInWholeCentsAndTheTotalsAddUp()
+        {
+            // The Joe 100 in production, December 22: three buys of one share, each at a price with half a cent.
+            await using var database = await PlayMoneyTestDatabase.CreateAsync(Token);
+            await using (var context = PlayMoneyDbContextFactory.Create(database.ConnectionString))
+            {
+                await context.GetService<IMigrator>().MigrateAsync("20261211161720_DailyVolume", Token);
+            }
+
+            await using var connection = new SqlConnection(database.ConnectionString);
+            await connection.OpenAsync(Token);
+            const string Before = """
+                INSERT INTO [Account] ([AccountNumber], [Name], [CustomerId], [Cash], [IsMargin], [MarginLimit]) VALUES ('A', 'Joe 100', 'C', 175060.975, 0, 0), ('B', 'Whole', 'C', 98.12, 0, 0);
+                INSERT INTO [Transaction] ([TransactionId], [AccountNumber], [Kind], [TradeDate], [Quantity], [Amount], [Fees], [Description], [Time]) VALUES
+                    ('1', 'A', 0, '2026-12-01', 0, 176273.23, 0, '', '2026-12-01'),
+                    ('2', 'A', 0, '2026-12-22', 1, -773.915, 0, '', '2026-12-22'),
+                    ('3', 'A', 0, '2026-12-22', 1, -299.945, 0, '', '2026-12-22'),
+                    ('4', 'A', 0, '2026-12-22', 1, -138.395, 0, '', '2026-12-22'),
+                    ('5', 'B', 0, '2026-12-22', 1, 98.12, 0, '', '2026-12-22');
+                INSERT INTO [Execution] ([ExecutionId], [OrderId], [Quantity], [Price], [Time]) VALUES ('E', 'O', 1, 773.915, '2026-12-22');
+                INSERT INTO [DailyClose] ([SecurityId], [Day], [Close]) VALUES ('MU', '2026-12-22', 773.915), ('PNY', '2026-12-22', 0.12345);
+                INSERT INTO [Price] ([SecurityId], [Last], [Close], [Time]) VALUES ('MU', 773.915, NULL, '2026-12-22'), ('PNY', 0.12345, 1.005, '2026-12-22');
+                """;
+            await using (var insert = new SqlCommand(Before, connection))
+            {
+                await insert.ExecuteNonQueryAsync(Token);
+            }
+
+            await using (var context = PlayMoneyDbContextFactory.Create(database.ConnectionString))
+            {
+                await context.Database.MigrateAsync(Token);
+            }
+
+            async Task<decimal> ReadAsync(string sql)
+            {
+                await using var command = new SqlCommand(sql, connection);
+                return (decimal)(await command.ExecuteScalarAsync(Token))!;
+            }
+
+            Assert.Equal(175_060.96m, await ReadAsync("SELECT [Cash] FROM [Account] WHERE [AccountNumber] = 'A'"));
+            Assert.Equal(175_060.96m, await ReadAsync("SELECT SUM([Amount]) FROM [Transaction] WHERE [AccountNumber] = 'A'"));
+            Assert.Equal(98.12m, await ReadAsync("SELECT [Cash] FROM [Account] WHERE [AccountNumber] = 'B'"));
+            Assert.Equal(773.92m, await ReadAsync("SELECT [Close] FROM [DailyClose] WHERE [SecurityId] = 'MU'"));
+            Assert.Equal(0.1235m, await ReadAsync("SELECT [Close] FROM [DailyClose] WHERE [SecurityId] = 'PNY'"));
+            Assert.Equal(773.92m, await ReadAsync("SELECT [Last] FROM [Price] WHERE [SecurityId] = 'MU' AND [Close] IS NULL"));
+            Assert.Equal(1.01m, await ReadAsync("SELECT [Close] FROM [Price] WHERE [SecurityId] = 'PNY'"));
+            Assert.Equal(773.915m, await ReadAsync("SELECT [Price] FROM [Execution]"));   // as the ledger recorded the fill
         }
 
         private static async Task<Running> StartAsync(PlayMoneyTestDatabase database, ManualClock clock, PlayMoneyOptions options, Action<PlayMoneyBook>? seed)

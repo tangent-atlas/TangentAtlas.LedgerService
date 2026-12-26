@@ -92,19 +92,20 @@ namespace TangentAtlas.PlayMoney.Service.Market
                 book.SetClose(code, close, day);
             }
 
-            foreach (var split in splits)
+            if (book.ApplyEvents(today, splits.Select(split => KeyValuePair.Create(split.Code, split.Value)), dividends.Select(dividend => KeyValuePair.Create(dividend.Code, dividend.Value))))
             {
-                book.Split(split.Code, split.Value);
+                LogLoaded(logger, today, listings.Count, latest.Count, splits.Count, dividends.Count);
+            }
+            else
+            {
+                LogLoadedAgain(logger, today, listings.Count, latest.Count);
             }
 
-            foreach (var dividend in dividends)
-            {
-                book.PayDividend(dividend.Code, dividend.Value);
-            }
-
-            LogLoaded(logger, today, listings.Count, latest.Count, splits.Count, dividends.Count);
             latest.Clear();
         }
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Loaded {Day} again: {Securities} securities, {Closes} closes; its splits and dividends were applied before.")]
+        private static partial void LogLoadedAgain(ILogger logger, DateOnly day, int securities, int closes);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Loaded {Day}: {Securities} securities, {Closes} closes, {Splits} splits, {Dividends} dividends.")]
         private static partial void LogLoaded(ILogger logger, DateOnly day, int securities, int closes, int splits, int dividends);

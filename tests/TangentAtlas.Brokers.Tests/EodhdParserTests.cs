@@ -42,6 +42,22 @@ namespace TangentAtlas.Brokers.Tests
             Assert.All(closes, c => Assert.Equal(new DateOnly(2026, 12, 7), c.Day));
         }
 
+        [Theory]
+        [InlineData("773.915", "773.92")] // MU, December 22: the exchange printed whole cents
+        [InlineData("728.6961", "728.70")]
+        [InlineData("0.12345", "0.1235")] // below a dollar exchanges trade in hundredths of a cent
+        [InlineData("0.99999", "1.00")]
+        public void PricesAreOnTheExchangesStep(string published, string step)
+        {
+            var traded = decimal.Parse(step, System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Equal(traded, EodhdParser.ParseBulkCloses($$"""[{"code":"AAA","date":"2026-12-22","close":{{published}}}]""").Single().Close);
+            Assert.Equal(traded, EodhdParser.ParseDelayed($$"""[{"code":"AAA.US","timestamp":1765206000,"close":{{published}}}]""").Prices.Single().Value);
+        }
+
+        [Fact]
+        public void APriceTooSmallToTradeIsNoPrice() =>
+            Assert.Empty(EodhdParser.ParseBulkCloses("""[{"code":"AAA","date":"2026-12-22","close":0.00001}]"""));
+
         [Fact]
         public void SplitsAreNewSharesForEachOld()
         {

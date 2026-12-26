@@ -36,6 +36,13 @@ namespace TangentAtlas.PlayMoney
         /// </summary>
         public TimeOnly SettleAt { get; init; } = new(17, 0);
 
+        /// <summary>
+        /// Gets the time of day, on the next trading day, until which an order waits for its own day's official close when EODHD is
+        /// late with it.  On December 24 most of the closes came more than two hours after the settlement began (founder, December
+        /// 26: an order isn't lost to a late close at midnight).
+        /// </summary>
+        public TimeOnly LateCloseUntil { get; init; } = new(8, 0);
+
         /// <summary>Gets the days the market closes early.  The cutoff, the end of prices and the settlement move as much earlier as the close does.</summary>
         public IReadOnlyList<DateOnly> EarlyCloses { get; init; } = [];
 

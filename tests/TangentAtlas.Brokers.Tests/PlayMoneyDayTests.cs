@@ -166,7 +166,7 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
-        public async Task AnOrderWhoseCloseIsMissingWaitsForItAndExpiresOnceTheDayIsPast()
+        public async Task AnOrderWhoseCloseIsMissingWaitsForItAndExpiresTheNextTradingMorning()
         {
             var fixture = new PlayMoneyFixture();
             var day = fixture.Today;
@@ -181,13 +181,83 @@ namespace TangentAtlas.Brokers.Tests
             await engine.TickAsync(Token);
             var waiting = await OrderAsync(fixture, placed);
             var asked = eodhd.CloseRequests;
-            fixture.MoveToTheWeekend();
+            fixture.Clock.Set(day.AddDays(1), new TimeOnly(7, 59));   // past midnight, and still waiting
+            await engine.TickAsync(Token);
+            var overnight = await OrderAsync(fixture, placed, day);
+            fixture.Clock.Set(day.AddDays(1), new TimeOnly(8, 5));
             await engine.TickAsync(Token);
             var expired = await OrderAsync(fixture, placed, day);
 
-            Assert.Equal((BrokerOrderStatus.Working, 2), (waiting.Status, asked));
+            Assert.Equal((BrokerOrderStatus.Working, 2, BrokerOrderStatus.Working), (waiting.Status, asked, overnight.Status));
             Assert.Equal(BrokerOrderStatus.Expired, expired.Status);
             Assert.Contains("no official close", expired.Reason, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task ACloseThatComesAfterMidnightStillFillsItsOrder()
+        {
+            // December 24: most closes came hours late, and an order without one at midnight would have expired.
+            var fixture = new PlayMoneyFixture();
+            var day = fixture.Today;
+            var eodhd = new MadeUpEodhd(day) { Missing = "PM-BBB" };
+            var engine = Engine(fixture, null, null, feed: Feed(eodhd));
+            fixture.SetTime(new TimeOnly(15, 0));
+            var placed = await BuyAtTheCloseAsync(fixture, "PM-BBB", 10);
+            fixture.SetTime(new TimeOnly(17, 0));
+            await engine.TickAsync(Token);
+            fixture.Clock.Set(day.AddDays(1), new TimeOnly(0, 10));
+            await engine.TickAsync(Token);
+
+            eodhd.Missing = null;
+            fixture.Clock.Set(day.AddDays(1), new TimeOnly(1, 0));
+            await engine.TickAsync(Token);
+            var filled = await OrderAsync(fixture, placed, day);
+
+            Assert.Equal((BrokerOrderStatus.Filled, 55.25m), (filled.Status, filled.Executions.Single().Price));
+        }
+
+        [Fact]
+        public async Task AFridaysOrderWaitsUntilMondayMorning()
+        {
+            var fixture = new PlayMoneyFixture();
+            var friday = new DateOnly(2026, 12, 11);
+            fixture.Clock.Set(friday, new TimeOnly(15, 0));
+            await BuyAtTheCloseAsync(fixture, "PM-BBB", 10);
+            var closes = new Dictionary<string, decimal> { ["PM-AAA"] = 100m };
+
+            fixture.Clock.Set(friday.AddDays(3), new TimeOnly(7, 59));
+            fixture.Book.CloseTheDay(friday, closes);
+            var waiting = fixture.Book.UnsettledDay();
+            fixture.Clock.Set(friday.AddDays(3), new TimeOnly(8, 0));
+            fixture.Book.CloseTheDay(friday, closes);
+
+            Assert.Equal((friday, null), (waiting, fixture.Book.UnsettledDay()));
+        }
+
+        [Fact]
+        public async Task ABrokerageRestartedInTheDayDoesNotApplyItsSplitsAndDividendsAgain()
+        {
+            // December 24: restarted at 11:49, it paid the morning's dividend a second time.
+            var fixture = new PlayMoneyFixture();
+            fixture.SetTime(new TimeOnly(8, 0));
+            var history = new MemoryHistory();
+            var market = new PlayMoneyMarketOptions { HistoryDays = 7 };
+            PlayMoneyMarketLoader Loader(PlayMoneyBook book) => new(book, Feed(new MadeUpEodhd(fixture.Today)), history, market, NullLogger<PlayMoneyMarketLoader>.Instance);
+            var opened = fixture.Book.TakeChanges();
+            await Loader(fixture.Book).LoadAsync(Token);
+            var morning = await fixture.Broker.GetAccountStateAsync(fixture.Connection, fixture.Account, Token);
+            var saved = fixture.Book.TakeChanges();
+
+            var restarted = new PlayMoneyBook(fixture.Clock, new PlayMoneyOptions());
+            restarted.Restore(saved with { Customers = opened.Customers, Counters = [.. opened.Counters.Where(old => saved.Counters.All(counter => counter.Name != old.Name)), .. saved.Counters] });
+            fixture.SetTime(new TimeOnly(11, 49));
+            await Loader(restarted).LoadAsync(Token);
+            var after = await restarted.GetAccountStateAsync(fixture.Connection, fixture.Account, Token);
+
+            Assert.Equal(200m, after.Positions.Single(p => p.SecurityId == "PM-AAA").Quantity);
+            Assert.Equal(morning.Cash, after.Cash);
+            Assert.True(restarted.ApplyEvents(fixture.Today.AddDays(1), [], []));   // the next day's are
+            Assert.False(restarted.TakeChanges().IsEmpty);                           // and that is saved though nobody held anything
         }
 
         [Fact]

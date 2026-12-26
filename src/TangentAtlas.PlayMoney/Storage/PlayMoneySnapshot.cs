@@ -30,7 +30,7 @@ namespace TangentAtlas.PlayMoney.Storage
         /// <summary>Gets an empty snapshot.</summary>
         public static PlayMoneySnapshot Empty { get; } = new([], [], [], [], [], [], [], [], []);
 
-        /// <summary>Gets a value indicating whether it has no rows but its counters.</summary>
-        public bool IsEmpty => this.Securities.Count + this.Prices.Count + this.Customers.Count + this.Accounts.Count + this.Positions.Count + this.Orders.Count + this.Executions.Count + this.Transactions.Count == 0;
+        /// <summary>Gets a value indicating whether it has no rows.</summary>
+        public bool IsEmpty => this.Securities.Count + this.Prices.Count + this.Customers.Count + this.Accounts.Count + this.Positions.Count + this.Orders.Count + this.Executions.Count + this.Transactions.Count + this.Counters.Count == 0;
     }
 }

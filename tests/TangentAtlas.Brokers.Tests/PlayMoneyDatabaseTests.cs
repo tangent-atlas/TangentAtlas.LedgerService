@@ -10,10 +10,15 @@ namespace TangentAtlas.Brokers.Tests
     using System.Threading;
     using System.Threading.Tasks;
     using Microsoft.AspNetCore.Builder;
+    using Microsoft.EntityFrameworkCore;
+    using Microsoft.EntityFrameworkCore.Infrastructure;
+    using Microsoft.EntityFrameworkCore.Migrations;
     using Microsoft.Extensions.DependencyInjection;
     using TangentAtlas.Brokers.PlayMoney;
     using TangentAtlas.PlayMoney;
     using TangentAtlas.PlayMoney.Service;
+    using TangentAtlas.PlayMoney.Service.Storage;
+    using TangentAtlas.PlayMoney.Storage;
     using TangentAtlas.Testing;
     using Xunit;
 
@@ -71,6 +76,71 @@ namespace TangentAtlas.Brokers.Tests
             var described = Assert.Single(await second.Broker.GetAccountsAsync(connection, Token));
             Assert.True(described.IsMargin);
             Assert.Equal(2_000m, described.MarginLimit);
+        }
+
+        [Fact]
+        public async Task BooksKeptInFractionsOfACentAreRoundedAndADividendPaidTwiceIsTakenBack()
+        {
+            // As the books stood on December 24, with made-up figures: a trade booked at a tenth of a cent, and a dividend paid
+            // again by a restart.  Two dividends of different amounts on one day are both owed.
+            await using var database = await PlayMoneyTestDatabase.CreateAsync(Token);
+            await using (var context = PlayMoneyDbContextFactory.Create(database.ConnectionString))
+            {
+                await context.GetService<IMigrator>().MigrateAsync("20261211161720_DailyVolume", Token);
+                await context.Database.ExecuteSqlRawAsync(
+                    """
+                    INSERT INTO [Security] (SecurityId, Symbol, Name, Kind, Exchange, Currency) VALUES ('AAA', 'AAA', 'Alpha', 0, 'NYSE', 'PMD');
+                    INSERT INTO [Price] (SecurityId, Last, [Close], [Time]) VALUES ('AAA', 73.915, 73.915, '2026-12-22T21:00:00Z');
+                    INSERT INTO [Customer] (CustomerId, CustomerKey, TokenHash) VALUES ('C-1', 'household-1', '00');
+                    INSERT INTO [Account] (AccountNumber, Name, CustomerId, Cash, IsMargin, MarginLimit) VALUES ('PAPER-1', 'One', 'C-1', 976.085, 0, 0), ('PAPER-2', 'Two', 'C-1', 500, 0, 0);
+                    INSERT INTO [Transaction] (TransactionId, AccountNumber, Kind, TradeDate, SettlementDate, SecurityId, Quantity, Amount, Fees, OrderId, Description, [Time], RequestKey) VALUES
+                        ('TX-1', 'PAPER-1', 4, '2026-12-21', '2026-12-21', NULL, 0, 1000, 0, NULL, 'Deposit', '2026-12-21T15:00:00Z', NULL),
+                        ('TX-2', 'PAPER-1', 1, '2026-12-22', '2026-12-22', 'AAA', 1, -73.915, 0, 'O-1', 'Bought 1 AAA at 73.915', '2026-12-22T22:00:00Z', NULL),
+                        ('TX-3', 'PAPER-1', 2, '2026-12-24', '2026-12-24', 'AAA', 0, 20, 0, NULL, 'Dividend of 20 a share on 1 AAA', '2026-12-24T13:00:00Z', NULL),
+                        ('TX-4', 'PAPER-1', 2, '2026-12-24', '2026-12-24', 'AAA', 0, 10, 0, NULL, 'Dividend of 10 a share on 1 AAA', '2026-12-24T13:00:00Z', NULL),
+                        ('TX-5', 'PAPER-1', 2, '2026-12-24', '2026-12-24', 'AAA', 0, 20, 0, NULL, 'Dividend of 20 a share on 1 AAA', '2026-12-24T16:49:00Z', NULL),
+                        ('TX-6', 'PAPER-2', 4, '2026-12-21', '2026-12-21', NULL, 0, 500, 0, NULL, 'Deposit', '2026-12-21T15:00:00Z', NULL);
+                    """,
+                    Token);
+                await context.Database.MigrateAsync(Token);
+            }
+
+            var rows = await new SqlPlayMoneyStore(database.ConnectionString).LoadAsync(Token);
+
+            Assert.Equal([("PAPER-1", 956.08m), ("PAPER-2", 500m)], rows.Accounts.OrderBy(a => a.AccountNumber).Select(a => (a.AccountNumber, a.Cash)));
+            Assert.All(rows.Accounts, a => Assert.Equal(a.Cash, rows.Transactions.Where(t => t.AccountNumber == a.AccountNumber).Sum(t => t.Amount)));
+            Assert.Equal((-73.92m, "Bought 1 AAA at 73.915 (rounded to the cent from -73.915)"), rows.Transactions.Where(t => t.TransactionId == "TX-2").Select(t => (t.Amount, t.Description)).Single());
+            Assert.Equal((-20m, "Takes back TX-5: the same dividend, paid twice"), rows.Transactions.Where(t => t.TransactionId == "TX-5-R").Select(t => (t.Amount, t.Description)).Single());
+            Assert.Equal(7, rows.Transactions.Count);
+            Assert.Equal((73.92m, 73.92m), rows.Prices.Select(p => (p.Last, p.Close!.Value)).Single());
+            Assert.Equal(new CorporateActionRow("AAA", new DateOnly(2026, 12, 24), (int)BrokerTransactionKind.Dividend), Assert.Single(rows.CorporateActions));
+        }
+
+        [Fact]
+        public async Task ADividendAppliedIsKeptAcrossARestart()
+        {
+            await using var database = await PlayMoneyTestDatabase.CreateAsync(Token);
+            await using (var context = PlayMoneyDbContextFactory.Create(database.ConnectionString))
+            {
+                await context.Database.MigrateAsync(Token);
+            }
+
+            var store = new SqlPlayMoneyStore(database.ConnectionString);
+            var fixture = new PlayMoneyFixture();
+            fixture.PayDividend("PM-AAA", 0.5m);
+            var changes = fixture.Book.TakeChanges();
+            await store.SaveAsync(changes, Token);
+            await store.SaveAsync(changes, Token);   // a save tried again
+            var restarted = new PlayMoneyBook(fixture.Clock, new PlayMoneyOptions());
+            restarted.Restore(await store.LoadAsync(Token));
+            var before = (await restarted.GetAccountStateAsync(fixture.Connection, fixture.Account, Token)).Cash;
+            restarted.PayDividend("PM-AAA", 0.5m);
+            var sameDay = (await restarted.GetAccountStateAsync(fixture.Connection, fixture.Account, Token)).Cash;
+            fixture.Clock.Advance(TimeSpan.FromDays(1));
+            restarted.PayDividend("PM-AAA", 0.5m);
+
+            Assert.Equal(before, sameDay);
+            Assert.Equal(before + 50m, (await restarted.GetAccountStateAsync(fixture.Connection, fixture.Account, Token)).Cash);
         }
 
         private static async Task<Running> StartAsync(PlayMoneyTestDatabase database, ManualClock clock, PlayMoneyOptions options, Action<PlayMoneyBook>? seed)

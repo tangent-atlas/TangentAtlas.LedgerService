@@ -52,9 +52,9 @@ namespace TangentAtlas.PlayMoney.Service.Market
             using var document = JsonDocument.Parse(json);
             foreach (var row in Array(document.RootElement))
             {
-                if (Text(row, "code") is { } code && Day(row, "date") is { } day && Number(row, "close") is { } close && close > 0)
+                if (Text(row, "code") is { } code && Day(row, "date") is { } day && Number(row, "close") is { } close && ToTick(close) is > 0 and var price)
                 {
-                    rows.Add(new EodhdClose(code, day, close, Number(row, "volume") is { } volume && volume >= 0 && volume <= long.MaxValue ? (long)volume : null));
+                    rows.Add(new EodhdClose(code, day, price, Number(row, "volume") is { } volume && volume >= 0 && volume <= long.MaxValue ? (long)volume : null));
                 }
             }
 
@@ -121,6 +121,12 @@ namespace TangentAtlas.PlayMoney.Service.Market
 
             return new EodhdDelayedPrices(rows, asOf);
         }
+
+        /// <summary>
+        /// A close as an exchange's closing auction prints it, which is where a real broker's market-on-close order fills: whole
+        /// cents, or hundredths of a cent under a dollar.  The vendor's close can be finer: the last trade off the exchange.
+        /// </summary>
+        private static decimal ToTick(decimal close) => Math.Round(close, close >= 1m ? 2 : 4, MidpointRounding.AwayFromZero);
 
         private static List<JsonElement> Array(JsonElement root) =>
             root.ValueKind == JsonValueKind.Array ? [.. root.EnumerateArray()] : [];

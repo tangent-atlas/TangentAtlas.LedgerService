@@ -41,6 +41,9 @@ namespace TangentAtlas.PlayMoney.Service.Market
         /// <summary>How often the day's official closes are asked for until EODHD publishes them.</summary>
         private static readonly TimeSpan CloseRetry = TimeSpan.FromMinutes(5);
 
+        /// <summary>How often they are asked for once the day is past: each request is 100 calls of the day's allowance.</summary>
+        private static readonly TimeSpan LateCloseRetry = TimeSpan.FromMinutes(30);
+
         private DateTimeOffset? readMinute;
         private DateOnly? loaded;
         private DateTimeOffset? retryLoadAt;
@@ -63,7 +66,11 @@ namespace TangentAtlas.PlayMoney.Service.Market
             }
 
             var time = book.TimeOfDay;
-            if (this.loaded != today && time >= options.LoadTime && !book.HasEnded(today) && !(clock.GetUtcNow() < this.retryLoadAt))
+
+            // The day's splits and dividends belong to the shares held at the last close, so its orders are settled (or expired, at
+            // the open) before the load applies them.
+            var isSettled = book.UnsettledDay() is not { } unsettled || unsettled == today;
+            if (isSettled && this.loaded != today && time >= options.LoadTime && !book.HasEnded(today) && !(clock.GetUtcNow() < this.retryLoadAt))
             {
                 try
                 {
@@ -133,7 +140,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
         [LoggerMessage(Level = LogLevel.Information, Message = "Closed {Day} at its official closes ({Closes} securities).")]
         private static partial void LogClosedAtRealCloses(ILogger logger, DateOnly day, int closes);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "{Day}'s orders wait for its official closes; asked again every five minutes until EODHD publishes them.")]
+        [LoggerMessage(Level = LogLevel.Information, Message = "{Day}'s orders wait for its official closes; asked again every five minutes, then every half hour after midnight, until EODHD publishes them or the next market day opens.")]
         private static partial void LogCloseWaiting(ILogger logger, DateOnly day);
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "A tick failed; prices stay where they are.")]
@@ -184,6 +191,8 @@ namespace TangentAtlas.PlayMoney.Service.Market
             }
 
             var listed = book.LastPrices().Select(price => price.Key).ToHashSet(StringComparer.Ordinal);
+            var retry = day == today ? CloseRetry : LateCloseRetry;
+            var isAnswered = true;
             System.Collections.Generic.List<EodhdClose> closes;
             try
             {
@@ -193,6 +202,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
             {
                 // EODHD isn't reachable: asked again with the next try, not on every tick.
                 closes = [];
+                isAnswered = false;
             }
 
             if (closes.Count == 0)
@@ -202,7 +212,12 @@ namespace TangentAtlas.PlayMoney.Service.Market
                     LogCloseWaiting(logger, day);
                 }
 
-                this.retryCloseAt = now + CloseRetry;
+                if (isAnswered && book.IsCloseOverdue(day))
+                {
+                    book.CloseTheDay(day, new System.Collections.Generic.Dictionary<string, decimal>());   // its orders expire
+                }
+
+                this.retryCloseAt = now + retry;
                 return;
             }
 
@@ -214,7 +229,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
             book.CloseTheDay(day, closes.ToDictionary(close => close.Code, close => close.Close, StringComparer.Ordinal));
 
             // An order whose security isn't among the closes yet is asked about again, not filled at another price.
-            this.retryCloseAt = book.UnsettledDay() == day ? now + CloseRetry : null;
+            this.retryCloseAt = book.UnsettledDay() == day ? now + retry : null;
             if (!(this.closesThrough >= day))
             {
                 this.closesThrough = day;

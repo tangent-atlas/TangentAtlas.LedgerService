@@ -43,6 +43,20 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
+        public void AClosesPriceIsOneAnExchangePrints()
+        {
+            // Founder, December 26: orders fill at the close as a real broker's do, in whole cents (hundredths of one under a dollar).
+            const string Json = """
+                [{"code":"AAA","date":"2026-12-07","close":73.915},
+                 {"code":"BBB","date":"2026-12-07","close":49.8101},
+                 {"code":"CCC","date":"2026-12-07","close":0.51235},
+                 {"code":"DDD","date":"2026-12-07","close":0.00004}]
+                """;
+
+            Assert.Equal([("AAA", 73.92m), ("BBB", 49.81m), ("CCC", 0.5124m)], EodhdParser.ParseBulkCloses(Json).Select(c => (c.Code, c.Close)));
+        }
+
+        [Fact]
         public void SplitsAreNewSharesForEachOld()
         {
             const string Json = """[{"code":"AAA","exchange":"US","date":"2026-12-08","split":"3.000000/2.000000"}]""";

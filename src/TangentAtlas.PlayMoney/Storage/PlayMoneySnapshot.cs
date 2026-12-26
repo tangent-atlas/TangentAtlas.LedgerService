@@ -16,6 +16,7 @@ namespace TangentAtlas.PlayMoney.Storage
     /// <param name="Executions">Executions.</param>
     /// <param name="Transactions">Transactions.</param>
     /// <param name="Counters">Counters.</param>
+    /// <param name="CorporateActions">The dividends and splits already applied.</param>
     public sealed record PlayMoneySnapshot(
         IReadOnlyList<SecurityRow> Securities,
         IReadOnlyList<PriceRow> Prices,
@@ -25,12 +26,13 @@ namespace TangentAtlas.PlayMoney.Storage
         IReadOnlyList<OrderRow> Orders,
         IReadOnlyList<ExecutionRow> Executions,
         IReadOnlyList<TransactionRow> Transactions,
-        IReadOnlyList<CounterRow> Counters)
+        IReadOnlyList<CounterRow> Counters,
+        IReadOnlyList<CorporateActionRow> CorporateActions)
     {
         /// <summary>Gets an empty snapshot.</summary>
-        public static PlayMoneySnapshot Empty { get; } = new([], [], [], [], [], [], [], [], []);
+        public static PlayMoneySnapshot Empty { get; } = new([], [], [], [], [], [], [], [], [], []);
 
         /// <summary>Gets a value indicating whether it has no rows but its counters.</summary>
-        public bool IsEmpty => this.Securities.Count + this.Prices.Count + this.Customers.Count + this.Accounts.Count + this.Positions.Count + this.Orders.Count + this.Executions.Count + this.Transactions.Count == 0;
+        public bool IsEmpty => this.Securities.Count + this.Prices.Count + this.Customers.Count + this.Accounts.Count + this.Positions.Count + this.Orders.Count + this.Executions.Count + this.Transactions.Count + this.CorporateActions.Count == 0;
     }
 }

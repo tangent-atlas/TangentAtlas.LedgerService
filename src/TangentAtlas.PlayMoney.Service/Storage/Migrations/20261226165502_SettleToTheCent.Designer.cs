@@ -12,8 +12,8 @@ using TangentAtlas.PlayMoney.Service.Storage;
 namespace TangentAtlas.PlayMoney.Service.Storage.Migrations;
 
 [DbContext(typeof(PlayMoneyDbContext))]
-[Migration("20261226165241_WholeCents")]
-partial class _20261226165241_WholeCents
+[Migration("20261226165502_SettleToTheCent")]
+partial class _20261226165502_SettleToTheCent
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -76,6 +76,23 @@ partial class _20261226165241_WholeCents
                 b.HasKey("AccountNumber");
 
                 b.ToTable("Account");
+            });
+
+        modelBuilder.Entity("TangentAtlas.PlayMoney.Storage.CorporateActionRow", b =>
+            {
+                b.Property<string>("SecurityId")
+                    .HasMaxLength(64)
+                    .HasColumnType("nvarchar(64)");
+
+                b.Property<DateOnly>("Day")
+                    .HasColumnType("date");
+
+                b.Property<int>("Kind")
+                    .HasColumnType("int");
+
+                b.HasKey("SecurityId", "Day", "Kind");
+
+                b.ToTable("CorporateAction");
             });
 
         modelBuilder.Entity("TangentAtlas.PlayMoney.Storage.CounterRow", b =>

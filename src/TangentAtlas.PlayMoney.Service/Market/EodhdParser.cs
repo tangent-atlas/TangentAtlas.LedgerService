@@ -44,7 +44,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
             return rows;
         }
 
-        /// <summary>Reads a whole exchange's closes on a day, each on the exchange's step (<see cref="BrokerPrice.AsTraded"/>).</summary>
+        /// <summary>Reads a whole exchange's closes on a day, each on the step exchanges trade in.</summary>
         /// <param name="json">The answer.</param>
         /// <returns>The closes.</returns>
         public static IReadOnlyList<EodhdClose> ParseBulkCloses(string json)
@@ -53,9 +53,9 @@ namespace TangentAtlas.PlayMoney.Service.Market
             using var document = JsonDocument.Parse(json);
             foreach (var row in Array(document.RootElement))
             {
-                if (Text(row, "code") is { } code && Day(row, "date") is { } day && Number(row, "close") is { } published && BrokerPrice.AsTraded(published) is var close && close > 0)
+                if (Text(row, "code") is { } code && Day(row, "date") is { } day && Number(row, "close") is { } close && BrokerPrice.AsTraded(close) is > 0 and var price)
                 {
-                    rows.Add(new EodhdClose(code, day, close, Number(row, "volume") is { } volume && volume >= 0 && volume <= long.MaxValue ? (long)volume : null));
+                    rows.Add(new EodhdClose(code, day, price, Number(row, "volume") is { } volume && volume >= 0 && volume <= long.MaxValue ? (long)volume : null));
                 }
             }
 
@@ -101,7 +101,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
             return rows;
         }
 
-        /// <summary>Reads a whole exchange's delayed prices, each on the exchange's step.  "NA" is no price.</summary>
+        /// <summary>Reads a whole exchange's delayed prices, each on the step exchanges trade in.  "NA" is no price.</summary>
         /// <param name="json">The answer.</param>
         /// <returns>The prices, by code without the exchange suffix, and the latest time any of them carries.</returns>
         public static EodhdDelayedPrices ParseDelayed(string json)
@@ -111,7 +111,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
             using var document = JsonDocument.Parse(json);
             foreach (var row in Array(document.RootElement))
             {
-                if (Text(row, "code") is { } code && Number(row, "close") is { } published && BrokerPrice.AsTraded(published) is var last && last > 0 && Number(row, "timestamp") is { } seconds && seconds is > 0 and < 100_000_000_000)
+                if (Text(row, "code") is { } code && Number(row, "close") is { } close && BrokerPrice.AsTraded(close) is > 0 and var last && Number(row, "timestamp") is { } seconds && seconds is > 0 and < 100_000_000_000)
                 {
                     var dot = code.LastIndexOf('.');
                     rows.Add(new KeyValuePair<string, decimal>(dot > 0 ? code[..dot] : code, last));

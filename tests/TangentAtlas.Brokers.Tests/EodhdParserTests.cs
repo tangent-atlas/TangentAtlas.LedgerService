@@ -42,21 +42,23 @@ namespace TangentAtlas.Brokers.Tests
             Assert.All(closes, c => Assert.Equal(new DateOnly(2026, 12, 7), c.Day));
         }
 
-        [Theory]
-        [InlineData("773.915", "773.92")] // MU, December 22: the exchange printed whole cents
-        [InlineData("728.6961", "728.70")]
-        [InlineData("0.12345", "0.1235")] // below a dollar exchanges trade in hundredths of a cent
-        [InlineData("0.99999", "1.00")]
-        public void PricesAreOnTheExchangesStep(string published, string step)
+        [Fact]
+        public void AClosesPriceIsOneAnExchangePrints()
         {
-            var traded = decimal.Parse(step, System.Globalization.CultureInfo.InvariantCulture);
-            Assert.Equal(traded, EodhdParser.ParseBulkCloses($$"""[{"code":"AAA","date":"2026-12-22","close":{{published}}}]""").Single().Close);
-            Assert.Equal(traded, EodhdParser.ParseDelayed($$"""[{"code":"AAA.US","timestamp":1765206000,"close":{{published}}}]""").Prices.Single().Value);
+            // Founder, December 26: orders fill at the close as a real broker's do, in whole cents (hundredths of one under a dollar).
+            const string Json = """
+                [{"code":"AAA","date":"2026-12-07","close":73.915},
+                 {"code":"BBB","date":"2026-12-07","close":49.8101},
+                 {"code":"CCC","date":"2026-12-07","close":0.51235},
+                 {"code":"DDD","date":"2026-12-07","close":0.00004}]
+                """;
+
+            Assert.Equal([("AAA", 73.92m), ("BBB", 49.81m), ("CCC", 0.5124m)], EodhdParser.ParseBulkCloses(Json).Select(c => (c.Code, c.Close)));
         }
 
         [Fact]
-        public void APriceTooSmallToTradeIsNoPrice() =>
-            Assert.Empty(EodhdParser.ParseBulkCloses("""[{"code":"AAA","date":"2026-12-22","close":0.00001}]"""));
+        public void ADelayedPriceIsOneAnExchangePrints() =>
+            Assert.Equal(73.92m, EodhdParser.ParseDelayed("""[{"code":"AAA.US","timestamp":1765206000,"close":73.915}]""").Prices.Single().Value);
 
         [Fact]
         public void SplitsAreNewSharesForEachOld()

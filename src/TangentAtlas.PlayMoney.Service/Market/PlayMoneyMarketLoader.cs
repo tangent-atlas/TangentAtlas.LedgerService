@@ -34,7 +34,7 @@ namespace TangentAtlas.PlayMoney.Service.Market
 
         /// <summary>
         /// Runs the load for the Brokerage's day.  Everything is read before anything is applied, so a load that fails part way
-        /// (EODHD not reachable yet) can simply be run again: no split or dividend is applied twice.
+        /// (EODHD not reachable yet) can simply be run again.  The books apply each split and dividend once, so neither does a load after a restart repeat one.
         /// </summary>
         /// <param name="cancellationToken">Cancels the load.</param>
         /// <returns>A task that completes when it is done.</returns>
@@ -92,20 +92,20 @@ namespace TangentAtlas.PlayMoney.Service.Market
                 book.SetClose(code, close, day);
             }
 
-            if (book.ApplyEvents(today, splits.Select(split => KeyValuePair.Create(split.Code, split.Value)), dividends.Select(dividend => KeyValuePair.Create(dividend.Code, dividend.Value))))
+            foreach (var split in splits)
             {
-                LogLoaded(logger, today, listings.Count, latest.Count, splits.Count, dividends.Count);
-            }
-            else
-            {
-                LogLoadedAgain(logger, today, listings.Count, latest.Count);
+                book.Split(split.Code, split.Value);
             }
 
+            // A special dividend can fall on the same day as a regular one: together they are the day's dividend.
+            foreach (var dividend in dividends.GroupBy(d => d.Code, StringComparer.Ordinal))
+            {
+                book.PayDividend(dividend.Key, dividend.Sum(d => d.Value));
+            }
+
+            LogLoaded(logger, today, listings.Count, latest.Count, splits.Count, dividends.Count);
             latest.Clear();
         }
-
-        [LoggerMessage(Level = LogLevel.Information, Message = "Loaded {Day} again: {Securities} securities, {Closes} closes; its splits and dividends were applied before.")]
-        private static partial void LogLoadedAgain(ILogger logger, DateOnly day, int securities, int closes);
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Loaded {Day}: {Securities} securities, {Closes} closes, {Splits} splits, {Dividends} dividends.")]
         private static partial void LogLoaded(ILogger logger, DateOnly day, int securities, int closes, int splits, int dividends);

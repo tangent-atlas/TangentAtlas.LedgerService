@@ -32,10 +32,6 @@ namespace TangentAtlas.PlayMoney
         public const int MaximumRequestKeyLength = 64;
 
         private const string SequenceName = "Sequence";
-
-        /// <summary>The counter that holds the last day whose splits and dividends were applied, as a day number.</summary>
-        private const string EventsThroughName = "EventsThrough";
-
         private readonly Lock gate = new();
         private readonly TimeProvider clock;
         private readonly PlayMoneyOptions options;
@@ -52,10 +48,9 @@ namespace TangentAtlas.PlayMoney
         private readonly HashSet<string> changedAccounts = new(StringComparer.Ordinal);
         private readonly HashSet<Order> changedOrders = [];
         private readonly List<TransactionRow> newTransactions = [];
+        private readonly HashSet<CorporateActionRow> corporateActions = [];
+        private readonly List<CorporateActionRow> newCorporateActions = [];
         private long sequence;
-        private long eventsThrough;
-        private long savedSequence;
-        private long savedEventsThrough;
 
         /// <summary>Initializes a new instance of the <see cref="PlayMoneyBook"/> class.</summary>
         /// <param name="clock">The clock: the system's, or a test's.</param>
@@ -79,7 +74,7 @@ namespace TangentAtlas.PlayMoney
                 MarketClose = options.MarketClose,
                 KeepsClientOrderId = options.KeepsClientOrderId,
                 PreviewsAtBroker = options.PreviewsAtBroker,
-                TransactionRevisionDays = 0,
+                TransactionRevisionDays = 5,   // a late close settles its own day, at most a long weekend back
                 SettlementCurrency = options.SettlementCurrency,
             };
         }
@@ -222,8 +217,8 @@ namespace TangentAtlas.PlayMoney
         /// <summary>
         /// Settles a day at its official closes (founder, December 12 and 16: orders fill at the official close, never at a price
         /// read during the day): each security with a close is priced at it, stamped at the day's close, and its orders are
-        /// settled there.  An order whose security has no close yet waits for it until
-        /// <see cref="PlayMoneyOptions.LateCloseUntil"/> on the next trading day, then expires.
+        /// settled there.  An order whose security has no close yet waits for it until 8:00 am on the next market day, then expires.
+        /// However late the close comes, the trade is the day's own: its price, and its date.
         /// </summary>
         /// <param name="day">The day, in the market's time zone.</param>
         /// <param name="closes">The day's official closes, by security.</param>
@@ -266,47 +261,32 @@ namespace TangentAtlas.PlayMoney
             }
         }
 
-        /// <summary>
-        /// Applies a day's splits, then its dividends, once: the day is kept in the same save as what they changed, so a Brokerage
-        /// restarted later that day doesn't apply them again (December 24: a restart at 11:49 paid a dividend twice).
-        /// </summary>
-        /// <param name="day">The day they go ex.</param>
-        /// <param name="splits">Each split's security and ratio, new shares for each old one.</param>
-        /// <param name="dividends">Each dividend's security and cash a share.</param>
-        /// <returns>True if they were applied; false if that day's already were.</returns>
-        public bool ApplyEvents(DateOnly day, IEnumerable<KeyValuePair<string, decimal>> splits, IEnumerable<KeyValuePair<string, decimal>> dividends)
+        /// <summary>Says whether a day's official closes have been waited for long enough: into the next market day's morning.</summary>
+        /// <param name="day">The day.</param>
+        /// <returns>True once an order still without its close expires.</returns>
+        public bool IsCloseOverdue(DateOnly day)
         {
-            ArgumentNullException.ThrowIfNull(splits);
-            ArgumentNullException.ThrowIfNull(dividends);
-            lock (this.gate)
+            var next = day.AddDays(1);
+            while (!this.IsTradingDay(next))
             {
-                if (this.eventsThrough >= day.DayNumber)
-                {
-                    return false;
-                }
-
-                foreach (var (securityId, ratio) in splits)
-                {
-                    this.Split(securityId, ratio);
-                }
-
-                foreach (var (securityId, perShare) in dividends)
-                {
-                    this.PayDividend(securityId, perShare);
-                }
-
-                this.eventsThrough = day.DayNumber;
-                return true;
+                next = next.AddDays(1);
             }
+
+            return this.IsPast(next, this.options.LateCloseUntil);
         }
 
-        /// <summary>Pays a cash dividend to every account holding the security.</summary>
+        /// <summary>Pays today's cash dividend to every account holding the security: once, however often the day is loaded.</summary>
         /// <param name="securityId">The security.</param>
         /// <param name="perShare">The dividend per share.</param>
         public void PayDividend(string securityId, decimal perShare)
         {
             lock (this.gate)
             {
+                if (!this.IsFirst(BrokerTransactionKind.Dividend, securityId))
+                {
+                    return;
+                }
+
                 var now = this.clock.GetUtcNow();
                 foreach (var account in this.accounts.Values)
                 {
@@ -320,7 +300,10 @@ namespace TangentAtlas.PlayMoney
             }
         }
 
-        /// <summary>Splits a security: each share becomes <paramref name="ratio"/> shares; a fraction left over is paid in cash.</summary>
+        /// <summary>
+        /// Splits a security today: each share becomes <paramref name="ratio"/> shares; a fraction left over is paid in cash.
+        /// Done once, however often the day is loaded.
+        /// </summary>
         /// <param name="securityId">The security.</param>
         /// <param name="ratio">New shares per old share (one half for a one-for-two reverse split).</param>
         public void Split(string securityId, decimal ratio)
@@ -328,6 +311,11 @@ namespace TangentAtlas.PlayMoney
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(ratio);
             lock (this.gate)
             {
+                if (!this.IsFirst(BrokerTransactionKind.Split, securityId))
+                {
+                    return;
+                }
+
                 var now = this.clock.GetUtcNow();
                 if (this.prices.TryGetValue(securityId, out var price))
                 {
@@ -396,20 +384,6 @@ namespace TangentAtlas.PlayMoney
                     account.RemovedPositions.Clear();
                 }
 
-                // A counter that hasn't moved isn't a change; one that has is saved even when nothing else is (a day whose dividends
-                // nobody held is still a day applied).
-                var counters = new List<CounterRow>();
-                if (this.sequence != this.savedSequence)
-                {
-                    counters.Add(new CounterRow(SequenceName, this.sequence));
-                }
-
-                if (this.eventsThrough != this.savedEventsThrough)
-                {
-                    counters.Add(new CounterRow(EventsThroughName, this.eventsThrough));
-                }
-
-                (this.savedSequence, this.savedEventsThrough) = (this.sequence, this.eventsThrough);
                 var changes = new PlayMoneySnapshot(
                     this.changedSecurities.Select(id => this.securities[id]).Select(s => new SecurityRow(s.Id, s.Symbol, s.Name, (int)s.Kind, s.Exchange, s.Currency)).ToList(),
                     this.changedPrices.Select(id => (Id: id, Price: this.prices[id])).Select(p => new PriceRow(p.Id, p.Price.Last, p.Price.Close, p.Price.Time)).ToList(),
@@ -419,13 +393,15 @@ namespace TangentAtlas.PlayMoney
                     this.changedOrders.Select(o => new OrderRow(o.OrderId, o.AccountNumber, o.ClientOrderId, o.SecurityId, (int)o.Side, o.Quantity, (int)o.Type, (int)o.Duration, (int)o.Status, o.EnteredAt, o.Reason, o.FillPartly)).ToList(),
                     this.changedOrders.SelectMany(o => o.Executions.Select(e => new ExecutionRow(e.ExecutionId, o.OrderId, e.Quantity, e.Price, e.Time))).ToList(),
                     [.. this.newTransactions],
-                    counters);
+                    [new CounterRow(SequenceName, this.sequence)],
+                    [.. this.newCorporateActions]);
                 this.changedSecurities.Clear();
                 this.changedPrices.Clear();
                 this.changedCustomers.Clear();
                 this.changedAccounts.Clear();
                 this.changedOrders.Clear();
                 this.newTransactions.Clear();
+                this.newCorporateActions.Clear();
                 return changes;
             }
         }
@@ -489,9 +465,8 @@ namespace TangentAtlas.PlayMoney
                     }
                 }
 
+                this.corporateActions.UnionWith(rows.CorporateActions);
                 this.sequence = rows.Counters.FirstOrDefault(c => c.Name == SequenceName)?.Value ?? 0;
-                this.eventsThrough = rows.Counters.FirstOrDefault(c => c.Name == EventsThroughName)?.Value ?? 0;
-                (this.savedSequence, this.savedEventsThrough) = (this.sequence, this.eventsThrough);
             }
         }
 
@@ -1016,7 +991,8 @@ namespace TangentAtlas.PlayMoney
         private void Settle(DateOnly day, Func<string, bool> hasClose)
         {
             var now = this.clock.GetUtcNow();
-            var isGivenUp = this.IsPast(this.NextTradingDay(day), this.options.LateCloseUntil);
+            var at = day < this.LocalDate(now) ? this.TimeOn(day, this.options.SettleAt) : now;   // a late close's trade is still its own day's
+            var isOverdue = this.IsCloseOverdue(day);
             foreach (var account in this.accounts.Values)
             {
                 // Sales first, so their proceeds can pay for the purchases (unless the strict setting says not); a purchase
@@ -1027,7 +1003,7 @@ namespace TangentAtlas.PlayMoney
                 {
                     if (!hasClose(order.SecurityId) || !this.prices.TryGetValue(order.SecurityId, out var price))
                     {
-                        if (isGivenUp)
+                        if (isOverdue)
                         {
                             order.Status = BrokerOrderStatus.Expired;
                             order.Reason = $"There was no official close for {this.Symbol(order.SecurityId)} on {day:yyyy-MM-dd}.";
@@ -1049,7 +1025,7 @@ namespace TangentAtlas.PlayMoney
                     else if (quantity > 0)
                     {
                         var before = account.Cash;
-                        this.Fill(account, order, quantity, price.Last, now);
+                        this.Fill(account, order, quantity, price.Last, at);
                         proceeds += Math.Max(0m, account.Cash - before);
                     }
 
@@ -1073,6 +1049,19 @@ namespace TangentAtlas.PlayMoney
             var verb = order.Side == BrokerSide.Buy ? "Bought" : "Sold";
             this.changedOrders.Add(order);
             this.Record(account, this.NewTransaction(BrokerTransactionKind.Trade, now, order.SecurityId, signed, amount, order.OrderId, Invariant($"{verb} {quantity} {this.Symbol(order.SecurityId)} at {price:0.00####}")), null);
+        }
+
+        /// <summary>Notes that a dividend or split of today's is being applied; false when it already was.</summary>
+        private bool IsFirst(BrokerTransactionKind kind, string securityId)
+        {
+            var action = new CorporateActionRow(securityId, this.Today, (int)kind);
+            if (!this.corporateActions.Add(action))
+            {
+                return false;
+            }
+
+            this.newCorporateActions.Add(action);
+            return true;
         }
 
         private void Record(Account account, BrokerTransaction transaction, string? requestKey)
@@ -1190,19 +1179,12 @@ namespace TangentAtlas.PlayMoney
             return day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) && !this.options.Holidays.Contains(day);
         }
 
-        private DateOnly NextTradingDay(DateOnly day)
-        {
-            do
-            {
-                day = day.AddDays(1);
-            }
-            while (!this.IsTradingDay(day));
-            return day;
-        }
+        private DateTimeOffset CloseTime(DateOnly day) => this.TimeOn(day, this.options.MarketClose);
 
-        private DateTimeOffset CloseTime(DateOnly day)
+        /// <summary>The moment of a time of day near the close, on a day.</summary>
+        private DateTimeOffset TimeOn(DateOnly day, TimeOnly time)
         {
-            var local = day.ToDateTime(this.On(day, this.options.MarketClose));
+            var local = day.ToDateTime(this.On(day, time));
             return new DateTimeOffset(local, this.zone.GetUtcOffset(local));
         }
 

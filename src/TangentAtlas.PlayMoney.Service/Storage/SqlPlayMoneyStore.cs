@@ -44,7 +44,8 @@ namespace TangentAtlas.PlayMoney.Service.Storage
                 await ReadAsync(connection, "SELECT OrderId, AccountNumber, ClientOrderId, SecurityId, Side, Quantity, [Type], Duration, Status, EnteredAt, Reason, FillPartly FROM [Order]", r => new OrderRow(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt32(4), r.GetDecimal(5), r.GetInt32(6), r.GetInt32(7), r.GetInt32(8), r.GetDateTimeOffset(9), r.IsDBNull(10) ? null : r.GetString(10), r.GetBoolean(11)), cancellationToken),
                 await ReadAsync(connection, "SELECT ExecutionId, OrderId, Quantity, Price, [Time] FROM [Execution]", r => new ExecutionRow(r.GetString(0), r.GetString(1), r.GetDecimal(2), r.GetDecimal(3), r.GetDateTimeOffset(4)), cancellationToken),
                 await ReadAsync(connection, "SELECT TransactionId, AccountNumber, Kind, TradeDate, SettlementDate, SecurityId, Quantity, Amount, Fees, OrderId, Description, [Time], RequestKey FROM [Transaction]", r => new TransactionRow(r.GetString(0), r.GetString(1), r.GetInt32(2), DateOnly.FromDateTime(r.GetDateTime(3)), r.IsDBNull(4) ? null : DateOnly.FromDateTime(r.GetDateTime(4)), r.IsDBNull(5) ? null : r.GetString(5), r.GetDecimal(6), r.GetDecimal(7), r.GetDecimal(8), r.IsDBNull(9) ? null : r.GetString(9), r.GetString(10), r.GetDateTimeOffset(11), r.IsDBNull(12) ? null : r.GetString(12)), cancellationToken),
-                await ReadAsync(connection, "SELECT Name, Value FROM [Counter]", r => new CounterRow(r.GetString(0), r.GetInt64(1)), cancellationToken));
+                await ReadAsync(connection, "SELECT Name, Value FROM [Counter]", r => new CounterRow(r.GetString(0), r.GetInt64(1)), cancellationToken),
+                await ReadAsync(connection, "SELECT SecurityId, [Day], Kind FROM [CorporateAction]", r => new CorporateActionRow(r.GetString(0), DateOnly.FromDateTime(r.GetDateTime(1)), r.GetInt32(2)), cancellationToken));
         }
 
         /// <inheritdoc/>
@@ -93,6 +94,11 @@ namespace TangentAtlas.PlayMoney.Service.Storage
             foreach (var r in changes.Transactions)
             {
                 await writer.UpsertAsync("Transaction", ["TransactionId"], [r.TransactionId], ["AccountNumber", "Kind", "TradeDate", "SettlementDate", "SecurityId", "Quantity", "Amount", "Fees", "OrderId", "Description", "Time", "RequestKey"], [r.AccountNumber, r.Kind, r.TradeDate, r.SettlementDate, r.SecurityId, r.Quantity, r.Amount, r.Fees, r.OrderId, r.Description, r.Time, r.RequestKey], cancellationToken);
+            }
+
+            foreach (var r in changes.CorporateActions)
+            {
+                await writer.InsertAsync("CorporateAction", ["SecurityId", "Day", "Kind"], [r.SecurityId, r.Day, r.Kind], cancellationToken);
             }
 
             foreach (var r in changes.Counters)
@@ -178,6 +184,20 @@ namespace TangentAtlas.PlayMoney.Service.Storage
                 for (var i = 0; i < columns.Length; i++)
                 {
                     command.Parameters.Add(Parameter(columns[i], values[i]));
+                }
+
+                await command.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            /// <summary>Inserts a row that is all key, unless it is there: a save tried again finds the ones it made.</summary>
+            public async Task InsertAsync(string table, string[] keys, object?[] keyValues, CancellationToken cancellationToken)
+            {
+                var where = string.Join(" AND ", Array.ConvertAll(keys, k => $"[{k}] = @{k}"));
+                var sql = $"IF NOT EXISTS (SELECT 1 FROM [{table}] WHERE {where}) INSERT INTO [{table}] ({string.Join(", ", Array.ConvertAll(keys, k => $"[{k}]"))}) VALUES ({string.Join(", ", Array.ConvertAll(keys, k => "@" + k))});";
+                await using var command = new SqlCommand(sql, connection, transaction);
+                for (var i = 0; i < keys.Length; i++)
+                {
+                    command.Parameters.Add(Parameter(keys[i], keyValues[i]));
                 }
 
                 await command.ExecuteNonQueryAsync(cancellationToken);

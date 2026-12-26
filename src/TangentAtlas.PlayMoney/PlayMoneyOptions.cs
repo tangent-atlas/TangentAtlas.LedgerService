@@ -23,6 +23,12 @@ namespace TangentAtlas.PlayMoney
         public TimeOnly MarketClose { get; init; } = new(16, 0);
 
         /// <summary>
+        /// Gets until when, on the next market day, an order waits for its own day's official close; then it expires (founder,
+        /// December 26).  The vendor can publish a close hours late, as it did on the early close of December 24, 2026.
+        /// </summary>
+        public TimeOnly LateCloseUntil { get; init; } = new(8, 0);
+
+        /// <summary>
         /// Gets the time of day from which no order is taken (or cancelled).  It is past the close because the prices are fifteen
         /// minutes behind: at 4:05 they are 3:50's, the exchanges' own cutoff (founder, December 16).  The day's official close
         /// is neither read nor shown until the day is settled, so nobody trades on it.
@@ -35,13 +41,6 @@ namespace TangentAtlas.PlayMoney
         /// 337.76 at 5:00 (founder, December 20: settle at 5:00).
         /// </summary>
         public TimeOnly SettleAt { get; init; } = new(17, 0);
-
-        /// <summary>
-        /// Gets the time of day, on the next trading day, until which an order waits for its own day's official close when EODHD is
-        /// late with it.  On December 24 most of the closes came more than two hours after the settlement began (founder, December
-        /// 26: an order isn't lost to a late close at midnight).
-        /// </summary>
-        public TimeOnly LateCloseUntil { get; init; } = new(8, 0);
 
         /// <summary>Gets the days the market closes early.  The cutoff, the end of prices and the settlement move as much earlier as the close does.</summary>
         public IReadOnlyList<DateOnly> EarlyCloses { get; init; } = [];

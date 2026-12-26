@@ -109,6 +109,12 @@ namespace TangentAtlas.PlayMoney.Service.Storage
                 e.HasKey(r => r.Name);
                 e.Property(r => r.Name).HasMaxLength(KeyLength);
             });
+            modelBuilder.Entity<CorporateActionRow>(e =>
+            {
+                e.ToTable("CorporateAction");
+                e.HasKey(r => new { r.SecurityId, r.Day, r.Kind });
+                e.Property(r => r.SecurityId).HasMaxLength(KeyLength);
+            });
             modelBuilder.Entity<DailyCloseRow>(e =>
             {
                 e.ToTable("DailyClose");

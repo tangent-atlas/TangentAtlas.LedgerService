@@ -86,24 +86,21 @@ namespace AtlasLedger.Tests
         /// <param name="accountNumber">The account's number there.</param>
         /// <param name="cash">Its cash.</param>
         /// <param name="holdings">Its shares.</param>
-        /// <returns>The household's connection.</returns>
-        public async Task<BrokerConnection> OpenAsync(Guid tenantId, string accountNumber, decimal cash, params (string Ticker, decimal Quantity)[] holdings)
+        /// <returns>A task that completes when it is open.</returns>
+        public async Task OpenAsync(Guid tenantId, string accountNumber, decimal cash, params (string Ticker, decimal Quantity)[] holdings)
         {
             var token = CancellationToken.None;
-            var connection = await this.Book.OpenCustomerAsync(tenantId.ToString("N"), token);
             var account = new BrokerAccountId(accountNumber);
-            await this.Book.OpenAccountAsync(connection, account, "Play Money", token);
+            await this.AskAsync(tenantId, connection => this.Book.OpenAccountAsync(connection, account, "Play Money", token));
             if (cash != 0m)
             {
-                await this.Book.MoveCashAsync(connection, account, "opening-cash", cash, token);
+                await this.AskAsync(tenantId, connection => this.Book.MoveCashAsync(connection, account, "opening-cash", cash, token));
             }
 
             foreach (var (ticker, quantity) in holdings)
             {
-                await this.Book.MoveSharesAsync(connection, account, $"opening-{ticker}", ticker, quantity, token);
+                await this.AskAsync(tenantId, connection => this.Book.MoveSharesAsync(connection, account, $"opening-{ticker}", ticker, quantity, token));
             }
-
-            return connection;
         }
     }
 }

@@ -43,6 +43,34 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
+        public async Task MovementsAskedTogetherAreAllMadeOrNone()
+        {
+            var fixture = new PlayMoneyFixture();
+            var before = await fixture.Book.GetAccountStateAsync(fixture.Connection, fixture.Account, Token);
+            BrokerTransfer[] withAFraction = [new("a", fixture.Held.Id, 5m), new("b", null, 100m), new("c", fixture.Other.Id, 200.5m)];
+
+            var refusal = await Assert.ThrowsAsync<BrokerException>(() => fixture.Book.MoveAsync(fixture.Connection, fixture.Account, withAFraction, Token));
+            var after = await fixture.Book.GetAccountStateAsync(fixture.Connection, fixture.Account, Token);
+
+            Assert.Equal((BrokerFailureKind.Refused, before.Cash), (refusal.Kind, after.Cash));
+            Assert.Contains(fixture.Other.Symbol, refusal.Message, System.StringComparison.Ordinal);
+            Assert.Equal(before.Positions, after.Positions);
+
+            // Put right and asked again, each is made once, however often it is asked.
+            BrokerTransfer[] whole = [.. withAFraction[..2], new("c", fixture.Other.Id, 200m)];
+            var made = await fixture.Book.MoveAsync(fixture.Connection, fixture.Account, whole, Token);
+            var again = await fixture.Book.MoveAsync(fixture.Connection, fixture.Account, whole, Token);
+            var state = await fixture.Book.GetAccountStateAsync(fixture.Connection, fixture.Account, Token);
+
+            Assert.Equal(made.Select(transaction => transaction.TransactionId), again.Select(transaction => transaction.TransactionId));
+            Assert.Equal((before.Cash + 100m, fixture.StartingShares + 5m, 200m), (state.Cash, state.Positions.Single(position => position.SecurityId == fixture.Held.Id).Quantity, state.Positions.Single(position => position.SecurityId == fixture.Other.Id).Quantity));
+
+            // Together, they can't take out more than is there.
+            await Assert.ThrowsAsync<BrokerException>(() => fixture.Book.MoveAsync(fixture.Connection, fixture.Account, [new("d", null, -state.Cash), new("e", null, -1m)], Token));
+            Assert.Equal(state.Cash, (await fixture.Book.GetAccountStateAsync(fixture.Connection, fixture.Account, Token)).Cash);
+        }
+
+        [Fact]
         public async Task APurchaseMaySpendTheSameDaysSaleProceeds()
         {
             var fixture = new PlayMoneyFixture();

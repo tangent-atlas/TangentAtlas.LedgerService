@@ -320,6 +320,39 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public async Task APersonalIndexTradesACompanyWhoseTickerAPersonAddedByHand()
+        {
+            // December 26: KO typed into a manual account froze every index that included it.  CCC is typed in here, as the
+            // website adds it, and the index holds it as that listing.
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var brokerage = Brokerage("CCC", "DDD");
+            await using var server = InTheWindow(Trading, brokerage);
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            var state = OrderRoutingTests.ReadState();
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
+            var typed = Guid.CreateVersion7();
+            await tool.ApplyAsync(
+                tenantId,
+                new LedgerScript()
+                    .Insert("Node", new NodeDto { NodeId = typed, DisplayName = "CCC", FullName = "CCC", NodeStatus = NodeStatus.Active, NodeType = NodeType.Asset })
+                    .Insert("Asset", new AssetDto { AssetId = typed, AssetType = AssetType.Fund, QuoteCurrency = "USD", QuantityFactor = 1m, PriceFactor = 1m })
+                    .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Ticker, Code = "CCC", Currency = "USD", NodeId = typed }),
+                cancellationToken);
+            await brokerage.OpenAsync(tenantId, Joe10Account.ExternalAccountNumber, 1_000_000m);
+            await OrderRoutingTests.FundedAsync(tool, tenantId, 1_000_000m, cancellationToken);
+            await MakeIndexAsync(tool, tenantId, companies: 2, cancellationToken);
+            await PublishRankingAsync(server, cancellationToken, ("CCC", "1001", 600m), ("DDD", "1002", 400m));
+            PublishCloses(server, tenantId, "USD", ("CCC", 0.02m), ("DDD", 0.02m));
+
+            await OrderRoutingTests.WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.Count == 2 && found.Orders.All(order => order.Status == "Filled"));
+            var weights = (await tool.ListAsync<WeightDto>(tenantId, "Weight", cancellationToken)).Where(row => row.ModelId == Joe10Account.ModelId).Select(row => row.AssetId).Order();
+            Assert.Equal(new[] { typed, SecurityKeys.ForCompany("1002", "USD") }.Order(), weights);
+            Assert.DoesNotContain(await tool.ListAsync<AssetDto>(tenantId, "Asset", cancellationToken), asset => asset.AssetId == SecurityKeys.ForCompany("1001", "USD"));
+        }
+
+        [Fact]
         public async Task AtTheRunTheThermostatCountsTheDaysOwnPricesAndItsOrdersKeepThePriceTheyWereSizedAt()
         {
             // December 23: the measure was as of the last close, so a day's move reached the account a day late.  Pre-registration

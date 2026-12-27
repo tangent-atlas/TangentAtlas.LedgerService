@@ -500,6 +500,54 @@ namespace AtlasLedger.Tests
         }
 
         /// <summary>
+        /// A holdings save the Brokerage refuses in part changes nothing, so saving it again, put right, doesn't double what was
+        /// accepted the first time (December 26: AAPL 500, saved with MSFT 200.5, became 1,000).
+        /// </summary>
+        /// <returns>A task.</returns>
+        [Fact]
+        public async Task ARefusedHoldingsSaveChangesNothingSoSavingAgainDoesNotDoubleIt()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var brokerage = new TestBrokerage(new MarketHoursClock(), ("AAA", 100m), ("BBB", 100m));
+            await using var server = ServerFixture.With(["--Services:StartOn=rules,broker"], services => brokerage.AddTo(services));
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var (tenantId, householdId, institutionId, accountId) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+            var (aaa, bbb, cashId) = (Guid.NewGuid(), Guid.NewGuid(), CurrencyAssets.PlayMoneyId);
+            var script = new LedgerScript()
+                .Insert("Node", new NodeDto { NodeId = cashId, DisplayName = CurrencyCode.PlayMoney, FullName = "Play Money Dollar", NodeStatus = NodeStatus.Active, NodeType = NodeType.Asset })
+                .Insert("Asset", new AssetDto { AssetId = cashId, AssetType = AssetType.Cash, QuoteCurrency = CurrencyCode.PlayMoney, QuantityFactor = 1m, PriceFactor = 1m })
+                .Insert("Cash", new CashDto { AssetId = cashId, CashType = CashType.Currency, CurrencyCode = CurrencyCode.PlayMoney })
+                .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Currency, Code = CurrencyCode.PlayMoney, Currency = CurrencyCode.PlayMoney, NodeId = cashId })
+                .Insert("Institution", new InstitutionDto { InstitutionId = institutionId, Name = "Play Money Brokerage", Source = EventSource.Simulator, SettlementAssetId = cashId })
+                .Insert("Node", new NodeDto { NodeId = householdId, DisplayName = "Household", FullName = "Household", NodeStatus = NodeStatus.Active, NodeType = NodeType.Household })
+                .Insert("Node", new NodeDto { NodeId = accountId, DisplayName = "Brokerage", FullName = "Brokerage", NodeStatus = NodeStatus.Active, NodeType = NodeType.Account })
+                .Insert("Account", new AccountDto { AccountId = accountId, AccountType = AccountType.Brokerage, InstitutionId = institutionId, ExternalAccountId = "PAPER-100040" })
+                .Insert("Edge", new EdgeDto { ChildNodeId = accountId, ParentNodeId = householdId, Position = 0, Since = new DateOnly(2026, 12, 1) });
+            foreach (var (assetId, ticker) in new[] { (aaa, "AAA"), (bbb, "BBB") })
+            {
+                script = script
+                    .Insert("Node", new NodeDto { NodeId = assetId, DisplayName = ticker, FullName = ticker, NodeStatus = NodeStatus.Active, NodeType = NodeType.Asset })
+                    .Insert("Asset", new AssetDto { AssetId = assetId, AssetType = AssetType.Equity, QuoteCurrency = CurrencyCode.PlayMoney, QuantityFactor = 1m, PriceFactor = 1m })
+                    .Insert("Symbol", new SymbolDto { Scheme = SymbolScheme.Ticker, Code = ticker, Currency = CurrencyCode.PlayMoney, NodeId = assetId });
+            }
+
+            await tool.ApplyAsync(tenantId, script, cancellationToken);
+
+            var refusal = await Record.ExceptionAsync(() => tool.EnterHoldingsAsync(tenantId, accountId, new HoldingsChangeRequest(Guid.NewGuid(), [new(aaa, 500m), new(bbb, 200.5m)], null), cancellationToken));
+            var refused = await StateAsync();
+            await tool.EnterHoldingsAsync(tenantId, accountId, new HoldingsChangeRequest(Guid.NewGuid(), [new(aaa, 500m), new(bbb, 200m)], null), cancellationToken);
+            var saved = await StateAsync();
+
+            Assert.NotNull(refusal);
+            Assert.Empty(refused.Positions);
+            Assert.Equal([("AAA", 500m), ("BBB", 200m)], saved.Positions.Select(position => (position.SecurityId, position.Quantity)));
+
+            Task<TangentAtlas.Brokers.BrokerAccountState> StateAsync() =>
+                brokerage.AskAsync(tenantId, connection => brokerage.Book.GetAccountStateAsync(connection, new TangentAtlas.Brokers.BrokerAccountId("PAPER-100040"), cancellationToken));
+        }
+
+        /// <summary>
         /// The website's sync, as the person it signs in: the tables its pages read (TangentAtlas.Web's LiveLedgers.Tables)
         /// in a tenant where the person is a user, with Ledger.Read; and a 404 for a tenant where they are not.
         /// </summary>

@@ -4,6 +4,7 @@
 // <author>Donald Airey</author>
 namespace TangentAtlas.Brokers
 {
+    using System.Collections.Generic;
     using System.Threading;
     using System.Threading.Tasks;
 
@@ -55,5 +56,16 @@ namespace TangentAtlas.Brokers
         /// <param name="cancellationToken">Cancels the call.</param>
         /// <returns>The transaction recorded.</returns>
         Task<BrokerTransaction> MoveSharesAsync(BrokerConnection connection, BrokerAccountId account, string requestKey, string securityId, decimal quantity, CancellationToken cancellationToken);
+
+        /// <summary>
+        /// Moves cash and shares into and out of an account together: all of them, or, when one is refused, none.  One already
+        /// made with its key is not made again.
+        /// </summary>
+        /// <param name="connection">The customer's connection.</param>
+        /// <param name="account">The account.</param>
+        /// <param name="transfers">The movements.</param>
+        /// <param name="cancellationToken">Cancels the call.</param>
+        /// <returns>The transactions recorded, in the order asked.</returns>
+        Task<IReadOnlyList<BrokerTransaction>> MoveAsync(BrokerConnection connection, BrokerAccountId account, IReadOnlyList<BrokerTransfer> transfers, CancellationToken cancellationToken);
     }
 }

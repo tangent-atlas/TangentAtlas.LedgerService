@@ -144,7 +144,7 @@ namespace AtlasLedger.Tests
                 new RankedCompanyFact("TA500", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 18), 2, "789019", "MSFT", "Microsoft", 300m),
                 new RankedCompanyFact("TA500", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 18), 3, "1045810", "NVDA", "Nvidia", 100m),
             };
-            var set = IndexMemberRule.MembersOf(PortfolioId, index, "PMD", ranked, new HashSet<string> { RestrictedSetRule.KeyOf("Ticker", " msft ") });
+            var set = IndexMemberRule.MembersOf(PortfolioId, index, "PMD", ranked, new HashSet<string> { RestrictedSetRule.KeyOf("Ticker", " msft ") }, []);
             Assert.Equal(["AAPL", "NVDA"], set.Members.Select(member => member.Code));
             Assert.Equal([0.857143m, 0.142857m], set.Members.Select(member => Math.Round(member.Weight, 6)));
             Assert.Equal(SecurityKeys.ForCompany("320193", "PMD"), set.Members[0].AssetId);
@@ -153,6 +153,34 @@ namespace AtlasLedger.Tests
             // The restricted company isn't held, but it has an asset made for it, so it is priced and can be followed.
             Assert.Equal(("MSFT", 0m, SecurityKeys.ForCompany("789019", "PMD")), (set.PassedOver.Single().Code, set.PassedOver[0].Weight, set.PassedOver[0].AssetId));
             Assert.Equal(["AAPL", "MSFT", "NVDA"], CompanyAssetsRule.MissingOf([set], [], []).Select(member => member.Code).Order());
+        }
+
+        [Fact]
+        public void AnIndexHoldsACompanyAsTheListingAPersonAddedAndLeavesOutOneWhoseTickerIsAnotherCompanys()
+        {
+            // December 26: KO typed in by hand kept its ticker, so the company's asset was never made and the index waited for it.
+            var index = new IndexModelFact(new IndexModelDto { ModelId = Guid.NewGuid(), Companies = 2, IndexCode = "TA500", VolatilityTarget = 0.15m });
+            var ranked = new[]
+            {
+                new RankedCompanyFact("TA500", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 18), 1, "21344", "KO", "Coca-Cola", 600m),
+                new RankedCompanyFact("TA500", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 18), 2, "2000", "BBB", "New BBB", 300m),
+                new RankedCompanyFact("TA500", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 18), 3, "1045810", "NVDA", "Nvidia", 200m),
+            };
+            var typed = Guid.CreateVersion7();
+            var old = SecurityKeys.ForCompany("1000", "PMD");
+            var symbols = new[] { Ticker("KO", "PMD", typed), Ticker("BBB", "PMD", old), Ticker("NVDA", "USD", Guid.NewGuid()) };
+
+            var set = IndexMemberRule.MembersOf(PortfolioId, index, "PMD", ranked, new HashSet<string>(), symbols);
+
+            Assert.Equal([("KO", typed, 0.75m), ("NVDA", SecurityKeys.ForCompany("1045810", "PMD"), 0.25m)], set.Members.Select(member => (member.Code, member.AssetId, member.Weight)));
+            Assert.Equal("New BBB", Assert.Single(set.Taken).Name);
+            Assert.Empty(set.PassedOver);
+
+            // Once a company has its own asset, that is the one it is held as, even under a new ticker.
+            var renamed = IndexMemberRule.MembersOf(PortfolioId, index, "PMD", ranked[..1], new HashSet<string>(), [Ticker("KO", "PMD", typed), Ticker("KOLD", "PMD", SecurityKeys.ForCompany("21344", "PMD"))]);
+            Assert.Equal(SecurityKeys.ForCompany("21344", "PMD"), renamed.Members.Single().AssetId);
+
+            static SymbolFact Ticker(string code, string currency, Guid assetId) => new(new SymbolDto { Scheme = SymbolScheme.Ticker, Code = code, Currency = currency, NodeId = assetId });
         }
 
         [Fact]

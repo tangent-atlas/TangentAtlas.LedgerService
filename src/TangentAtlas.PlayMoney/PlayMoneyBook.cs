@@ -548,68 +548,29 @@ namespace TangentAtlas.PlayMoney
         /// <inheritdoc/>
         public Task<BrokerTransaction> MoveCashAsync(BrokerConnection connection, BrokerAccountId account, string requestKey, decimal amount, CancellationToken cancellationToken)
         {
-            CheckRequestKey(requestKey);
             lock (this.gate)
             {
-                var found = this.Find(connection, account);
-                if (found.Requests.TryGetValue(requestKey, out var done))
-                {
-                    return Task.FromResult(done);
-                }
-
-                if (amount == 0)
-                {
-                    throw Refused("The amount must not be zero.");
-                }
-
-                if (amount < 0 && -amount > found.Cash + found.MarginLimit)
-                {
-                    throw Refused(Invariant($"Withdrawing {-amount} but {found.Cash + found.MarginLimit} is available (the cash is {found.Cash})."));
-                }
-
-                var now = this.clock.GetUtcNow();
-                found.Cash += amount;
-                var kind = amount > 0 ? BrokerTransactionKind.Deposit : BrokerTransactionKind.Withdrawal;
-                var transaction = this.NewTransaction(kind, now, null, 0, amount, null, amount > 0 ? "Deposit" : "Withdrawal");
-                this.Record(found, transaction, requestKey);
-                return Answer(found, transaction);
+                return Task.FromResult(this.Move(connection, account, [new BrokerTransfer(requestKey, null, amount)])[0]);
             }
         }
 
         /// <inheritdoc/>
         public Task<BrokerTransaction> MoveSharesAsync(BrokerConnection connection, BrokerAccountId account, string requestKey, string securityId, decimal quantity, CancellationToken cancellationToken)
         {
-            CheckRequestKey(requestKey);
+            ArgumentNullException.ThrowIfNull(securityId);
             lock (this.gate)
             {
-                var found = this.Find(connection, account);
-                if (found.Requests.TryGetValue(requestKey, out var done))
-                {
-                    return Task.FromResult(done);
-                }
+                return Task.FromResult(this.Move(connection, account, [new BrokerTransfer(requestKey, securityId, quantity)])[0]);
+            }
+        }
 
-                if (!this.securities.ContainsKey(securityId))
-                {
-                    throw Refused($"There is no security {securityId}.");
-                }
-
-                if (quantity == 0 || quantity != Math.Truncate(quantity))
-                {
-                    throw Refused("Shares move in whole numbers, not zero.");
-                }
-
-                var held = found.Held(securityId);
-                if (held + quantity < 0)
-                {
-                    throw Refused(Invariant($"Moving out {-quantity} {this.Symbol(securityId)} but {held} are held."));
-                }
-
-                var now = this.clock.GetUtcNow();
-                found.SetPosition(securityId, held + quantity);
-                var kind = quantity > 0 ? BrokerTransactionKind.SharesIn : BrokerTransactionKind.SharesOut;
-                var transaction = this.NewTransaction(kind, now, securityId, quantity, 0, null, Invariant($"{(quantity > 0 ? "Received" : "Delivered")} {Math.Abs(quantity)} {this.Symbol(securityId)}"));
-                this.Record(found, transaction, requestKey);
-                return Answer(found, transaction);
+        /// <inheritdoc/>
+        public Task<IReadOnlyList<BrokerTransaction>> MoveAsync(BrokerConnection connection, BrokerAccountId account, IReadOnlyList<BrokerTransfer> transfers, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(transfers);
+            lock (this.gate)
+            {
+                return Task.FromResult(this.Move(connection, account, transfers));
             }
         }
 
@@ -1062,6 +1023,97 @@ namespace TangentAtlas.PlayMoney
 
             this.newCorporateActions.Add(action);
             return true;
+        }
+
+        /// <summary>Makes movements together: every one is checked before the first is made, so a refusal leaves the account as it was.</summary>
+        private IReadOnlyList<BrokerTransaction> Move(BrokerConnection connection, BrokerAccountId account, IReadOnlyList<BrokerTransfer> transfers)
+        {
+            foreach (var transfer in transfers)
+            {
+                CheckRequestKey(transfer.RequestKey);
+            }
+
+            var found = this.Find(connection, account);
+            var asked = transfers.Where(transfer => !found.Requests.ContainsKey(transfer.RequestKey)).DistinctBy(transfer => transfer.RequestKey, StringComparer.Ordinal).ToList();
+            var refusals = this.RefusalsOf(found, asked);
+            if (refusals.Count > 0)
+            {
+                throw Refused(string.Join(" ", refusals));
+            }
+
+            if (asked.Count > 0)
+            {
+                var now = this.clock.GetUtcNow();
+                foreach (var transfer in asked)
+                {
+                    this.Record(found, this.Make(found, transfer, now), transfer.RequestKey);
+                }
+            }
+
+            IReadOnlyList<BrokerTransaction> made = [.. transfers.Select(transfer => found.Requests[transfer.RequestKey])];
+            return asked.Count > 0 ? Answer(found, made).GetAwaiter().GetResult() : made;
+        }
+
+        /// <summary>Why movements can't be made, each checked as if the ones before it had been; empty when all can.</summary>
+        private List<string> RefusalsOf(Account found, IReadOnlyList<BrokerTransfer> transfers)
+        {
+            var refusals = new List<string>();
+            var cash = found.Cash;
+            var shares = new Dictionary<string, decimal>(StringComparer.Ordinal);
+            foreach (var (_, securityId, quantity) in transfers)
+            {
+                if (securityId is null)
+                {
+                    if (quantity == 0)
+                    {
+                        refusals.Add("The amount must not be zero.");
+                    }
+                    else if (quantity < 0 && -quantity > cash + found.MarginLimit)
+                    {
+                        refusals.Add(Invariant($"Withdrawing {-quantity} but {cash + found.MarginLimit} is available (the cash is {cash})."));
+                    }
+                    else
+                    {
+                        cash += quantity;
+                    }
+
+                    continue;
+                }
+
+                var held = shares.TryGetValue(securityId, out var moved) ? moved : found.Held(securityId);
+                if (!this.securities.ContainsKey(securityId))
+                {
+                    refusals.Add($"{securityId}: Not Found.");
+                }
+                else if (quantity == 0 || quantity != Math.Truncate(quantity))
+                {
+                    refusals.Add($"{this.Symbol(securityId)}: shares move in whole numbers, not zero.");
+                }
+                else if (held + quantity < 0)
+                {
+                    refusals.Add(Invariant($"Moving out {-quantity} {this.Symbol(securityId)} but {held} are held."));
+                }
+                else
+                {
+                    shares[securityId] = held + quantity;
+                }
+            }
+
+            return refusals;
+        }
+
+        private BrokerTransaction Make(Account found, BrokerTransfer transfer, DateTimeOffset now)
+        {
+            if (transfer.SecurityId is not { } securityId)
+            {
+                var amount = transfer.Quantity;
+                found.Cash += amount;
+                return this.NewTransaction(amount > 0 ? BrokerTransactionKind.Deposit : BrokerTransactionKind.Withdrawal, now, null, 0, amount, null, amount > 0 ? "Deposit" : "Withdrawal");
+            }
+
+            var quantity = transfer.Quantity;
+            found.SetPosition(securityId, found.Held(securityId) + quantity);
+            return this.NewTransaction(quantity > 0 ? BrokerTransactionKind.SharesIn : BrokerTransactionKind.SharesOut, now, securityId, quantity, 0, null, Invariant($"{(quantity > 0 ? "Received" : "Delivered")} {Math.Abs(quantity)} {this.Symbol(securityId)}"));
         }
 
         private void Record(Account account, BrokerTransaction transaction, string? requestKey)

@@ -6,6 +6,7 @@ namespace AtlasLedger.Server.Customers
 {
     using System;
     using System.Collections.Generic;
+    using System.Linq;
     using System.Threading;
     using System.Threading.Tasks;
     using AtlasLedger.Model;
@@ -127,16 +128,11 @@ namespace AtlasLedger.Server.Customers
 
                     var account = new BrokerAccountId(decision.AccountNumber!);
                     await accounts.OpenAccountAsync(connection, account, decision.AccountName ?? decision.AccountNumber!, cancellationToken).ConfigureAwait(false);
-                    var requests = new Dictionary<string, Guid>(StringComparer.Ordinal);
-                    foreach (var move in decision.Moves)
-                    {
-                        var made = move.SecurityId is { } securityId
-                            ? await accounts.MoveSharesAsync(connection, account, move.RequestKey, securityId, move.Quantity, cancellationToken).ConfigureAwait(false)
-                            : await accounts.MoveCashAsync(connection, account, move.RequestKey, move.Quantity, cancellationToken).ConfigureAwait(false);
-                        requests[made.TransactionId] = transactionId;
-                    }
 
-                    return requests;
+                    // Together, so a refusal moves nothing.  One at a time, those before the refused one stayed made, and saving
+                    // again doubled them (December 26).
+                    var made = await accounts.MoveAsync(connection, account, decision.Moves, cancellationToken).ConfigureAwait(false);
+                    return made.ToDictionary(transaction => transaction.TransactionId, _ => transactionId, StringComparer.Ordinal);
                 }
                 catch (BrokerException exception) when (exception.Kind == BrokerFailureKind.NeedsSignIn && attempt == 1)
                 {

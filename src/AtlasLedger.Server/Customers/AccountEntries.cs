@@ -12,6 +12,7 @@ namespace AtlasLedger.Server.Customers
     using AtlasLedger.Server.Events;
     using AtlasLedger.Server.Holdings;
     using AtlasLedger.Server.Trading;
+    using TangentAtlas.Brokers;
 
     /// <summary>
     /// Writes what a person enters by hand in a Play Money account: its opening balance, and what it should hold.  The
@@ -78,7 +79,7 @@ namespace AtlasLedger.Server.Customers
                 {
                     return ToBroker(account, hasBroker) is { } refused
                         ? Decided(Refused(request.TransactionId, refused))
-                        : new EntryDecision(null, account.ExternalAccountId, account.Node.DisplayName, [new BrokerMove($"{request.TransactionId:N}/cash", null, request.Amount)]);
+                        : new EntryDecision(null, account.ExternalAccountId, account.Node.DisplayName, [new BrokerTransfer($"{request.TransactionId:N}/cash", null, request.Amount)]);
                 }
 
                 // What a card or a loan owes is held below zero.
@@ -223,7 +224,7 @@ namespace AtlasLedger.Server.Customers
         /// <summary>The transfers that make a broker's account hold what was entered, each keyed on the request so a retry moves it once.</summary>
         private static EntryDecision MovesAtBroker(LedgerPartition partition, Account account, HoldingsChangeRequest request, IReadOnlyList<HoldingQuantity> wanted, Dictionary<Guid, decimal> held, Guid? cashId)
         {
-            var moves = new List<BrokerMove>();
+            var moves = new List<BrokerTransfer>();
             var problems = new List<string>();
             foreach (var holding in wanted.Where(holding => holding.Quantity != held.GetValueOrDefault(holding.AssetId)))
             {
@@ -234,12 +235,12 @@ namespace AtlasLedger.Server.Customers
                 }
 
                 // The two IDs run together: 64 characters, the most the Brokerage keeps (PlayMoneyBook.MaximumRequestKeyLength).
-                moves.Add(new BrokerMove($"{request.TransactionId:N}{holding.AssetId:N}", ticker, holding.Quantity - held.GetValueOrDefault(holding.AssetId)));
+                moves.Add(new BrokerTransfer($"{request.TransactionId:N}{holding.AssetId:N}", ticker, holding.Quantity - held.GetValueOrDefault(holding.AssetId)));
             }
 
             if (request.Cash is { } cash && cash - held.GetValueOrDefault(cashId!.Value) is var moved and not 0m)
             {
-                moves.Add(new BrokerMove($"{request.TransactionId:N}/cash", null, moved));
+                moves.Add(new BrokerTransfer($"{request.TransactionId:N}/cash", null, moved));
             }
 
             if (problems.Count > 0)
@@ -279,8 +280,8 @@ namespace AtlasLedger.Server.Customers
                 }
                 else if (holding.Quantity > 0m && held.GetValueOrDefault(holding.AssetId) == 0m && isListed is not null && !IsOffered(account, asset, isListed))
                 {
-                    // Only what its broker offers can be added (founder, December 15); what it holds already stays, and can be changed.
-                    problems.Add($"{TickerOf(asset) ?? asset.Node.DisplayName} isn't offered by {account.Institution!.Name}.");
+                    // Only what its broker lists can be added; anything else is Not Found (founder, December 15 and 27); what it holds already stays, and can be changed.
+                    problems.Add($"{TickerOf(asset) ?? asset.Node.DisplayName}: Not Found.");
                 }
 
                 if (holding.Quantity < 0m || holding.Quantity > MaximumQuantity || decimal.Round(holding.Quantity, QuantityPlaces) != holding.Quantity)

@@ -1083,7 +1083,7 @@ namespace TangentAtlas.PlayMoney
                 var held = shares.TryGetValue(securityId, out var moved) ? moved : found.Held(securityId);
                 if (!this.securities.ContainsKey(securityId))
                 {
-                    refusals.Add($"There is no security {securityId}.");
+                    refusals.Add($"{securityId}: Not Found.");
                 }
                 else if (quantity == 0 || quantity != Math.Truncate(quantity))
                 {

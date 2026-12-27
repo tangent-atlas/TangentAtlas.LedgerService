@@ -280,8 +280,8 @@ namespace AtlasLedger.Server.Customers
                 }
                 else if (holding.Quantity > 0m && held.GetValueOrDefault(holding.AssetId) == 0m && isListed is not null && !IsOffered(account, asset, isListed))
                 {
-                    // Only what its broker offers can be added (founder, December 15); what it holds already stays, and can be changed.
-                    problems.Add($"{TickerOf(asset) ?? asset.Node.DisplayName} isn't offered by {account.Institution!.Name}.");
+                    // Only what its broker lists can be added; anything else is Not Found (founder, December 15 and 27); what it holds already stays, and can be changed.
+                    problems.Add($"{TickerOf(asset) ?? asset.Node.DisplayName}: Not Found.");
                 }
 
                 if (holding.Quantity < 0m || holding.Quantity > MaximumQuantity || decimal.Round(holding.Quantity, QuantityPlaces) != holding.Quantity)

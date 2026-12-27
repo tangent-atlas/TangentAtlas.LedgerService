@@ -20,5 +20,11 @@ namespace AtlasLedger.Server.Trading
         /// December 24).
         /// </summary>
         public IReadOnlyList<IndexMember> PassedOver { get; init; } = [];
+
+        /// <summary>
+        /// Gets the companies left out because their ticker already names another company in the household; the next in rank
+        /// takes each one's place, and a breach says so.
+        /// </summary>
+        public IReadOnlyList<IndexMember> Taken { get; init; } = [];
     }
 }

@@ -87,6 +87,8 @@ namespace TangentAtlas.PlayMoney.Service
                 WireOut.Of(await book.MoveCashAsync(Caller(http), new BrokerAccountId(number), request.RequestKey, request.Amount, token)));
             play.MapPost("accounts/{number}/shares", async (string number, WireSharesRequest request, HttpContext http, PlayMoneyBook book, CancellationToken token) =>
                 WireOut.Of(await book.MoveSharesAsync(Caller(http), new BrokerAccountId(number), request.RequestKey, request.SecurityId, request.Quantity, token)));
+            play.MapPost("accounts/{number}/transfers", async (string number, List<WireTransfer> transfers, HttpContext http, PlayMoneyBook book, CancellationToken token) =>
+                (await book.MoveAsync(Caller(http), new BrokerAccountId(number), transfers.Select(transfer => new BrokerTransfer(transfer.RequestKey, transfer.SecurityId, transfer.Quantity)).ToList(), token)).Select(WireOut.Of).ToList());
         }
 
         /// <summary>Reads the caller's connection from "Authorization: Bearer {customerId}:{token}".</summary>

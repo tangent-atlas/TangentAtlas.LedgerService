@@ -30,6 +30,19 @@ namespace TangentAtlas.Brokers.Tests
         }
 
         [Fact]
+        public async Task ARefusedMovementLeavesTheOnesAskedWithItUnmadeOverHttpToo()
+        {
+            await using var fixture = new PlayMoneyHttpFixture();
+            var before = await fixture.Broker.GetAccountStateAsync(fixture.Connection, fixture.Account, Token);
+
+            var refusal = await Assert.ThrowsAsync<BrokerException>(() => fixture.Adapter.MoveAsync(fixture.Connection, fixture.Account, [new("cash", null, 100m), new("shares", fixture.Other.Id, 0.5m)], Token));
+            var made = await fixture.Adapter.MoveAsync(fixture.Connection, fixture.Account, [new("cash", null, 100m), new("shares", fixture.Other.Id, 1m)], Token);
+            var after = await fixture.Broker.GetAccountStateAsync(fixture.Connection, fixture.Account, Token);
+
+            Assert.Equal((BrokerFailureKind.Refused, 2, before.Cash + 100m), (refusal.Kind, made.Count, after.Cash));
+        }
+
+        [Fact]
         public async Task HealthAndVersionAnswerWithoutAConnection()
         {
             // App Service checks /health; the release waits until /version names the commit it deployed.

@@ -92,6 +92,15 @@ namespace TangentAtlas.Brokers.PlayMoney
         }
 
         /// <inheritdoc/>
+        public async Task<IReadOnlyList<BrokerTransaction>> MoveAsync(BrokerConnection connection, BrokerAccountId account, IReadOnlyList<BrokerTransfer> transfers, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(transfers);
+            var body = transfers.Select(transfer => new WireTransfer(transfer.RequestKey, transfer.SecurityId, transfer.Quantity)).ToList();
+            var wire = await this.SendAsync<List<WireTransaction>>(HttpMethod.Post, Path(account, "transfers", "play/"), connection, body, cancellationToken).ConfigureAwait(false);
+            return wire.Select(WireMap.Of).ToList();
+        }
+
+        /// <inheritdoc/>
         public async Task<IReadOnlyList<BrokerAccount>> GetAccountsAsync(BrokerConnection connection, CancellationToken cancellationToken)
         {
             var wire = await this.SendAsync<List<WireAccount>>(HttpMethod.Get, "v1/accounts", connection, null, cancellationToken).ConfigureAwait(false);

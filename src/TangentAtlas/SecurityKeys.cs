@@ -29,6 +29,11 @@ namespace AtlasLedger.Model
             return Named("Company", cik.Trim().TrimStart('0'), currency.Trim().ToUpperInvariant());
         }
 
+        /// <summary>Whether a key was made here, from what its record is, rather than drawn for a record a person added.</summary>
+        /// <param name="key">The key.</param>
+        /// <returns>Whether it was.</returns>
+        public static bool IsNamed(Guid key) => key.Version == 5;
+
         /// <summary>A key from the parts of a record's identity.</summary>
         /// <param name="parts">The parts, in order; each is written as text.</param>
         /// <returns>The key.</returns>

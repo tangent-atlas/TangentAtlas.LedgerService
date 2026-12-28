@@ -28,6 +28,7 @@ namespace AtlasLedger.Server.Trading
             TargetWeight target = default!;
             TradingAccount trading = default!;
             PoolValue pool = default!;
+            Reach reach = default!;
             AssetFact asset = default!;
             EffectivePrice price = default!;
             IEnumerable<PoolMember> members = default!;
@@ -40,13 +41,14 @@ namespace AtlasLedger.Server.Trading
                 .Query(() => target, query => query.Match<TargetSet>().SelectMany(set => set.Targets))
                 .Match(() => trading, candidate => candidate.PortfolioId == target.PortfolioId, candidate => candidate.Currency == target.Currency)
                 .Match(() => pool, candidate => candidate.PortfolioId == target.PortfolioId, candidate => candidate.Currency == target.Currency)
+                .Match(() => reach, candidate => candidate.PortfolioId == target.PortfolioId, candidate => candidate.Currency == target.Currency)
                 .Match(() => asset, candidate => candidate.AssetId == target.AssetId)
                 .Match(() => price, candidate => candidate.AssetId == target.AssetId, candidate => candidate.Source == PriceSource.Market)
                 .Query(() => members, query => query.Match<PoolMember>(member => member.PortfolioId == target.PortfolioId).Collect())
                 .Query(() => positions, query => query.Match<PositionState>(position => position.AssetId == target.AssetId).Collect())
                 .Query(() => orders, query => query.Match<OrderState>(order => order.Legs.Any(leg => leg.AssetId == target.AssetId)).Collect())
                 .Query(() => failed, query => query.Match<TradeAllocationFact>(stored => stored.PortfolioId == target.PortfolioId, stored => stored.AssetId == target.AssetId, stored => stored.Status == TradeAllocationStatus.Failed).Collect())
-                .Let(() => balance, () => Balancing.Of(target, trading, pool.Value, price.Price * asset.QuantityFactor * asset.PriceFactor, positions.Where(position => members.Any(member => member.AccountId == position.AccountId)), orders, failed.Sum(PortfolioRuns.RemainingOf)))
+                .Let(() => balance, () => Balancing.Of(target, trading, pool.Value, price.Price * asset.QuantityFactor * asset.PriceFactor, positions.Where(position => members.Any(member => member.AccountId == position.AccountId)), orders, failed.Sum(PortfolioRuns.RemainingOf), reach))
                 .Having(() => balance != null);
 
             this.Then()

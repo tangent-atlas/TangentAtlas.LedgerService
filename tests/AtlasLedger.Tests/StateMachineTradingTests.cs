@@ -214,8 +214,8 @@ namespace AtlasLedger.Tests
         public async Task AReadOnlyAccountCountsInThePoolAndASaleItPutsOutOfReachIsABreach()
         {
             // A read-only IRA holds $1,000,000 and 20,000 BBB: the dollar pool is about $4,000,000.  BBB's target is a fifth of
-            // it, so about 12,000 BBB should be sold, but the trading account holds none: a breach.  AAA is bought to its
-            // target from the whole pool, more than the trading account's cash: there is no special logic for cash.
+            // it, so about 12,000 BBB should be sold, but the trading account holds none: a breach.  AAA's target
+            // is more of the whole pool than the trading account's cash covers, so it is bought as far as that cash goes.
             var cancellationToken = TestContext.Current.CancellationToken;
             await using var server = Priced(Allocating);
             await server.InitializeAsync();
@@ -251,7 +251,7 @@ namespace AtlasLedger.Tests
 
             var allocation = Assert.Single((await tool.GetOrdersAsync(tenantId, cancellationToken)).Allocations);
             Assert.Equal((Joe10Account.AccountId, Joe10Account.AssetIdOf("AAA"), OrderSide.Buy), (allocation.AccountId, allocation.AssetId, allocation.Side));
-            Assert.InRange(allocation.Value, 1_100_000m, 1_300_000m);
+            Assert.InRange(allocation.Value, 990_000m, 1_000_000m);
         }
 
         [Fact]
@@ -619,6 +619,32 @@ namespace AtlasLedger.Tests
                 found => found is not null);
             Assert.Equal(Joe10Account.PortfolioId, alert!.NodeId);
             Assert.Empty((await tool.GetOrdersAsync(tenantId, cancellationToken)).Allocations);
+        }
+
+        [Fact]
+        public async Task CashInAnotherAccountIsCountedButNeverSpent()
+        {
+            var cancellationToken = TestContext.Current.CancellationToken;
+            var brokerage = Brokerage("AAA", "BBB");
+            await using var server = InTheWindow(Trading, brokerage);
+            await server.InitializeAsync();
+            var tool = new LedgerApiClient(server.HttpClient, DevelopmentCallers.Tool);
+            var tenantId = Guid.NewGuid();
+            var state = OrderRoutingTests.ReadState();
+            await tool.ApplyAsync(tenantId, Joe10Account.Reference(state), cancellationToken);
+            await brokerage.OpenAsync(tenantId, Joe10Account.ExternalAccountNumber, 1_000_000m);
+            await OrderRoutingTests.FundedAsync(tool, tenantId, 1_000_000m, cancellationToken);
+
+            // Half of the pool is to be invested, and $1,500,000 of its $2,500,000 is at Schwab, which isn't traded: the half is
+            // $1,250,000 and the primary has $1,000,000.  Both purchases fill, in the model's mix, and its cash stays above zero.
+            var schwab = await AddSchwabAsync(tool, tenantId, 1_500_000m, cancellationToken);
+            await OrderRoutingTests.WaitForAsync(() => tool.GetHoldingsAsync(tenantId, cancellationToken), found => found.Holdings.Any(holding => holding.AccountId == schwab));
+            await tool.ApplyAsync(tenantId, Joe10Account.Weights(state), cancellationToken);
+            await OrderRoutingTests.WaitForAsync(() => tool.GetOrdersAsync(tenantId, cancellationToken), found => found.Orders.Count == 2 && found.Orders.All(order => order.Status == "Filled"));
+            var holdings = await OrderRoutingTests.WaitForAsync(() => tool.GetHoldingsAsync(tenantId, cancellationToken), found => found.Holdings.Count(holding => holding.AccountId == Joe10Account.AccountId && holding.AssetType != AssetType.Cash && holding.Quantity > 0m) == 2);
+            Assert.InRange(holdings.Holdings.Where(holding => holding.AssetType == AssetType.Equity).Sum(holding => holding.MarketValue!.Value), 980_000m, 1_000_000m);
+            Assert.InRange(holdings.Holdings.Single(holding => holding.AccountId == Joe10Account.AccountId && holding.AssetType == AssetType.Cash).Quantity, 0m, 20_000m);
+            Assert.DoesNotContain(await tool.ListAsync<AlertDto>(tenantId, "Alert", cancellationToken), alert => alert.Rule.StartsWith(BreachRules.TradeFailed, StringComparison.Ordinal));
         }
 
         private static ServerFixture InTheWindow(string[] args) => ServerFixture.With(args, services => services.AddSingleton<TimeProvider>(new TradingWindowClock()));

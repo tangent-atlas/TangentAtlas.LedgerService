@@ -347,6 +347,37 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public void TheTradingAccountNeverSpendsCashAnotherAccountHolds()
+        {
+            // Stress Weights A, December 28: $1,000,000 in the trading account and $200,000 beside it, 92.66% of $1,200,000 to
+            // invest.  All three targets give way by the same share, to what the $1,000,000 pays for.
+            var bbb = Guid.NewGuid();
+            var ccc = Guid.NewGuid();
+            TargetWeight Target(Guid assetId, decimal fraction, bool isReserve = false) => new(PortfolioId, assetId, "USD", fraction, 0.005m, isReserve);
+            PositionValue Value(Guid accountId, Guid assetId, decimal value) => new(accountId, assetId, "USD", value, value);
+            var cash = new HashSet<Guid> { Dollars };
+            var set = new TargetSet(PortfolioId, "USD", [Target(Aaa, 0.6m), Target(bbb, 0.2266m), Target(ccc, 0.1m)]);
+            var reach = Reach.Of(set, Trading, 1_200_000m, [Value(AccountId, Dollars, 1_000_000m), Value(OtherAccountId, Dollars, 200_000m)], cash);
+            Assert.Equal(1_000_000m / 1_200_000m / 0.9266m, reach.Share, 10);
+            var bought = set.Targets.Select(target => Balancing.Of(target, Trading, 1_200_000m, 100m, [], [], reach: reach)!.Quantity * 100m).ToArray();
+            Assert.InRange(bought.Sum(), 990_000m, 1_000_000m);
+            Assert.InRange(bought[0] / bought[2], 5.98m, 6.02m);
+
+            // The model's own cash covers what is out of reach: the targets stand.
+            Assert.Equal(1m, Reach.Of(set, Trading, 1_050_000m, [Value(AccountId, Dollars, 1_000_000m), Value(OtherAccountId, Dollars, 50_000m)], cash).Share);
+
+            // Half the pool is AAA in the other account, already at its target: only BBB gives way, and AAA is left where it is.
+            set = new TargetSet(PortfolioId, "USD", [Target(Aaa, 0.5m), Target(bbb, 0.5m)]);
+            reach = Reach.Of(set, Trading, 1_000_000m, [Value(AccountId, Dollars, 300_000m), Value(OtherAccountId, Dollars, 200_000m), Value(OtherAccountId, Aaa, 500_000m)], cash);
+            Assert.Equal((0.5m, 0.3m), (reach.Limit(set.Targets[0], 0.5m).Fraction, reach.Limit(set.Targets[1], 0m).Fraction));
+
+            // The reserve asset stands in for cash, so it gives way before the stocks do.
+            set = new TargetSet(PortfolioId, "USD", [Target(Aaa, 0.7m), Target(bbb, 0.3m, isReserve: true)]);
+            reach = Reach.Of(set, Trading, 1_000_000m, [Value(AccountId, Dollars, 800_000m), Value(OtherAccountId, Dollars, 200_000m)], cash);
+            Assert.Equal((0.7m, 0.1m), (reach.Limit(set.Targets[0], 0m).Fraction, reach.Limit(set.Targets[1], 0m).Fraction));
+        }
+
+        [Fact]
         public void ASaleNeverExceedsWhatTheTradingAccountHolds()
         {
             // Zero target; 100 held in the trading account and 400 in an account the model doesn't trade.

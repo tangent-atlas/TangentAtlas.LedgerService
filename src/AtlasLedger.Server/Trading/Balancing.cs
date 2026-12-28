@@ -14,7 +14,7 @@ namespace AtlasLedger.Server.Trading
     /// <summary>
     /// The balancing rule's arithmetic (state-machine design §4): the target in whole shares, rounded to the nearest share
     /// with ties to the even share, less what the pool holds.  A sale never exceeds what the trading account holds; the rest
-    /// is a breach.  There is no special logic for cash.
+    /// is a breach.  A target is only as large as the trading account can pay for (<see cref="Reach"/>).
     /// </summary>
     public static class Balancing
     {
@@ -27,8 +27,9 @@ namespace AtlasLedger.Server.Trading
         /// <param name="orders">The tenant's orders.</param>
         /// <param name="heldBack">What failed trades not yet cleared still stand for in the asset, signed (state-machine design
         /// §15): counted as placed, so the asset isn't traded again until the person clears them.</param>
+        /// <param name="reach">How much of the pool's targets the trading account can pay for; null for all of them.</param>
         /// <returns>The balance; null when the asset can't be valued.</returns>
-        public static Balance? Of(TargetWeight target, TradingAccount trading, decimal poolValue, decimal unit, IEnumerable<PositionState> positions, IEnumerable<OrderState> orders, decimal heldBack = 0m)
+        public static Balance? Of(TargetWeight target, TradingAccount trading, decimal poolValue, decimal unit, IEnumerable<PositionState> positions, IEnumerable<OrderState> orders, decimal heldBack = 0m, Reach? reach = null)
         {
             ArgumentNullException.ThrowIfNull(target);
             ArgumentNullException.ThrowIfNull(trading);
@@ -42,7 +43,8 @@ namespace AtlasLedger.Server.Trading
             var positionList = positions.Where(position => position.AssetId == target.AssetId).ToArray();
             var held = positionList.Sum(position => position.Quantity);
             var tradingHeld = positionList.Where(position => position.AccountId == trading.AccountId).Sum(position => position.Quantity);
-            var quantity = WholeShares.Trade((target.Fraction * poolValue / unit) - held, held, target.Cushion ?? target.Band);
+            var fraction = reach is null || poolValue == 0m ? target.Fraction : reach.Limit(target, Math.Max(0m, held - tradingHeld) * unit / poolValue).Fraction;
+            var quantity = WholeShares.Trade((fraction * poolValue / unit) - held, held, target.Cushion ?? target.Band);
             var targetShares = held + quantity;
             var unreachable = 0m;
             if (quantity < 0m && -quantity > Math.Max(0m, tradingHeld))

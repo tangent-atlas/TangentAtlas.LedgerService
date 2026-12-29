@@ -194,7 +194,7 @@ namespace AtlasLedger.Server.Community
                         this.days[entry.ProfileId] = posted = [];
                     }
 
-                    foreach (var day in newDays.Where(day => LeaderboardRules.Writes(day, posted.ContainsKey(day.Date), board)))
+                    foreach (var day in newDays.Where(day => LeaderboardRules.Writes(day, posted.GetValueOrDefault(day.Date), board)))
                     {
                         posted[day.Date] = day;
                     }

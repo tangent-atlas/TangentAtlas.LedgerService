@@ -9,6 +9,7 @@ namespace AtlasLedger.Server.Community
     using System.Linq;
     using AtlasLedger.Model;
     using AtlasLedger.Server.Accounting;
+    using AtlasLedger.Server.Market;
 
     /// <summary>
     /// When a board is due, which days count, and who is where on it, apart from how any of it is kept.  A score is exactly what
@@ -53,16 +54,20 @@ namespace AtlasLedger.Server.Community
                 .Select(day => new EntryDay(day.Date, day.Return!.Value, day.RiskFreeReturn!.Value))
                 .ToArray();
 
-        /// <summary>Whether a day is written: a new one is, and one already there is replaced only on the board being posted.</summary>
+        /// <summary>
+        /// Whether a day is written: a new one is, and one already there is replaced when its figures have changed while the
+        /// vendor may still correct its closes (<see cref="StoredMarketHistorySource.RecentCloseDays"/>, the days the ledger asks
+        /// for again).  After that it is settled.
+        /// </summary>
         /// <param name="day">The day.</param>
-        /// <param name="isPosted">Whether it is there already.</param>
-        /// <param name="board">The board being posted, which isn't final yet.</param>
+        /// <param name="posted">The day as it is there already; null if it isn't.</param>
+        /// <param name="board">The board being posted.</param>
         /// <returns>True to write it.</returns>
-        public static bool Writes(EntryDay day, bool isPosted, BoardDay board)
+        public static bool Writes(EntryDay day, EntryDay? posted, BoardDay board)
         {
             ArgumentNullException.ThrowIfNull(day);
             ArgumentNullException.ThrowIfNull(board);
-            return !isPosted || day.Date == board.Date;
+            return posted == null || (day != posted && day.Date >= board.Date.AddDays(-StoredMarketHistorySource.RecentCloseDays));
         }
 
         /// <summary>Scores an entry from its posted days, with the formula its own page uses.</summary>

@@ -250,8 +250,8 @@ namespace AtlasLedger.Server.Community
                     var posted = await ReadDaysAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
                     foreach (var (entry, days) in entries)
                     {
-                        var there = posted[entry.ProfileId].Select(day => day.Date).ToHashSet();
-                        var writes = days.Where(day => LeaderboardRules.Writes(day, there.Contains(day.Date), board)).ToArray();
+                        var there = posted[entry.ProfileId].ToDictionary(day => day.Date);
+                        var writes = days.Where(day => LeaderboardRules.Writes(day, there.GetValueOrDefault(day.Date), board)).ToArray();
                         if (writes.Length == 0 || !await IsUnchangedAsync(entry).ConfigureAwait(false))
                         {
                             continue;

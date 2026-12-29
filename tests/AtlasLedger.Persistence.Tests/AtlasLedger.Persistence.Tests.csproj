@@ -19,6 +19,8 @@
     <ProjectReference Include="..\..\src\AtlasLedger.Server\AtlasLedger.Server.csproj" Aliases="server" />
     <ProjectReference Include="..\..\src\AtlasLedger.Client\AtlasLedger.Client.csproj" Aliases="client" />
     <ProjectReference Include="..\..\src\AtlasLedger.Schema\AtlasLedger.Schema.csproj" />
+    <ProjectReference Include="..\..\src\TangentAtlas.PlayMoney.Service\TangentAtlas.PlayMoney.Service.csproj" Aliases="playmoney" />
+    <ProjectReference Include="..\..\tools\AtlasLedger.LoadTest\AtlasLedger.LoadTest.csproj" Aliases="tool" />
   </ItemGroup>
 
   <ItemGroup>

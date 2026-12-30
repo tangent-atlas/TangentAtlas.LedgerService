@@ -27,7 +27,7 @@ namespace AtlasLedger.Tests
 
     /// <summary>
     /// The leaderboard's scores: only what was published, only from the first close after, exactly what the formula says, and
-    /// settled once the morning's run has been over it.
+    /// settled once the vendor no longer corrects its closes.
     /// </summary>
     public sealed class LeaderboardTests : IClassFixture<ServerFixture>
     {
@@ -88,6 +88,18 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
+        public void ADayTakesACorrectedReturnForTenDaysAndIsThenSettled()
+        {
+            var (posted, corrected) = (new EntryDay(Monday, 0.01m, RiskFree), new EntryDay(Monday, 0.02m, RiskFree));
+            bool Writes(EntryDay day, EntryDay? there, int daysAfter) => LeaderboardRules.Writes(day, there, new BoardDay(Monday.AddDays(daysAfter), false));
+            Assert.True(Writes(corrected, posted, 0));
+            Assert.True(Writes(corrected, posted, 10));
+            Assert.False(Writes(corrected, posted, 11));
+            Assert.False(Writes(posted, posted with { }, 0));   // nothing changed
+            Assert.True(Writes(posted, null, 30));
+        }
+
+        [Fact]
         public void EqualScoresShareAPlaceAndNoScoreHasNone()
         {
             var rows = LeaderboardRules.Rank([Standing("Ann", 1m, 3m), Standing("Bob", 2m, 1m), Standing("Cat", null, null), Standing("Dan", 1m, null), Standing("Eve", -1m, 2m)]);
@@ -97,7 +109,7 @@ namespace AtlasLedger.Tests
         }
 
         [Fact]
-        public async Task OnlyPublishedPortfoliosAreScoredAndADaySettlesInTheMorning()
+        public async Task OnlyPublishedPortfoliosAreScoredAndACorrectedDayIsPostedAgain()
         {
             var (ann, bob, cat) = (new PersonIdentity(Issuer, "ann"), new PersonIdentity(Issuer, "bob"), new PersonIdentity(Issuer, "cat"));
             var (home, other) = (Guid.NewGuid(), Guid.NewGuid());
@@ -138,19 +150,19 @@ namespace AtlasLedger.Tests
             Assert.Equal("12-09 False: Blue Fox 1 0.0302 2, Red Fox 2 0.0403 2", await BoardAsync());
             Assert.False(await service.PostAsync(Token));
 
-            // In the morning a late close changes Wednesday; Tuesday was settled when it was Tuesday's board, or first posted.
-            Rules(0.5m, 0.99m, 0.02m);
+            // In the morning a late close changes Wednesday, and a corrected one Tuesday.
+            Rules(0.5m, 0.02m, 0.01m);
             clock.Now = At("2026-12-10 09:00");
             Assert.True(await service.PostAsync(Token));
             Assert.Equal("12-09 True: Blue Fox 1 0.0302 2, Red Fox 1 0.0302 2", await BoardAsync());
 
-            // Nothing changes it after that, not even a server that has just started; the next evening only adds its day.
-            Rules(0.5m, 0.99m, 0.99m, 0.01m);
+            // The board is final, even for a server that has just started; the next evening's has its day and Wednesday corrected.
+            Rules(0.5m, 0.02m, 0.02m, 0m);
             var restarted = NewService();
             Assert.False(await restarted.PostAsync(Token));
             clock.Now = At("2026-12-10 20:00");
             Assert.True(await service.PostAsync(Token));
-            Assert.Equal("12-10 False: Blue Fox 1 0.0405 3, Red Fox 1 0.0405 3", await BoardAsync());
+            Assert.Equal("12-10 False: Blue Fox 1 0.0405 3, Red Fox 2 0.0404 3", await BoardAsync());
 
             // The portfolio is closed: its entry comes down, and the board has no gap.
             var tool = new LedgerApiClient(this.server.HttpClient, DevelopmentCallers.Tool);
@@ -160,7 +172,7 @@ namespace AtlasLedger.Tests
             clock.Now = At("2026-12-11 09:00");
             Assert.True(await service.PostAsync(Token));
             Assert.Null(await store.FindEntryAsync(bob, Token));
-            Assert.Equal("12-10 True: Red Fox 1 0.0405 3", await BoardAsync());
+            Assert.Equal("12-10 True: Red Fox 1 0.0404 3", await BoardAsync());
         }
 
         private static DateTimeOffset At(string newYork)

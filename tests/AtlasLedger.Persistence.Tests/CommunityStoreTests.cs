@@ -124,17 +124,18 @@ namespace AtlasLedger.Persistence.Tests
             var start = new DateOnly(2026, 12, 23);
             EntryDay Day(int after, decimal value) => new(start.AddDays(after), value, 0.0001234567m);
 
-            // A week and a day of boards: the first, provisional and then final, and one to compare with it.
+            // A week and a day of boards: the first, provisional and then final, and one to compare with it.  A day already there
+            // takes a corrected return, on a later board too, but a final board itself is never posted again.
             await store.PostBoardAsync(new BoardDay(start.AddDays(1), false), [(ann, [Day(0, 0.01m), Day(1, 0.5m)]), (bob, [Day(0, 0.02m), Day(1, 0.021m)])], [], Now, Token);
-            await store.PostBoardAsync(new BoardDay(start.AddDays(1), true), [(ann, [Day(0, 0.7m), Day(1, 0.02m)]), (bob, [])], [], Now, Token);
+            await store.PostBoardAsync(new BoardDay(start.AddDays(1), true), [(ann, [Day(0, 0.03m), Day(1, 0.02m)]), (bob, [])], [], Now, Token);
             await store.PostBoardAsync(new BoardDay(start.AddDays(1), true), [(ann, [Day(1, 0.9m)])], [], Now, Token);
             Assert.Equal(new BoardDay(start.AddDays(1), true), await store.FindLatestBoardAsync(Token));
-            await store.PostBoardAsync(new BoardDay(start.AddDays(8), false), [(ann, [Day(1, 0.8m), Day(8, 0.0123456789m)]), (bob, [])], [], Now, Token);
+            await store.PostBoardAsync(new BoardDay(start.AddDays(8), false), [(ann, [Day(1, 0.04m), Day(8, 0.0123456789m)]), (bob, [])], [], Now, Token);
 
             var (board, standings) = await store.ReadBoardAsync(Token);
             Assert.Equal(new BoardDay(start.AddDays(8), false), board);
-            var measured = LeaderboardRules.Score([Day(0, 0.01m), Day(1, 0.02m), Day(8, 0.0123456789m)]);
-            var before = LeaderboardRules.Score([Day(0, 0.01m), Day(1, 0.02m)]);
+            var measured = LeaderboardRules.Score([Day(0, 0.03m), Day(1, 0.04m), Day(8, 0.0123456789m)]);
+            var before = LeaderboardRules.Score([Day(0, 0.03m), Day(1, 0.02m)]);
             var anns = standings.Single(standing => standing.Profile.DisplayName == "Ann");
             Assert.Equal((measured.Returns, measured.TotalReturn, measured.Volatility, measured.SharpeRatio, measured.MaximumDrawdown, before.SharpeRatio), (anns.Figures.Returns, anns.Figures.TotalReturn, anns.Figures.Volatility, anns.Figures.SharpeRatio, anns.Figures.MaximumDrawdown, anns.ScoreBefore));
 

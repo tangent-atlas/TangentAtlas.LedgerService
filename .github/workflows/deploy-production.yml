@@ -58,6 +58,11 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     environment: production
+    # Sign in to the database with the Azure CLI session below, and nothing else.  Left to itself, Active Directory Default
+    # tries a managed identity first, and with Azure.Core 1.60 (which the server gets through Azure.Storage.Blobs) a runner
+    # whose metadata service answers 401 ends the search there: December 26 and 29, "Prepare the database" failed this way.
+    env:
+      AZURE_TOKEN_CREDENTIALS: AzureCliCredential
     steps:
       - uses: actions/checkout@v7
 

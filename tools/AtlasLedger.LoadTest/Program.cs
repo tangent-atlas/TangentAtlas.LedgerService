@@ -32,8 +32,10 @@ switch (command)
         return await ClearDatabaseAsync();
     case "clear-playmoney":
         return await ClearPlayMoneyAsync();
+    case "purge-closed":
+        return await PurgeClosedAsync();
     default:
-        Console.Error.WriteLine("ledger-load vendor [--port 5199] | clear-database [--connection CS] [--server URL] [--tenant ID]... [--all] [--dry-run] | clear-playmoney --connection CS --server URL [--tenant ID]... [--all] [--dry-run] | load --server URL --from I --to J [--years 3] [--trades-per-week 3] | measure --server URL --tenants N [--clients 1] [--seconds 60] [--pid P] [--label L] [--out FILE]");
+        Console.Error.WriteLine("ledger-load vendor [--port 5199] | clear-database [--connection CS] [--server URL] [--tenant ID]... [--all] [--dry-run] | clear-playmoney --connection CS --server URL [--tenant ID]... [--all] [--dry-run] | purge-closed --tenant ID --connection CS [--playmoney CS] [--asset ID]... --server URL [--playmoney-server URL] [--dry-run] | load --server URL --from I --to J [--years 3] [--trades-per-week 3] | measure --server URL --tenants N [--clients 1] [--seconds 60] [--pid P] [--label L] [--out FILE]");
         return 2;
 }
 
@@ -115,6 +117,41 @@ async Task<int> ClearPlayMoneyAsync()
     catch (Exception exception) when (exception is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or FormatException)
     {
         Console.Error.WriteLine($"Clearing the Brokerage's customers failed (nothing was deleted): {exception.Message}");
+        return 1;
+    }
+}
+
+// Purges what one tenant has closed (portfolios, accounts, charts, and all their history) from the databases of a stopped
+// ledger and Brokerage; --asset, any number, for stocks or funds added by hand that go with it.
+async Task<int> PurgeClosedAsync()
+{
+    var dryRun = args.Contains("--dry-run");
+    var (connection, playMoney) = (Option("connection", string.Empty), Option("playmoney", string.Empty));
+    var servers = new[] { Option("server", string.Empty), Option("playmoney-server", string.Empty) };
+    if (connection.Length == 0 || !Guid.TryParse(Option("tenant", string.Empty), out var tenant) || (!dryRun && (servers[0].Length == 0 || (playMoney.Length > 0 && servers[1].Length == 0))))
+    {
+        Console.Error.WriteLine("purge-closed needs --tenant, --connection and, to delete, --server (and --playmoney-server with --playmoney): neither may answer.");
+        return 2;
+    }
+
+    foreach (var server in dryRun ? [] : servers.Where(server => server.Length > 0))
+    {
+        if (await LoadTestDatabase.IsServerRunningAsync(server))
+        {
+            Console.Error.WriteLine($"A ledger answers at {server}: stop it first (it holds everything in memory, and would go on serving what is deleted).");
+            return 1;
+        }
+    }
+
+    try
+    {
+        var assets = args.Select((value, index) => (value, index)).Where(item => item.value == "--asset" && item.index + 1 < args.Length).Select(item => Guid.Parse(args[item.index + 1])).ToHashSet();
+        await ClosedItems.PurgeAsync(connection, playMoney.Length > 0 ? playMoney : null, tenant, assets, dryRun, Console.Out);
+        return 0;
+    }
+    catch (Exception exception) when (exception is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or FormatException)
+    {
+        Console.Error.WriteLine($"Purging what is closed failed: {exception.Message}  The ledger's database is unchanged.");
         return 1;
     }
 }

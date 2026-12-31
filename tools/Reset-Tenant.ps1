@@ -46,6 +46,15 @@
     Leave the tenants' customers at the Play Money Brokerage (in production, the ledger alone is stopped; on this
     computer, the Brokerage may go on running).
 
+.PARAMETER ClosedOnly
+    Leave the tenant as it is and purge only what it has closed: a delete on the website closes a portfolio, account or
+    chart, and its rows and events stay.  This deletes them, the models no remaining portfolio uses, and the closed
+    accounts at the Play Money Brokerage.  Name one tenant with -TenantId.  If anything that stays names something that
+    would go, nothing is deleted from the ledger.
+
+.PARAMETER AssetId
+    With -ClosedOnly: stocks or funds added by hand to delete as well.
+
 .PARAMETER DryRun
     Count what would be deleted, table by table; delete nothing, stop nothing.
 
@@ -74,11 +83,17 @@
     .\tools\Reset-Tenant.ps1 -Production -TenantId a884ae73-759d-8d79-8f3e-a54550f8a187
     .\tools\New-ForwardTest.ps1 -Start 2026-12-31 -Production
     Empties the forward test's stats tenant and loads its household again.
+
+.EXAMPLE
+    .\tools\Reset-Tenant.ps1 -Production -ClosedOnly -TenantId 217f5407-bcb3-512c-ac2a-90b6182c9eeb -DryRun
+    Lists what a household has closed, and counts the rows a purge would delete.
 #>
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
 param(
     [guid[]]$TenantId = @('4a6f6531-3020-7061-7065-720000000001'),
     [switch]$All,
+    [switch]$ClosedOnly,
+    [guid[]]$AssetId = @(),
     [switch]$DryRun,
     [switch]$KeepPlayMoney,
     [string]$Connection = 'Server=localhost;Database=AtlasLedger;Trusted_Connection=True;TrustServerCertificate=True',
@@ -88,6 +103,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($ClosedOnly -and ($All -or -not $PSBoundParameters.ContainsKey('TenantId') -or $TenantId.Count -ne 1)) { throw '-ClosedOnly purges one tenant: name it with -TenantId.' }
+if ($AssetId -and -not $ClosedOnly) { throw '-AssetId goes with -ClosedOnly.' }
 $repository = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $repository 'tools/AtlasLedger.LoadTest'
 if (-not $NoBuild) {
@@ -96,7 +113,7 @@ if (-not $NoBuild) {
 }
 $tool = Join-Path $project 'bin/Release/net11.0/ledger-load.dll'
 $tenantArguments = if ($All) { @('--all') } else { @($TenantId | ForEach-Object { '--tenant', "$_" }) }
-$which = if ($All) { 'EVERY tenant' } else { "tenant(s) $($TenantId -join ', ')" }
+$which = if ($ClosedOnly) { "only what tenant $TenantId has closed" } elseif ($All) { 'EVERY tenant' } else { "tenant(s) $($TenantId -join ', ')" }
 
 # What loads each emptied tenant again, for the closing hint: the forward test's household (New-ForwardTest.ps1), the Joe 10
 # (Set-Joe10.ps1), or whatever else was in it.
@@ -118,17 +135,24 @@ function Get-ReloadHint {
 function Invoke-Delete {
     param([Parameter(Mandatory)][string]$ConnectionString, [string]$Server, [switch]$Count)
     $arguments = @('clear-database', '--connection', $ConnectionString) + $tenantArguments
+    if ($ClosedOnly) {
+        # Both databases at once: the Brokerage's accounts are found by the numbers the ledger keeps.
+        $arguments = @('purge-closed', '--connection', $ConnectionString) + $tenantArguments + @($AssetId | ForEach-Object { '--asset', "$_" })
+        if ($playMoney) { $arguments += @('--playmoney', $playMoney.Connection, '--playmoney-server', $playMoney.Server) }
+        if (-not $Server) { $Server = 'http://127.0.0.1:5180' }
+    }
     if ($Server) { $arguments += @('--server', $Server) }
     if ($DryRun -or $Count) { $arguments += '--dry-run' }
     # Captured, both streams, and shown here: some terminals drop or reorder a child program's output.
     $said = @(& dotnet $tool @arguments 2>&1 | ForEach-Object { "$_" })
     $exitCode = $LASTEXITCODE
     $said | ForEach-Object { Write-Host "   $_" }
-    if ($exitCode -ne 0) { throw "Deleting the tenants failed (exit code $exitCode): nothing was deleted.  It said: $($said -join ' ')" }
+    if ($exitCode -ne 0) { throw "Deleting $(if ($ClosedOnly) { 'what is closed' } else { 'the tenants' }) failed (exit code $exitCode): nothing was deleted from the ledger.  It said: $($said -join ' ')" }
 }
 
 function Invoke-PlayMoneyDelete {
     param([switch]$Count)
+    if ($ClosedOnly) { return }   # Invoke-Delete did both
     $arguments = @('clear-playmoney', '--connection', $playMoney.Connection, '--server', $playMoney.Server) + $tenantArguments
     if ($DryRun -or $Count) { $arguments += '--dry-run' }
     $said = @(& dotnet $tool @arguments 2>&1 | ForEach-Object { "$_" })
@@ -147,12 +171,12 @@ if (-not $Production) {
         }
         Write-Host "== The ledger's tenants ($which)" -ForegroundColor Cyan
         Invoke-Delete -ConnectionString $Connection
-        Write-Host "== Their customers at the Play Money Brokerage" -ForegroundColor Cyan
+        if (-not $ClosedOnly) { Write-Host "== Their customers at the Play Money Brokerage" -ForegroundColor Cyan }
         Invoke-PlayMoneyDelete
     } else {
         Invoke-Delete -ConnectionString $Connection
     }
-    if (-not $DryRun) { Write-Host "`nDone.  Start the Brokerage (.\tools\Start-LocalPlayMoney.ps1) and the ledger (.\tools\Start-LocalLedger.ps1) again, then load what you need (.\tools\Reset-Local.ps1 -Rebuild loads the predefined people's)." -ForegroundColor Green }
+    if (-not $DryRun) { Write-Host "`nDone.  Start the Brokerage (.\tools\Start-LocalPlayMoney.ps1) and the ledger (.\tools\Start-LocalLedger.ps1) again, then load what you need (.\tools\Reset-Local.ps1 -Rebuild loads the predefined people's; after -ClosedOnly, nothing)." -ForegroundColor Green }
     return
 }
 
@@ -272,7 +296,7 @@ function Wait-PlayMoney {
     }
 }
 
-$what = "Stop the production ledger ($appName)$(if ($playMoney) { " and the Play Money Brokerage ($($playMoney.App.Name))" }), delete $which$(if ($playMoney) { ' and their Play Money customers' }), and start them again"
+$what = "Stop the production ledger ($appName)$(if ($playMoney) { " and the Play Money Brokerage ($($playMoney.App.Name))" }), delete $which$(if ($playMoney -and -not $ClosedOnly) { ' and their Play Money customers' }), and start them again"
 if (-not $PSCmdlet.ShouldContinue("$what?  It is down for a few minutes.", 'Reset tenants in production')) {
     Write-Host 'Nothing done.'
     return
@@ -300,7 +324,7 @@ try {
         }
     }
     if ($playMoney) {
-        Write-Host "`n== Deleting their Play Money customers" -ForegroundColor Cyan
+        if (-not $ClosedOnly) { Write-Host "`n== Deleting their Play Money customers" -ForegroundColor Cyan }
         Invoke-PlayMoneyDelete
     }
 } finally {
@@ -319,4 +343,4 @@ try {
     }
 }
 
-Write-Host "`nDone.  The service switches are back to their start-up settings.  Reload the dashboard.  $(Get-ReloadHint -Production)" -ForegroundColor Green
+Write-Host "`nDone.  The service switches are back to their start-up settings.  Reload the dashboard.  $(if (-not $ClosedOnly) { Get-ReloadHint -Production })" -ForegroundColor Green
